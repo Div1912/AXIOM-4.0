@@ -1,5 +1,6 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import {
   motion,
   useReducedMotion,
@@ -9,6 +10,8 @@ import {
 } from "motion/react";
 
 export function GlobalVideoBackdrop() {
+  const pathname = usePathname();
+  const isOnboarding = Boolean(pathname?.startsWith("/app/onboarding"));
   const reduced = Boolean(useReducedMotion());
   const { scrollY } = useScroll();
   const lazyScroll = useSpring(scrollY, {
@@ -27,11 +30,15 @@ export function GlobalVideoBackdrop() {
       className="fixed inset-0 z-0 pointer-events-none overflow-hidden bg-black"
     >
       <motion.div
-        className="w-full h-full will-change-transform"
-        style={reduced ? undefined : { scale, y }}
+        className="flex h-full w-full items-center justify-center will-change-transform"
+        style={reduced || isOnboarding ? undefined : { scale, y }}
       >
         <video
-          className="w-full h-full object-cover anim-fade-in"
+          className={
+            isOnboarding
+              ? "h-full w-full object-contain object-center anim-fade-in blur-[14px] brightness-[0.85] [mask-image:radial-gradient(ellipse_78%_78%_at_50%_50%,#000_58%,transparent_100%)]"
+              : "h-full w-full object-cover anim-fade-in"
+          }
           src="https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20260813_115057_94c3699b-0fd1-4124-bcf3-3626bb8c1f77.mp4"
           autoPlay
           muted

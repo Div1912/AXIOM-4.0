@@ -5,11 +5,14 @@ import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  Link2,
   Loader2,
   RefreshCw,
   ShieldCheck,
 } from "lucide-react";
 import { useWallets } from "@/components/providers/WalletProvider";
+import { HederaLogo, HederaMark } from "@/components/icons/BrandMarks";
+import { UsdcMark } from "@/components/icons/WalletMarks";
 import { AccountSummary } from "@/components/onboarding/AccountSummary";
 import { NetworkSelector } from "@/components/onboarding/NetworkSelector";
 import { OnboardingErrorState } from "@/components/onboarding/OnboardingErrorState";
@@ -41,7 +44,12 @@ export function HederaSetupStep({
   onBack,
   onContinue,
 }: HederaSetupStepProps) {
-  const { wallets, verifyHederaOwnership, disconnectHedera } = useWallets();
+  const {
+    wallets,
+    verifyHederaOwnership,
+    disconnectHedera,
+    clearHederaError,
+  } = useWallets();
 
   const netConfig = HEDERA_NETWORKS[hederaEnvironment];
   const activeAccountId =
@@ -66,77 +74,80 @@ export function HederaSetupStep({
     wallets.hedera.network !== null &&
     wallets.hedera.network !== hederaEnvironment;
 
+  const hasHederaError =
+    mode === "wallet" &&
+    (wallets.hedera.status === "error" ||
+      wallets.hedera.status === "rejected" ||
+      Boolean(wallets.hedera.error));
+
   const canContinue =
     mode === "demo" ||
     (wallets.hedera.connected &&
+      wallets.hedera.status === "connected" &&
       Boolean(wallets.hedera.accountId) &&
-      !walletNetworkMismatch);
+      !walletNetworkMismatch &&
+      !hasHederaError);
 
   return (
-    <div className="space-y-6">
-      <div>
-        <span className="font-manrope text-xs text-[#AFDDFF]">
-          [ 03 // HEDERA_SETTLEMENT_CONFIGURATION ]
-        </span>
-        <h1 className="mt-2 font-graphik text-2xl leading-tight tracking-tight text-white sm:text-3xl">
-          Configure your settlement account.
-        </h1>
-        <p className="mt-2 max-w-[64ch] text-sm leading-relaxed text-[var(--axiom-ink-secondary)]">
-          Hedera is the primary settlement destination for AXIOM&apos;s
-          financial objectives. Select your target Hedera environment and
-          inspect live balances and Circle USDC token association status.
-        </p>
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <span className="font-manrope text-xs text-[#AFDDFF]">
+            [ 03 // HEDERA_SETTLEMENT ]
+          </span>
+          <h1 className="mt-1.5 font-graphik text-2xl leading-tight tracking-tight text-white sm:text-3xl">
+            Configure your settlement account.
+          </h1>
+        </div>
+        <HederaLogo className="h-5 w-auto text-white/80" />
       </div>
 
-      {/* Network Selector */}
+      {/* Environment Pills */}
       <NetworkSelector
-        label="Hedera Settlement Environment"
+        label="Hedera Environment"
         value={hederaEnvironment}
         options={[
           {
             value: "testnet",
             config: HEDERA_NETWORKS.testnet,
-            badge: "DEFAULT / TESTNET",
+            badge: "TESTNET",
           },
           {
             value: "mainnet",
             config: HEDERA_NETWORKS.mainnet,
-            badge: "PRODUCTION / MAINNET",
+            badge: "MAINNET",
           },
         ]}
         onChange={onEnvironmentChange}
       />
 
-      {hederaEnvironment === "testnet" ? (
-        <div className="rounded-[4px] border border-white/10 bg-black/45 px-3.5 py-2.5 font-mono-tabular text-[11px] text-[var(--axiom-ink-secondary)]">
-          Testnet Notice: Hedera Testnet USDC (
-          <span className="text-white">{netConfig.usdcAsset.identifier}</span>)
-          consists of test tokens only and does not represent real Mainnet USDC
-          value.
-        </div>
-      ) : (
-        <div className="rounded-[4px] border border-[#AFDDFF]/40 bg-[#AFDDFF]/10 px-3.5 py-2.5 font-mono-tabular text-[11px] text-[#AFDDFF]">
-          Mainnet Selected: Verified Circle USDC Token ID is{" "}
-          {netConfig.usdcAsset.identifier}. Onboarding performs read-only
-          Mirror Node queries only and never initiates transactions.
-        </div>
-      )}
-
-      {/* Wallet Network Mismatch Alert */}
-      {walletNetworkMismatch && (
+      {wallets.hedera.error && (
         <OnboardingErrorState
-          title="Connected wallet network mismatch"
-          message={`Your connected wallet session is on Hedera ${wallets.hedera.network}, while you selected ${netConfig.name}. Switch your wallet network or select the matching Hedera environment above.`}
+          title={
+            wallets.hedera.status === "rejected"
+              ? "Hedera connection declined"
+              : "Hedera connection failed"
+          }
+          message={wallets.hedera.error}
           onRetry={onOpenWalletDialog}
-          retryLabel="Switch / Reconnect Wallet"
+          retryLabel="Reconnect Hedera"
+          onDismiss={clearHederaError}
         />
       )}
 
-      {/* Account Summary + Balances */}
+      {walletNetworkMismatch && (
+        <OnboardingErrorState
+          title="Wallet network mismatch"
+          message={`Connected session is on ${wallets.hedera.network}; selected ${netConfig.name}.`}
+          onRetry={onOpenWalletDialog}
+          retryLabel="Switch Wallet"
+        />
+      )}
+
       {activeAccountId ? (
-        <div className="space-y-4">
+        <div className="space-y-3.5">
           <AccountSummary
-            title="HEDERA SETTLEMENT ACCOUNT"
+            title="SETTLEMENT ACCOUNT"
             accountIdentifier={activeAccountId}
             walletName={
               mode === "demo"
@@ -151,80 +162,103 @@ export function HederaSetupStep({
             networkMismatch={walletNetworkMismatch}
             explorerUrl={`${netConfig.explorerUrl}/account/${activeAccountId}`}
             onDisconnect={mode === "demo" ? undefined : disconnectHedera}
-            metrics={[
-              {
-                label: "AVAILABLE HBAR",
-                value:
-                  inspection?.status === "loading"
+          />
+
+          {/* Visual 3-Tile Asset Telemetry */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="flex items-center gap-3 rounded-[4px] border border-white/12 bg-black/50 p-3.5">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[3px] border border-white/15 bg-black/60 text-white">
+                <HederaMark className="h-5 w-5" />
+              </span>
+              <div className="min-w-0">
+                <div className="font-mono-tabular text-[10px] text-[var(--axiom-ink-secondary)]">
+                  HBAR BALANCE
+                </div>
+                <div className="font-mono-tabular text-sm font-bold text-white">
+                  {inspection?.status === "loading"
                     ? "Querying..."
                     : inspection?.hbarBalance !== null &&
                         inspection?.hbarBalance !== undefined
                       ? `${inspection.hbarBalance} HBAR`
-                      : "Unavailable",
-                muted:
-                  inspection?.status !== "ready" ||
-                  inspection?.hbarBalance === null,
-              },
-              {
-                label: `USDC (${netConfig.usdcAsset.identifier})`,
-                value:
-                  inspection?.status === "loading"
+                      : "Unavailable"}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3 rounded-[4px] border border-white/12 bg-black/50 p-3.5">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[3px] border border-white/15 bg-black/60">
+                <UsdcMark className="h-6 w-6" />
+              </span>
+              <div className="min-w-0">
+                <div className="font-mono-tabular text-[10px] text-[var(--axiom-ink-secondary)]">
+                  USDC ({netConfig.usdcAsset.identifier})
+                </div>
+                <div className="font-mono-tabular text-sm font-bold text-white">
+                  {inspection?.status === "loading"
                     ? "Querying..."
                     : inspection?.usdcAssociated === false
                       ? "Not Associated"
                       : inspection?.usdcBalance !== null &&
                           inspection?.usdcBalance !== undefined
                         ? `${inspection.usdcBalance} USDC`
-                        : "Unavailable",
-                accent:
-                  inspection?.status === "ready" &&
-                  inspection?.usdcAssociated === true,
-                muted:
-                  inspection?.status !== "ready" ||
-                  inspection?.usdcAssociated === false,
-              },
-              {
-                label: "USDC TOKEN ASSOCIATION",
-                value:
-                  inspection?.status === "loading"
+                        : "Unavailable"}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3 rounded-[4px] border border-white/12 bg-black/50 p-3.5">
+              <span
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[3px] border ${
+                  inspection?.usdcAssociated === true
+                    ? "border-[var(--axiom-accent-border)] bg-[var(--axiom-accent-dim)] text-[var(--axiom-accent)]"
+                    : inspection?.usdcAssociated === false
+                      ? "border-[var(--axiom-warn)]/45 bg-[var(--axiom-warn-dim)] text-[var(--axiom-warn)]"
+                      : "border-white/15 bg-black/60 text-white/60"
+                }`}
+              >
+                {inspection?.usdcAssociated === true ? (
+                  <CheckCircle2 className="h-4 w-4" />
+                ) : inspection?.usdcAssociated === false ? (
+                  <AlertTriangle className="h-4 w-4" />
+                ) : (
+                  <Link2 className="h-4 w-4" />
+                )}
+              </span>
+              <div className="min-w-0">
+                <div className="font-mono-tabular text-[10px] text-[var(--axiom-ink-secondary)]">
+                  HTS ASSOCIATION
+                </div>
+                <div className="font-mono-tabular text-sm font-bold text-white">
+                  {inspection?.status === "loading"
                     ? "Checking..."
                     : inspection?.usdcAssociated === true
                       ? "Associated"
                       : inspection?.usdcAssociated === false
-                        ? "Missing Association"
-                        : "Unavailable",
-                accent: inspection?.usdcAssociated === true,
-                muted: inspection?.usdcAssociated !== true,
-              },
-            ]}
-          />
+                        ? "Missing (Manual Tx)"
+                        : "Unavailable"}
+                </div>
+              </div>
+            </div>
+          </div>
 
-          {/* Mirror Node Status & Actions */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[4px] border border-white/10 bg-black/45 px-4 py-3 text-xs">
+          {/* Compact Action + Status Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[4px] border border-white/10 bg-black/45 px-3.5 py-2.5 text-xs">
             <div className="flex items-center gap-2 text-[var(--axiom-ink-secondary)]">
               {inspection?.status === "loading" ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-[#AFDDFF]" />
-                  <span>Querying Hedera Mirror Node ({netConfig.name})...</span>
+                  <span>Querying Mirror Node...</span>
                 </>
-              ) : inspection?.status === "ready" ? (
-                <>
-                  <CheckCircle2 className="h-3.5 w-3.5 text-[var(--axiom-accent)]" />
-                  <span>
-                    Mirror Node verified account existence
-                    {inspection.associatedTokenCount !== null
-                      ? ` · ${inspection.associatedTokenCount} associated HTS token(s)`
-                      : ""}
-                  </span>
-                </>
+              ) : inspection?.error ? (
+                <span className="text-[var(--axiom-warn)]">
+                  {inspection.error}
+                </span>
               ) : (
-                <>
-                  <AlertTriangle className="h-3.5 w-3.5 text-[var(--axiom-warn)]" />
-                  <span>
-                    {inspection?.error ??
-                      "Account balance could not be verified from Mirror Node."}
-                  </span>
-                </>
+                <span>
+                  {hederaEnvironment === "testnet"
+                    ? "Testnet assets only (not Mainnet USDC) · Zero auto-transactions"
+                    : "Verified Circle USDC Mainnet · Read-only check"}
+                </span>
               )}
             </div>
 
@@ -235,54 +269,33 @@ export function HederaSetupStep({
                   onRefreshInspection(activeAccountId, hederaEnvironment)
                 }
                 disabled={inspection?.status === "loading"}
-                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[3px] border border-white/15 bg-black/60 px-3 font-manrope text-[11px] text-white transition-colors hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF] disabled:opacity-50"
+                className="inline-flex min-h-[32px] items-center gap-1.5 rounded-[3px] border border-white/15 bg-black/60 px-2.5 font-manrope text-[11px] text-white hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF] disabled:opacity-50"
               >
                 <RefreshCw
                   className={`h-3 w-3 ${
                     inspection?.status === "loading" ? "animate-spin" : ""
                   }`}
                 />
-                REFRESH_MIRROR
+                Refresh
               </button>
 
               {mode === "wallet" && !wallets.hedera.verifiedOwnership && (
                 <button
                   type="button"
                   onClick={() => void verifyHederaOwnership()}
-                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[3px] border border-[#AFDDFF]/45 bg-[#AFDDFF]/12 px-3 font-manrope text-[11px] font-medium text-[#AFDDFF] transition-colors hover:bg-[#AFDDFF]/20"
+                  className="inline-flex min-h-[32px] items-center gap-1.5 rounded-[3px] border border-[#AFDDFF]/45 bg-[#AFDDFF]/12 px-2.5 font-manrope text-[11px] font-medium text-[#AFDDFF] hover:bg-[#AFDDFF]/20"
                 >
                   <ShieldCheck className="h-3.5 w-3.5" />
-                  VERIFY_OWNERSHIP (READ-ONLY)
+                  Verify Ownership
                 </button>
               )}
             </div>
           </div>
-
-          {/* Missing Token Association Explanation */}
-          {inspection?.usdcAssociated === false && (
-            <div className="rounded-[4px] border border-[var(--axiom-warn)]/45 bg-[var(--axiom-warn-dim)] p-4 text-xs">
-              <div className="flex items-center gap-2 font-mono-tabular font-semibold text-[var(--axiom-warn)]">
-                <AlertTriangle className="h-4 w-4" />
-                MISSING HEDERA TOKEN ASSOCIATION ({netConfig.usdcAsset.identifier})
-              </div>
-              <p className="mt-1.5 leading-relaxed text-white/85">
-                Hedera Token Service (HTS) accounts must explicitly associate a
-                token ID before receiving USDC. AXIOM will{" "}
-                <strong>never</strong> automatically submit a{" "}
-                <code className="font-mono-tabular">
-                  TokenAssociateTransaction
-                </code>{" "}
-                during onboarding. You can continue configuring your workspace
-                now and authorize token association explicitly inside your
-                Hedera wallet later before executing USDC settlement.
-              </p>
-            </div>
-          )}
         </div>
       ) : (
         <OnboardingErrorState
-          title="No Hedera settlement account connected"
-          message="Connect a Hedera wallet to configure your settlement account."
+          title="No Hedera account connected"
+          message="Connect a Hedera wallet to continue."
           onRetry={onOpenWalletDialog}
           retryLabel="Connect Hedera Wallet"
         />
@@ -292,7 +305,7 @@ export function HederaSetupStep({
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex min-h-[44px] items-center rounded-[3px] border border-white/15 bg-black/50 px-5 font-manrope text-sm font-medium text-white hover:border-white/35"
+          className="inline-flex min-h-[42px] items-center rounded-[3px] border border-white/15 bg-black/50 px-5 font-manrope text-sm font-medium text-white hover:border-white/35"
         >
           Back
         </button>
@@ -300,9 +313,9 @@ export function HederaSetupStep({
           type="button"
           disabled={!canContinue}
           onClick={onContinue}
-          className="inline-flex min-h-[44px] items-center gap-2 rounded-[3px] bg-[#AFDDFF] px-6 font-manrope text-sm font-medium text-black transition-colors hover:bg-[#c8e8ff] disabled:cursor-not-allowed disabled:opacity-40"
+          className="inline-flex min-h-[42px] items-center gap-2 rounded-[3px] bg-[#AFDDFF] px-6 font-manrope text-sm font-medium text-black transition-colors hover:bg-[#c8e8ff] disabled:cursor-not-allowed disabled:opacity-40"
         >
-          Continue to Unichain (Optional)
+          Continue
           <ArrowRight className="h-4 w-4" />
         </button>
       </div>

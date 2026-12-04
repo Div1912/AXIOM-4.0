@@ -27,6 +27,8 @@ export interface HederaConnectorListeners {
 
 let activeConnector: DAppConnectorType | null = null;
 let activeConnectorNetwork: HederaEnvironment | null = null;
+let pendingInitPromise: Promise<DAppConnectorType> | null = null;
+let pendingInitNetwork: HederaEnvironment | null = null;
 let listenersBound = false;
 
 export function getWalletConnectProjectId(): string {
@@ -135,6 +137,35 @@ function inferWalletIdentity(
   return { walletId: "hedera-walletconnect", walletName: peerName };
 }
 
+function bindConnectorListeners(
+  connector: DAppConnectorType,
+  network: HederaEnvironment,
+  listeners?: HederaConnectorListeners
+) {
+  if (!listeners || listenersBound || !connector.walletConnectClient) return;
+  const client = connector.walletConnectClient;
+  client.on("session_update", () => {
+    const sessions = client.session.getAll();
+    const parsed = parseSessionAccount(sessions[0], network);
+    listeners.onAccountsChanged?.(
+      parsed?.accountId ?? null,
+      parsed?.network ?? null
+    );
+  });
+  client.on("session_event", () => {
+    const sessions = client.session.getAll();
+    const parsed = parseSessionAccount(sessions[0], network);
+    listeners.onAccountsChanged?.(
+      parsed?.accountId ?? null,
+      parsed?.network ?? null
+    );
+  });
+  client.on("session_delete", () => {
+    listeners.onSessionDeleted?.();
+  });
+  listenersBound = true;
+}
+
 async function getOrInitConnector(
   network: HederaEnvironment,
   listeners?: HederaConnectorListeners
@@ -146,17 +177,15 @@ async function getOrInitConnector(
     );
   }
 
-  const [{ DAppConnector, HederaChainId, HederaJsonRpcMethod, HederaSessionEvent }, { LedgerId }] =
-    await Promise.all([
-      import("@hashgraph/hedera-wallet-connect"),
-      import("@hiero-ledger/sdk"),
-    ]);
-
-  const ledgerId =
-    network === "mainnet" ? LedgerId.MAINNET : LedgerId.TESTNET;
-
   if (activeConnector && activeConnectorNetwork === network) {
+    bindConnectorListeners(activeConnector, network, listeners);
     return activeConnector;
+  }
+
+  if (pendingInitPromise && pendingInitNetwork === network) {
+    const connector = await pendingInitPromise;
+    bindConnectorListeners(connector, network, listeners);
+    return connector;
   }
 
   if (activeConnector && activeConnectorNetwork !== network) {
@@ -166,54 +195,54 @@ async function getOrInitConnector(
       // Ignore disconnect errors when switching network connectors
     }
     activeConnector = null;
+    activeConnectorNetwork = null;
     listenersBound = false;
   }
 
-  const connector = new DAppConnector(
-    getDAppMetadata(),
-    ledgerId,
-    projectId,
-    Object.values(HederaJsonRpcMethod),
-    [HederaSessionEvent.ChainChanged, HederaSessionEvent.AccountsChanged],
-    [HederaChainId.Testnet, HederaChainId.Mainnet],
-    "error"
-  );
+  pendingInitNetwork = network;
+  pendingInitPromise = (async () => {
+    const [
+      { DAppConnector, HederaChainId, HederaJsonRpcMethod, HederaSessionEvent },
+      { LedgerId },
+    ] = await Promise.all([
+      import("@hashgraph/hedera-wallet-connect"),
+      import("@hiero-ledger/sdk"),
+    ]);
 
-  await connector.init({ logger: "error" });
+    const ledgerId =
+      network === "mainnet" ? LedgerId.MAINNET : LedgerId.TESTNET;
 
-  if (!connector.walletConnectClient) {
-    throw new Error(
-      "Unable to initialize WalletConnect client for Hedera. Check your Project ID and network connectivity."
+    const connector = new DAppConnector(
+      getDAppMetadata(),
+      ledgerId,
+      projectId,
+      Object.values(HederaJsonRpcMethod),
+      [HederaSessionEvent.ChainChanged, HederaSessionEvent.AccountsChanged],
+      [HederaChainId.Testnet, HederaChainId.Mainnet],
+      "error"
     );
-  }
 
-  if (listeners && !listenersBound) {
-    const client = connector.walletConnectClient;
-    client.on("session_update", () => {
-      const sessions = client.session.getAll();
-      const parsed = parseSessionAccount(sessions[0], network);
-      listeners.onAccountsChanged?.(
-        parsed?.accountId ?? null,
-        parsed?.network ?? null
-      );
-    });
-    client.on("session_event", () => {
-      const sessions = client.session.getAll();
-      const parsed = parseSessionAccount(sessions[0], network);
-      listeners.onAccountsChanged?.(
-        parsed?.accountId ?? null,
-        parsed?.network ?? null
-      );
-    });
-    client.on("session_delete", () => {
-      listeners.onSessionDeleted?.();
-    });
-    listenersBound = true;
-  }
+    await connector.init({ logger: "error" });
 
-  activeConnector = connector;
-  activeConnectorNetwork = network;
-  return connector;
+    if (!connector.walletConnectClient) {
+      throw new Error(
+        "Unable to initialize WalletConnect client for Hedera. Check your Project ID and network connectivity."
+      );
+    }
+
+    activeConnector = connector;
+    activeConnectorNetwork = network;
+    return connector;
+  })();
+
+  try {
+    const connector = await pendingInitPromise;
+    bindConnectorListeners(connector, network, listeners);
+    return connector;
+  } finally {
+    pendingInitPromise = null;
+    pendingInitNetwork = null;
+  }
 }
 
 export async function restoreHederaSession(
@@ -277,7 +306,39 @@ export async function connectHederaWalletConnect(
   listeners?: HederaConnectorListeners
 ): Promise<HederaConnectionOutcome> {
   const connector = await getOrInitConnector(network, listeners);
-  const session = await connector.openModal(undefined, true);
+
+  let settled = false;
+  let hasOpenedModal = false;
+  let unsubscribeModal: (() => void) | undefined;
+
+  const modalClosedRejection = new Promise<never>((_, reject) => {
+    unsubscribeModal = connector.walletConnectModal.subscribeModal((state) => {
+      if (state.open) {
+        hasOpenedModal = true;
+        return;
+      }
+      if (hasOpenedModal && !settled) {
+        settled = true;
+        reject(new Error("User rejected pairing"));
+      }
+    });
+  });
+
+  const connectPromise = connector.connect((uri) => {
+    void connector.walletConnectModal.openModal({ uri });
+  });
+  // Prevent unhandled rejections if the user closes the modal while approval() is still pending.
+  connectPromise.catch(() => {});
+
+  let session: SessionTypes.Struct;
+  try {
+    session = await Promise.race([connectPromise, modalClosedRejection]);
+    settled = true;
+  } finally {
+    unsubscribeModal?.();
+    connector.walletConnectModal.closeModal();
+  }
+
   const parsed = parseSessionAccount(session, network);
   if (!parsed) {
     throw new Error(
@@ -332,6 +393,8 @@ export async function verifyHederaOwnershipSignature(
 }
 
 export async function disconnectHederaSession(): Promise<void> {
+  pendingInitPromise = null;
+  pendingInitNetwork = null;
   if (!activeConnector) return;
   try {
     await activeConnector.disconnectAll();

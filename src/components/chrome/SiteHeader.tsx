@@ -3,8 +3,13 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { motion, useReducedMotion } from "motion/react";
 import { Menu, X, Wallet } from "lucide-react";
 import { GithubMark } from "@/components/icons/BrandMarks";
+import {
+  MorphingNavbar,
+  useNavbarScrollState,
+} from "@/components/chrome/MorphingNavbar";
 
 const NAV_LINKS = [
   { number: "01", label: "PRODUCT", href: "/#product", delay: "350ms" },
@@ -24,22 +29,32 @@ function NavItem({
   label,
   href,
   delay,
+  compact,
 }: {
   number: string;
   label: string;
   href: string;
   delay: string;
+  compact: boolean;
 }) {
   return (
     <Link
       href={href}
-      className="flex items-center gap-[3px] anim-fade-up"
+      className="flex items-center gap-[3px] whitespace-nowrap anim-fade-up"
       style={{ animationDelay: delay }}
     >
-      <span className="font-manrope text-[#AFDDFF]/80 text-[13px] leading-[15.6px]">
+      <span
+        className={`font-manrope text-[#AFDDFF]/80 leading-[15.6px] transition-[font-size] duration-200 ${
+          compact ? "text-[11px] xl:text-[12px]" : "text-[13px]"
+        }`}
+      >
         {number}.
       </span>
-      <span className="font-manrope text-white text-[13px] leading-[15.6px] cursor-pointer hover:text-[#AFDDFF] transition-colors">
+      <span
+        className={`font-manrope text-white leading-[15.6px] cursor-pointer hover:text-[#AFDDFF] transition-colors ${
+          compact ? "text-[11px] xl:text-[12px]" : "text-[13px]"
+        }`}
+      >
         {label}
       </span>
     </Link>
@@ -48,18 +63,10 @@ function NavItem({
 
 export function SiteHeader() {
   const [menuOpen, setMenuOpen] = useState(false);
-  const [scrolled, setScrolled] = useState(false);
+  const scrolled = useNavbarScrollState();
+  const reduced = Boolean(useReducedMotion());
   const pathname = usePathname();
   const isHome = pathname === "/";
-
-  useEffect(() => {
-    const onScroll = () => {
-      setScrolled(window.scrollY > 40);
-    };
-    onScroll();
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, []);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -70,30 +77,43 @@ export function SiteHeader() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [menuOpen]);
 
-  const navSurfaceClass = !isHome
-    ? "sticky top-0 left-0 z-40 w-full bg-black/75 backdrop-blur-md border-b border-white/10 transition-colors duration-300"
-    : scrolled
-      ? "fixed top-0 left-0 z-40 w-full bg-black/75 backdrop-blur-md border-b border-white/10 transition-colors duration-300"
-      : "fixed top-0 left-0 z-40 w-full bg-transparent transition-colors duration-300";
-
   return (
     <>
-      <header className={navSurfaceClass}>
-        <nav
-          aria-label="Primary navigation"
-          className="w-full flex items-center px-5 md:px-[35px] py-5 md:py-[27px]"
-        >
+      <MorphingNavbar
+        isScrolled={scrolled}
+        variant="site"
+        positioning={isHome ? "fixed" : "sticky"}
+        transparentAtTop={isHome}
+        zIndexClass="z-40"
+      >
+        <nav aria-label="Primary navigation" className="w-full flex items-center">
           {/* Left Group */}
-          <div className="flex items-center gap-[24px] xl:gap-[40px]">
+          <div
+            className={`flex items-center transition-[gap] duration-300 ${
+              scrolled
+                ? "gap-[14px] xl:gap-[22px]"
+                : "gap-[24px] xl:gap-[40px]"
+            }`}
+          >
             <Link
               href="/#top"
-              className="font-graphik text-white text-[18px] md:text-[21px] leading-[21px] whitespace-nowrap anim-fade-up"
+              className={`font-graphik text-white whitespace-nowrap anim-fade-up transition-[font-size] duration-300 ${
+                scrolled
+                  ? "text-[16px] md:text-[17px] leading-[18px]"
+                  : "text-[18px] md:text-[21px] leading-[21px]"
+              }`}
               style={{ animationDelay: "200ms" }}
             >
               AXIOM
             </Link>
 
-            <div className="hidden lg:flex items-center gap-[20px] xl:gap-[36px]">
+            <div
+              className={`hidden lg:flex items-center transition-[gap] duration-300 ${
+                scrolled
+                  ? "gap-[12px] xl:gap-[18px]"
+                  : "gap-[20px] xl:gap-[36px]"
+              }`}
+            >
               {NAV_LINKS.map((item) => (
                 <NavItem
                   key={item.number}
@@ -101,6 +121,7 @@ export function SiteHeader() {
                   label={item.label}
                   href={item.href}
                   delay={item.delay}
+                  compact={scrolled}
                 />
               ))}
             </div>
@@ -108,26 +129,56 @@ export function SiteHeader() {
 
           {/* Right Group */}
           <div
-            className="hidden lg:flex items-center gap-[10px] xl:gap-[12px] ml-auto pl-4 anim-slide-right"
+            className="hidden lg:flex items-center ml-auto pl-3 anim-slide-right"
             style={{ animationDelay: "600ms" }}
           >
             <Wallet
-              className="w-[15px] h-[15px] text-white shrink-0"
+              className={`text-white shrink-0 transition-[width,height] duration-300 ${
+                scrolled ? "w-[14px] h-[14px]" : "w-[15px] h-[15px]"
+              }`}
               strokeWidth={1.5}
               aria-hidden="true"
             />
-            <span className="font-manrope text-white text-[13px] leading-[15.6px] whitespace-nowrap">
+            <motion.span
+              initial={false}
+              animate={{
+                width: scrolled ? 0 : "auto",
+                opacity: scrolled ? 0 : 1,
+                marginLeft: scrolled ? 0 : 10,
+              }}
+              transition={reduced ? { duration: 0.01 } : { duration: 0.22 }}
+              className="hidden xl:inline-block overflow-hidden font-manrope text-white text-[13px] leading-[15.6px] whitespace-nowrap"
+            >
               HEDERA // UNICHAIN
-            </span>
-            <span className="font-manrope text-[#AFDDFF] text-[13px] leading-[15.6px] whitespace-nowrap">
+            </motion.span>
+            <span
+              className={`font-manrope text-[#AFDDFF] leading-[15.6px] whitespace-nowrap transition-all duration-300 ${
+                scrolled
+                  ? "ml-[8px] text-[11px] xl:text-[12px]"
+                  : "ml-[10px] text-[13px]"
+              }`}
+            >
               [ ACTIVE ]
             </span>
-            <span className="font-manrope text-white text-[13px] leading-[15.6px] ml-[12px] xl:ml-[20px] whitespace-nowrap">
+            <motion.span
+              initial={false}
+              animate={{
+                width: scrolled ? 0 : "auto",
+                opacity: scrolled ? 0 : 1,
+                marginLeft: scrolled ? 0 : 18,
+              }}
+              transition={reduced ? { duration: 0.01 } : { duration: 0.22 }}
+              className="hidden xl:inline-block overflow-hidden font-manrope text-white text-[13px] leading-[15.6px] whitespace-nowrap"
+            >
               STATUS:
-            </span>
+            </motion.span>
             <Link
               href="/app/onboarding"
-              className="font-manrope bg-[#AFDDFF] hover:bg-[#c8e8ff] rounded-[3px] px-[5px] py-[2px] text-black text-[13px] leading-[15.6px] whitespace-nowrap transition-colors"
+              className={`font-manrope bg-[#AFDDFF] hover:bg-[#c8e8ff] text-black whitespace-nowrap transition-all ${
+                scrolled
+                  ? "ml-[8px] rounded-full px-[10px] py-[4px] text-[11px] xl:text-[12px] leading-[14px] font-medium"
+                  : "ml-[10px] rounded-[3px] px-[5px] py-[2px] text-[13px] leading-[15.6px]"
+              }`}
             >
               AXIOM_ENGINE
             </Link>
@@ -137,41 +188,59 @@ export function SiteHeader() {
               rel="noopener noreferrer"
               aria-label="AXIOM on GitHub"
               title="AXIOM Repository"
-              className="ml-[4px] xl:ml-[8px] inline-flex items-center justify-center text-white/80 hover:text-[#AFDDFF] transition-colors shrink-0"
+              className="ml-[8px] xl:ml-[10px] inline-flex items-center justify-center text-white/80 hover:text-[#AFDDFF] transition-colors shrink-0"
             >
-              <GithubMark className="w-[15px] h-[15px]" />
+              <GithubMark
+                className={`transition-[width,height] duration-300 ${
+                  scrolled ? "w-[14px] h-[14px]" : "w-[15px] h-[15px]"
+                }`}
+              />
             </a>
           </div>
 
-          {/* Mobile Hamburger */}
-          <button
-            type="button"
-            onClick={() => setMenuOpen((prev) => !prev)}
-            aria-label="Toggle menu"
-            aria-expanded={menuOpen}
-            className="lg:hidden ml-auto relative w-[44px] h-[44px] flex items-center justify-center text-white"
-          >
-            <span
-              className={`absolute transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.76,0,0.24,1)] ${
-                menuOpen
-                  ? "opacity-0 rotate-90 scale-50"
-                  : "opacity-100 rotate-0 scale-100"
+          {/* Mobile Quick Action + Hamburger */}
+          <div className="lg:hidden ml-auto flex items-center gap-2">
+            <Link
+              href="/app/onboarding"
+              className={`font-manrope bg-[#AFDDFF] hover:bg-[#c8e8ff] text-black whitespace-nowrap transition-all ${
+                scrolled
+                  ? "rounded-full px-2.5 py-1 text-[11px] font-medium"
+                  : "rounded-[3px] px-2 py-1 text-[11px] font-medium"
               }`}
             >
-              <Menu className="w-[22px] h-[22px] text-white" strokeWidth={1.5} />
-            </span>
-            <span
-              className={`absolute transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.76,0,0.24,1)] ${
-                menuOpen
-                  ? "opacity-100 rotate-0 scale-100"
-                  : "opacity-0 -rotate-90 scale-50"
+              AXIOM_ENGINE
+            </Link>
+            <button
+              type="button"
+              onClick={() => setMenuOpen((prev) => !prev)}
+              aria-label="Toggle menu"
+              aria-expanded={menuOpen}
+              className={`relative flex items-center justify-center text-white transition-[width,height] duration-300 ${
+                scrolled ? "w-[36px] h-[36px]" : "w-[40px] h-[40px]"
               }`}
             >
-              <X className="w-[22px] h-[22px] text-white" strokeWidth={1.5} />
-            </span>
-          </button>
+              <span
+                className={`absolute transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.76,0,0.24,1)] ${
+                  menuOpen
+                    ? "opacity-0 rotate-90 scale-50"
+                    : "opacity-100 rotate-0 scale-100"
+                }`}
+              >
+                <Menu className="w-[20px] h-[20px] text-white" strokeWidth={1.5} />
+              </span>
+              <span
+                className={`absolute transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.76,0,0.24,1)] ${
+                  menuOpen
+                    ? "opacity-100 rotate-0 scale-100"
+                    : "opacity-0 -rotate-90 scale-50"
+                }`}
+              >
+                <X className="w-[20px] h-[20px] text-white" strokeWidth={1.5} />
+              </span>
+            </button>
+          </div>
         </nav>
-      </header>
+      </MorphingNavbar>
 
       {/* Mobile Menu Overlay */}
       <div

@@ -1,6 +1,18 @@
 "use client";
 
-import { AlertTriangle, Lock, ShieldCheck } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowRight,
+  ArrowRightLeft,
+  CheckCircle2,
+  Eye,
+  Lock,
+  Search,
+  Sliders,
+  UserCheck,
+  Wallet,
+} from "lucide-react";
+import { HederaMark, UnichainMark } from "@/components/icons/BrandMarks";
 import type {
   AllowedExecutionNetwork,
   AllowedFinancialOperation,
@@ -19,55 +31,19 @@ interface FinancialPolicyFormProps {
 const OPERATIONS: Array<{
   id: AllowedFinancialOperation;
   label: string;
-  note: string;
+  icon: typeof Eye;
 }> = [
-  {
-    id: "balance-read",
-    label: "Read-only balance & association discovery",
-    note: "Inspect treasury state via Hedera Mirror Node and RPC",
-  },
-  {
-    id: "quote-discovery",
-    label: "Quote discovery & simulation",
-    note: "Evaluate SaucerSwap / Uniswap quotes without signing",
-  },
-  {
-    id: "local-swap",
-    label: "Local Hedera swap execution (requires explicit sign-off)",
-    note: "Subject to later delegated signing policy phases",
-  },
-  {
-    id: "settlement-transfer",
-    label: "Treasury settlement transfer (requires explicit sign-off)",
-    note: "Destination USDC settlement within hard spend caps",
-  },
+  { id: "balance-read", label: "Balance Read", icon: Eye },
+  { id: "quote-discovery", label: "Quote Discovery", icon: Search },
+  { id: "local-swap", label: "Local Swap (Sign-off)", icon: ArrowRightLeft },
+  { id: "settlement-transfer", label: "Settlement (Sign-off)", icon: CheckCircle2 },
 ];
 
-const AUTHORITY_LAYERS = [
-  {
-    num: "01",
-    title: "Wallet connection",
-    detail:
-      "Identifies your Hedera/EVM public account IDs; grants zero funds access.",
-  },
-  {
-    num: "02",
-    title: "Read-only financial access",
-    detail:
-      "Allows Mirror Node and RPC balance/token-association queries only.",
-  },
-  {
-    num: "03",
-    title: "Local policy preferences",
-    detail:
-      "Preferences defined here are stored locally as initial guardrails—not on-chain locks.",
-  },
-  {
-    num: "04",
-    title: "Delegated signing authority",
-    detail:
-      "Enforceable on-chain/HSM signing allowances belong to later phases and are NOT active now.",
-  },
+const AUTHORITY_SPECTRUM = [
+  { num: "01", label: "Wallet Link", icon: Wallet, active: true },
+  { num: "02", label: "Read-Only", icon: Eye, active: true },
+  { num: "03", label: "Local Caps", icon: Sliders, active: true },
+  { num: "04", label: "Delegated Sign", icon: Lock, active: false },
 ];
 
 export function FinancialPolicyForm({
@@ -98,46 +74,55 @@ export function FinancialPolicyForm({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div>
         <span className="font-manrope text-xs text-[#AFDDFF]">
-          [ 06 // FINANCIAL_BOUNDARIES_&_AUTHORITY ]
+          [ 06 // FINANCIAL_BOUNDARIES ]
         </span>
-        <h1 className="mt-2 font-graphik text-2xl leading-tight tracking-tight text-white sm:text-3xl">
+        <h1 className="mt-1.5 font-graphik text-2xl leading-tight tracking-tight text-white sm:text-3xl">
           Define AXIOM&apos;s financial boundaries.
         </h1>
-        <p className="mt-2 max-w-[65ch] text-sm leading-relaxed text-[var(--axiom-ink-secondary)]">
-          Connecting a wallet does not grant AXIOM authority to move funds.
-          Configure conservative initial boundaries below; explicit human
-          authorization remains required before any real financial execution.
-        </p>
       </div>
 
-      {/* Explicit 4-layer distinction */}
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-        {AUTHORITY_LAYERS.map((layer) => (
-          <div
-            key={layer.num}
-            className="rounded-[4px] border border-white/12 bg-black/45 p-3"
-          >
-            <div className="font-manrope text-[10px] font-medium text-[#AFDDFF]">
-              {layer.num}. {layer.title.toUpperCase()}
+      {/* Visual 4-Stage Authority Spectrum */}
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {AUTHORITY_SPECTRUM.map((stage) => {
+          const Icon = stage.icon;
+          return (
+            <div
+              key={stage.num}
+              className={`flex items-center gap-2.5 rounded-[4px] border px-3 py-2.5 ${
+                stage.active
+                  ? "border-[#AFDDFF]/35 bg-[#AFDDFF]/8"
+                  : "border-white/10 bg-black/45 opacity-60"
+              }`}
+            >
+              <Icon
+                className={`h-4 w-4 shrink-0 ${
+                  stage.active ? "text-[#AFDDFF]" : "text-white/50"
+                }`}
+              />
+              <div className="min-w-0">
+                <div className="font-mono-tabular text-[10px] text-white/60">
+                  {stage.num}
+                </div>
+                <div className="truncate font-display text-xs font-semibold text-white">
+                  {stage.label}
+                </div>
+              </div>
             </div>
-            <p className="mt-1.5 text-xs leading-relaxed text-[var(--axiom-ink-secondary)]">
-              {layer.detail}
-            </p>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
-      {/* Spending & Intelligence Caps */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      {/* Numeric Limits */}
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
         <div>
           <label
             htmlFor="max-per-op"
             className="block font-manrope text-xs font-medium text-white"
           >
-            Max Spend / Operation (USDC)
+            Max / Operation (USDC)
           </label>
           <input
             id="max-per-op"
@@ -160,7 +145,7 @@ export function FinancialPolicyForm({
             htmlFor="max-daily"
             className="block font-manrope text-xs font-medium text-white"
           >
-            Max Daily Spend (USDC)
+            Max Daily (USDC)
           </label>
           <input
             id="max-daily"
@@ -183,7 +168,7 @@ export function FinancialPolicyForm({
             htmlFor="max-intel"
             className="block font-manrope text-xs font-medium text-white"
           >
-            Max Intelligence Budget (USDC)
+            Intelligence Budget (USDC)
           </label>
           <input
             id="max-intel"
@@ -202,7 +187,7 @@ export function FinancialPolicyForm({
         </div>
       </div>
 
-      {/* Explicit Authorization & Cross-Chain Switches */}
+      {/* Interactive Toggle Cards */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <button
           type="button"
@@ -214,15 +199,13 @@ export function FinancialPolicyForm({
               requireHumanApproval: !policy.requireHumanApproval,
             })
           }
-          className="flex min-h-[54px] items-center justify-between gap-3 rounded-[4px] border border-white/15 bg-black/45 px-4 py-3 text-left transition-colors hover:border-[#AFDDFF]/50"
+          className="flex min-h-[52px] items-center justify-between gap-3 rounded-[4px] border border-white/15 bg-black/45 px-4 py-3 text-left transition-colors hover:border-[#AFDDFF]/50"
         >
-          <div>
-            <div className="text-xs font-semibold text-white">
-              Require explicit human approval
-            </div>
-            <div className="mt-0.5 text-[11px] text-[var(--axiom-ink-secondary)]">
-              Conservative default: sign-off required prior to execution
-            </div>
+          <div className="flex items-center gap-2.5">
+            <UserCheck className="h-4 w-4 shrink-0 text-[#AFDDFF]" />
+            <span className="text-xs font-semibold text-white">
+              Human Approval Required
+            </span>
           </div>
           <span
             className={`font-mono-tabular text-xs font-semibold ${
@@ -231,7 +214,7 @@ export function FinancialPolicyForm({
                 : "text-[var(--axiom-warn)]"
             }`}
           >
-            {policy.requireHumanApproval ? "REQUIRED" : "RELAXED"}
+            {policy.requireHumanApproval ? "ON" : "OFF"}
           </span>
         </button>
 
@@ -246,143 +229,119 @@ export function FinancialPolicyForm({
               allowCrossChainFunding: !policy.allowCrossChainFunding,
             })
           }
-          className="flex min-h-[54px] items-center justify-between gap-3 rounded-[4px] border border-white/15 bg-black/45 px-4 py-3 text-left transition-colors hover:border-[#AFDDFF]/50 disabled:cursor-not-allowed disabled:opacity-55"
+          className="flex min-h-[52px] items-center justify-between gap-3 rounded-[4px] border border-white/15 bg-black/45 px-4 py-3 text-left transition-colors hover:border-[#AFDDFF]/50 disabled:cursor-not-allowed disabled:opacity-50"
         >
-          <div>
-            <div className="text-xs font-semibold text-white">
-              Cross-chain funding permission
-            </div>
-            <div className="mt-0.5 text-[11px] text-[var(--axiom-ink-secondary)]">
-              {unichainConnected
-                ? "Permit Unichain sourcing routes during strategy synthesis"
-                : "Disabled — Hedera-only configuration"}
-            </div>
+          <div className="flex items-center gap-2.5">
+            <ArrowRightLeft className="h-4 w-4 shrink-0 text-[#AFDDFF]" />
+            <span className="text-xs font-semibold text-white">
+              Cross-Chain Funding
+            </span>
           </div>
           <span
             className={`font-mono-tabular text-xs font-semibold ${
               policy.allowCrossChainFunding
                 ? "text-[var(--axiom-accent)]"
-                : "text-[var(--axiom-ink-secondary)]"
+                : "text-white/50"
             }`}
           >
-            {policy.allowCrossChainFunding ? "PERMITTED" : "DISABLED"}
+            {policy.allowCrossChainFunding ? "ON" : "OFF"}
           </span>
         </button>
       </div>
 
-      {/* Allowed Networks & Operations */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="rounded-[4px] border border-white/12 bg-black/45 p-4 lg:col-span-4">
-          <div className="font-manrope text-[11px] font-medium text-[#AFDDFF]">
-            ALLOWED EXECUTION NETWORKS
+      {/* Networks + Operations Icon Chips */}
+      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
+        <div className="rounded-[4px] border border-white/12 bg-black/45 p-3.5 lg:col-span-4">
+          <div className="font-manrope text-[10px] tracking-wide text-[#AFDDFF]">
+            NETWORKS
           </div>
-          <div className="mt-3 space-y-2">
+          <div className="mt-2.5 flex flex-wrap gap-2">
             {(
               [
-                {
-                  id: "hedera",
-                  label: "Hedera (Primary Settlement)",
-                  disabled: false,
-                },
+                { id: "hedera", label: "Hedera", disabled: false },
                 {
                   id: "unichain",
-                  label: "Unichain (External Sourcing)",
+                  label: "Unichain",
                   disabled: !unichainConnected,
                 },
               ] as const
             ).map((net) => {
               const checked = policy.allowedExecutionNetworks.includes(net.id);
               return (
-                <label
+                <button
                   key={net.id}
-                  className={`flex items-center gap-2.5 text-xs ${
-                    net.disabled
-                      ? "cursor-not-allowed text-white/40"
-                      : "cursor-pointer text-white"
+                  type="button"
+                  disabled={net.disabled || net.id === "hedera"}
+                  onClick={() => toggleNetwork(net.id)}
+                  className={`inline-flex items-center gap-2 rounded-[3px] border px-3 py-1.5 font-mono-tabular text-xs transition-colors disabled:opacity-50 ${
+                    checked
+                      ? "border-[#AFDDFF] bg-[#AFDDFF]/15 text-white"
+                      : "border-white/15 bg-black/50 text-white/60"
                   }`}
                 >
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    disabled={net.disabled || net.id === "hedera"}
-                    onChange={() => toggleNetwork(net.id)}
-                    className="h-4 w-4 accent-[#AFDDFF]"
-                  />
+                  {net.id === "hedera" ? (
+                    <HederaMark className="h-3.5 w-3.5" />
+                  ) : (
+                    <UnichainMark className="h-3.5 w-3.5" />
+                  )}
                   <span>{net.label}</span>
-                </label>
+                </button>
               );
             })}
           </div>
         </div>
 
-        <div className="rounded-[4px] border border-white/12 bg-black/45 p-4 lg:col-span-8">
-          <div className="font-manrope text-[11px] font-medium text-[#AFDDFF]">
-            ALLOWED FINANCIAL OPERATIONS (POLICY PREFERENCE)
+        <div className="rounded-[4px] border border-white/12 bg-black/45 p-3.5 lg:col-span-8">
+          <div className="font-manrope text-[10px] tracking-wide text-[#AFDDFF]">
+            ALLOWED OPERATIONS
           </div>
-          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="mt-2.5 grid grid-cols-2 gap-2">
             {OPERATIONS.map((op) => {
               const checked = policy.allowedOperations.includes(op.id);
+              const Icon = op.icon;
               return (
-                <label
+                <button
                   key={op.id}
-                  className="flex cursor-pointer items-start gap-2.5 rounded-[3px] border border-white/10 bg-[#121515]/80 p-2.5 text-xs"
+                  type="button"
+                  onClick={() => toggleOperation(op.id)}
+                  aria-pressed={checked}
+                  className={`flex items-center gap-2 rounded-[3px] border px-2.5 py-2 text-left text-xs transition-colors ${
+                    checked
+                      ? "border-[#AFDDFF] bg-[#AFDDFF]/12 text-white"
+                      : "border-white/10 bg-[#121515]/75 text-white/55 hover:text-white"
+                  }`}
                 >
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() => toggleOperation(op.id)}
-                    className="mt-0.5 h-4 w-4 accent-[#AFDDFF]"
+                  <Icon
+                    className={`h-3.5 w-3.5 shrink-0 ${
+                      checked ? "text-[#AFDDFF]" : "text-white/45"
+                    }`}
                   />
-                  <span>
-                    <span className="block font-medium text-white">
-                      {op.label}
-                    </span>
-                    <span className="mt-0.5 block text-[11px] text-[var(--axiom-ink-secondary)]">
-                      {op.note}
-                    </span>
-                  </span>
-                </label>
+                  <span className="truncate">{op.label}</span>
+                </button>
               );
             })}
           </div>
         </div>
       </div>
 
-      {/* Policy Disclaimer */}
-      <div className="flex items-start gap-2.5 rounded-[4px] border border-white/10 bg-black/50 p-3.5 text-xs text-[var(--axiom-ink-secondary)]">
-        <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#AFDDFF]" />
-        <p>
-          These settings define local initial policy preferences only. They do
-          not request token allowances, grant delegated signing keys, or
-          enforce on-chain spending limits. Enforceable policy execution will
-          be introduced in later phases.
-        </p>
+      {/* 1-Line Non-Enforceable Notice */}
+      <div className="flex items-center gap-2 font-mono-tabular text-[11px] text-[var(--axiom-ink-secondary)]">
+        <Lock className="h-3.5 w-3.5 shrink-0 text-[#AFDDFF]" />
+        <span>
+          Local preferences only · Delegated signing and on-chain allowances are
+          inactive.
+        </span>
       </div>
 
       {validationErrors.length > 0 && (
         <div
           role="alert"
-          className="rounded-[4px] border border-[var(--axiom-warn)]/45 bg-[var(--axiom-warn-dim)] p-3.5 text-xs"
+          className="rounded-[4px] border border-[var(--axiom-warn)]/45 bg-[var(--axiom-warn-dim)] p-3 text-xs"
         >
           <div className="flex items-center gap-2 font-mono-tabular font-semibold text-[var(--axiom-warn)]">
             <AlertTriangle className="h-4 w-4" />
-            POLICY VALIDATION ERROR
+            {validationErrors[0]}
           </div>
-          <ul className="mt-1.5 list-disc space-y-1 pl-5 text-white">
-            {validationErrors.map((err) => (
-              <li key={err}>{err}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {!policy.requireHumanApproval && (
-        <div className="flex items-start gap-2 rounded-[4px] border border-[var(--axiom-warn)]/40 bg-[var(--axiom-warn-dim)] p-3 text-xs text-[var(--axiom-warn)]">
-          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>
-            Note: Human approval preference is relaxed in local config. No
-            autonomous signing is active in Phase 03.01.
-          </span>
         </div>
       )}
 
@@ -390,16 +349,17 @@ export function FinancialPolicyForm({
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex min-h-[44px] items-center rounded-[3px] border border-white/15 bg-black/50 px-5 font-manrope text-sm font-medium text-white hover:border-white/35"
+          className="inline-flex min-h-[42px] items-center rounded-[3px] border border-white/15 bg-black/50 px-5 font-manrope text-sm font-medium text-white hover:border-white/35"
         >
           Back
         </button>
         <button
           type="button"
           onClick={onContinue}
-          className="inline-flex min-h-[44px] items-center rounded-[3px] bg-[#AFDDFF] px-6 font-manrope text-sm font-medium text-black transition-colors hover:bg-[#c8e8ff]"
+          className="inline-flex min-h-[42px] items-center gap-2 rounded-[3px] bg-[#AFDDFF] px-6 font-manrope text-sm font-medium text-black transition-colors hover:bg-[#c8e8ff]"
         >
-          Review Workspace
+          Review
+          <ArrowRight className="h-4 w-4" />
         </button>
       </div>
     </div>

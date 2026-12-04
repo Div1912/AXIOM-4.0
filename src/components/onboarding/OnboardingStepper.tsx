@@ -11,12 +11,12 @@ export interface StepDefinition {
 
 export const ONBOARDING_STEPS: StepDefinition[] = [
   { step: 1, label: "Welcome", shortLabel: "Welcome" },
-  { step: 2, label: "Wallet Connection", shortLabel: "Wallet" },
-  { step: 3, label: "Hedera Settlement", shortLabel: "Hedera" },
-  { step: 4, label: "Unichain Capital", shortLabel: "Unichain" },
-  { step: 5, label: "Treasury Workspace", shortLabel: "Workspace" },
-  { step: 6, label: "Financial Authority", shortLabel: "Policies" },
-  { step: 7, label: "Review & Complete", shortLabel: "Review" },
+  { step: 2, label: "Wallet", shortLabel: "Wallet" },
+  { step: 3, label: "Hedera", shortLabel: "Hedera" },
+  { step: 4, label: "Unichain", shortLabel: "Unichain" },
+  { step: 5, label: "Workspace", shortLabel: "Workspace" },
+  { step: 6, label: "Boundaries", shortLabel: "Policies" },
+  { step: 7, label: "Review", shortLabel: "Review" },
 ];
 
 interface OnboardingStepperProps {
@@ -32,7 +32,6 @@ export function OnboardingStepper({
 }: OnboardingStepperProps) {
   return (
     <nav aria-label="Onboarding progress" className="w-full">
-      {/* Desktop horizontal stepper matching landing page numbered nav language */}
       <ol className="hidden grid-cols-7 gap-2 lg:grid">
         {ONBOARDING_STEPS.map((item) => {
           const isCurrent = item.step === currentStep;
@@ -49,12 +48,12 @@ export function OnboardingStepper({
                 disabled={!canJump}
                 onClick={() => canJump && onStepSelect?.(item.step)}
                 aria-current={isCurrent ? "step" : undefined}
-                className={`flex w-full items-center gap-2 rounded-[4px] border px-3 py-2.5 text-left backdrop-blur-md transition-colors ${
+                className={`flex w-full items-center gap-2 rounded-[4px] border px-2.5 py-2 text-left backdrop-blur-md transition-colors ${
                   isCurrent
                     ? "border-[#AFDDFF] bg-[#AFDDFF]/12 text-white"
                     : isCompleted
-                      ? "border-[var(--axiom-accent-border)] bg-black/60 text-white hover:border-[#AFDDFF]/60"
-                      : "border-white/10 bg-black/40 text-white/50"
+                      ? "border-[var(--axiom-accent-border)] bg-black/55 text-white hover:border-[#AFDDFF]/60"
+                      : "border-white/10 bg-black/35 text-white/45"
                 } ${canJump ? "cursor-pointer" : "cursor-default"}`}
               >
                 <span
@@ -63,7 +62,7 @@ export function OnboardingStepper({
                       ? "bg-[#AFDDFF] text-black"
                       : isCompleted
                         ? "border border-[var(--axiom-accent-border)] bg-[var(--axiom-accent-dim)] text-[var(--axiom-accent)]"
-                        : "border border-white/15 text-white/60"
+                        : "border border-white/15 text-white/55"
                   }`}
                 >
                   {isCompleted ? (
@@ -72,7 +71,7 @@ export function OnboardingStepper({
                     `0${item.step}`
                   )}
                 </span>
-                <span className="truncate font-manrope text-[12px] tracking-tight">
+                <span className="truncate font-manrope text-[12px]">
                   {item.shortLabel}
                 </span>
               </button>
@@ -81,28 +80,22 @@ export function OnboardingStepper({
         })}
       </ol>
 
-      {/* Mobile / Tablet compact progress bar */}
-      <div className="rounded-[4px] border border-white/10 bg-black/60 p-3 backdrop-blur-md lg:hidden">
+      <div className="rounded-[4px] border border-white/10 bg-black/55 p-3 backdrop-blur-md lg:hidden">
         <div className="flex items-center justify-between font-manrope text-xs">
-          <span className="text-[#AFDDFF]">
-            0{currentStep}. // STEP 0{currentStep} OF 07
-          </span>
+          <span className="text-[#AFDDFF]">STEP 0{currentStep} / 07</span>
           <span className="text-white">
             {ONBOARDING_STEPS[currentStep - 1]?.label}
           </span>
         </div>
         <div className="mt-2 grid grid-cols-7 gap-1">
-          {ONBOARDING_STEPS.map((item) => {
-            const active = item.step <= currentStep;
-            return (
-              <div
-                key={item.step}
-                className={`h-1.5 rounded-[2px] ${
-                  active ? "bg-[#AFDDFF]" : "bg-white/15"
-                }`}
-              />
-            );
-          })}
+          {ONBOARDING_STEPS.map((item) => (
+            <div
+              key={item.step}
+              className={`h-1.5 rounded-[2px] ${
+                item.step <= currentStep ? "bg-[#AFDDFF]" : "bg-white/15"
+              }`}
+            />
+          ))}
         </div>
       </div>
     </nav>

@@ -29,9 +29,9 @@ export function WalletOption({
   installLabel = "Install",
 }: WalletOptionProps) {
   return (
-    <div className="flex flex-col justify-between gap-3 rounded-[4px] border border-white/12 bg-black/50 p-3.5 backdrop-blur-sm transition-colors hover:border-[#AFDDFF]/45 sm:flex-row sm:items-center">
-      <div className="flex min-w-0 items-start gap-3">
-        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[3px] border border-white/15 bg-black/60">
+    <div className="flex items-center justify-between gap-3 rounded-[4px] border border-white/12 bg-black/50 p-3 backdrop-blur-sm transition-colors hover:border-[#AFDDFF]/45">
+      <div className="flex min-w-0 items-center gap-3">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[4px] border border-white/15 bg-black/65">
           {icon}
         </div>
         <div className="min-w-0">
@@ -39,40 +39,38 @@ export function WalletOption({
             <span className="font-display text-sm font-semibold text-white">
               {name}
             </span>
-            <span className="rounded-[3px] border border-white/15 bg-white/[0.04] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--axiom-ink-secondary)]">
+            <span className="rounded-[3px] border border-white/12 bg-white/[0.04] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--axiom-ink-secondary)]">
               {networkTag}
             </span>
             <span
               className={`font-manrope text-[10px] font-medium ${
-                available
-                  ? "text-[#AFDDFF]"
-                  : "text-[var(--axiom-ink-secondary)]"
+                available ? "text-[#AFDDFF]" : "text-white/45"
               }`}
             >
-              [ {statusLabel} ]
+              {statusLabel}
             </span>
           </div>
-          <p className="mt-1 text-xs leading-relaxed text-[var(--axiom-ink-secondary)]">
+          <p className="mt-0.5 truncate text-xs text-[var(--axiom-ink-secondary)]">
             {description}
           </p>
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-2">
+      <div className="shrink-0">
         {available && onConnect ? (
           <button
             type="button"
             disabled={disabled || connecting}
             onClick={onConnect}
-            className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-[3px] bg-[#AFDDFF] px-3.5 font-manrope text-xs font-medium text-black transition-colors hover:bg-[#c8e8ff] disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-[3px] bg-[#AFDDFF] px-3.5 font-manrope text-xs font-medium text-black transition-colors hover:bg-[#c8e8ff] disabled:cursor-not-allowed disabled:opacity-50"
           >
             {connecting ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                CONNECTING...
+                Connecting
               </>
             ) : (
-              "CONNECT"
+              "Connect"
             )}
           </button>
         ) : installUrl ? (
@@ -80,13 +78,13 @@ export function WalletOption({
             href={installUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-[3px] border border-white/15 bg-black/60 px-3.5 font-manrope text-xs text-white transition-colors hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
+            className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-[3px] border border-white/15 bg-black/60 px-3 font-manrope text-xs text-white transition-colors hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
           >
             {installLabel}
             <ExternalLink className="h-3.5 w-3.5" />
           </a>
         ) : (
-          <span className="font-mono-tabular text-[11px] text-[var(--axiom-ink-secondary)]">
+          <span className="font-mono-tabular text-[11px] text-white/45">
             Unavailable
           </span>
         )}

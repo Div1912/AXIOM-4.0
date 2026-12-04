@@ -36,19 +36,25 @@ export function AxiomMark({
   );
 }
 
+export function HederaMark({ className = "h-6 w-6" }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      xmlns="http://www.w3.org/2000/svg"
+      role="img"
+      aria-label="Hedera"
+    >
+      <path d="M12 0a12 12 0 1 0 0 24 12 12 0 0 0 0-24Zm4.9571 17.3963h-1.5812V14.01H8.6224v3.3777H7.0498V6.6037H8.631v3.3845h6.7535V6.6037h1.5812zm-1.5812-6.2592H8.6224v1.7241h6.7535Z" />
+    </svg>
+  );
+}
+
 export function HederaLogo({ className = "h-6 w-auto" }: { className?: string }) {
   return (
     <span className={`inline-flex items-center gap-2.5 ${className}`}>
-      <svg
-        className="h-6 w-6 shrink-0"
-        viewBox="0 0 24 24"
-        fill="currentColor"
-        xmlns="http://www.w3.org/2000/svg"
-        role="img"
-        aria-label="Hedera"
-      >
-        <path d="M12 0a12 12 0 1 0 0 24 12 12 0 0 0 0-24Zm4.9571 17.3963h-1.5812V14.01H8.6224v3.3777H7.0498V6.6037H8.631v3.3845h6.7535V6.6037h1.5812zm-1.5812-6.2592H8.6224v1.7241h6.7535Z" />
-      </svg>
+      <HederaMark className="h-6 w-6 shrink-0" />
       <span className="font-display text-[17px] font-semibold tracking-tight">
         Hedera
       </span>
@@ -106,6 +112,24 @@ export function UniswapLogo({ className = "h-6 w-auto" }: { className?: string }
         Uniswap
       </span>
     </span>
+  );
+}
+
+export function UnichainMark({ className = "h-6 w-6" }: { className?: string }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 42 41"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      role="img"
+      aria-label="Unichain"
+    >
+      <path
+        d="M40.8892 19.9632C30.0485 19.9632 21.2697 11.1756 21.2697 0.34375H20.5087V19.9632H0.88916V20.7243C11.7299 20.7243 20.5087 29.5119 20.5087 40.3437H21.2697V20.7243H40.8892V19.9632Z"
+        fill="#F50DB4"
+      />
+    </svg>
   );
 }
 

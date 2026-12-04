@@ -1,3 +1,5 @@
+import { HederaMark, UnichainMark } from "@/components/icons/BrandMarks";
+import { UsdcMark } from "@/components/icons/WalletMarks";
 import type { NetworkConfiguration } from "@/types/onboarding";
 
 interface NetworkSelectorProps<T extends string> {
@@ -46,7 +48,12 @@ export function NetworkSelector<T extends string>({
               }`}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="font-display text-sm font-semibold text-white">
+                <span className="inline-flex items-center gap-2 font-display text-sm font-semibold text-white">
+                  {opt.config.family === "hedera" ? (
+                    <HederaMark className="h-4 w-4 text-white" />
+                  ) : (
+                    <UnichainMark className="h-4 w-4" />
+                  )}
                   {opt.config.name}
                 </span>
                 <span
@@ -59,10 +66,13 @@ export function NetworkSelector<T extends string>({
                   {opt.badge ?? opt.config.environment}
                 </span>
               </div>
-              <div className="mt-2 font-mono-tabular text-[11px] text-[var(--axiom-ink-secondary)]">
-                {opt.config.chainId} · USDC{" "}
-                {opt.config.usdcAsset.identifier.slice(0, 14)}
-                {opt.config.usdcAsset.identifier.length > 14 ? "..." : ""}
+              <div className="mt-2 flex items-center gap-1.5 font-mono-tabular text-[11px] text-[var(--axiom-ink-secondary)]">
+                <UsdcMark className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {opt.config.chainId} ·{" "}
+                  {opt.config.usdcAsset.identifier.slice(0, 14)}
+                  {opt.config.usdcAsset.identifier.length > 14 ? "..." : ""}
+                </span>
               </div>
             </button>
           );
