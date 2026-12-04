@@ -1,13 +1,17 @@
 ---
-name: AXIOM 4.0 Design System
+name: AXIOM Design System
 description: Predictive and Adaptive Cross-Chain Financial Intelligence — Carbon-obsidian financial telemetry and neuro-symbolic architecture system.
 colors:
+  bg-hero: "#000000"
   bg-primary: "#0D0F10"
   bg-secondary: "#121515"
   surface: "#171A1B"
   surface-elevated: "#1D2122"
   accent: "#D0F59A"
   accent-ink: "#0D0F10"
+  hero-ice: "#AFDDFF"
+  hero-ice-hover: "#c8e8ff"
+  hero-white: "#ffffff"
   ink-primary: "#F5F5F2"
   ink-secondary: "#969C98"
   border-hairline: "#2B302E"
@@ -15,6 +19,47 @@ colors:
   warn-signal: "#E5B85C"
   danger-halt: "#E86D6D"
 typography:
+  hero-display:
+    fontFamily: "Graphik LCG Regular Regular, Graphik LCG, sans-serif"
+    fontSize: "60px"
+    fontWeight: 400
+    lineHeight: 1
+    letterSpacing: "0em"
+  hero-display-lg:
+    fontFamily: "Graphik LCG Regular Regular, Graphik LCG, sans-serif"
+    fontSize: "54px"
+    fontWeight: 400
+    lineHeight: 1
+  hero-display-sm:
+    fontFamily: "Graphik LCG Regular Regular, Graphik LCG, sans-serif"
+    fontSize: "44px"
+    fontWeight: 400
+    lineHeight: 1
+  hero-wordmark:
+    fontFamily: "Graphik LCG Regular Regular, Graphik LCG, sans-serif"
+    fontSize: "21px"
+    fontWeight: 400
+    lineHeight: 1
+  hero-menu-item:
+    fontFamily: "Manrope, sans-serif"
+    fontSize: "28px"
+    fontWeight: 400
+    lineHeight: 1.2
+  hero-menu-index:
+    fontFamily: "Manrope, sans-serif"
+    fontSize: "14px"
+    fontWeight: 400
+    lineHeight: 1
+  hero-ui:
+    fontFamily: "Manrope, sans-serif"
+    fontSize: "13px"
+    fontWeight: 400
+    lineHeight: 1.2
+  hero-caption:
+    fontFamily: "Manrope, sans-serif"
+    fontSize: "11px"
+    fontWeight: 400
+    lineHeight: 1.27
   display:
     fontFamily: "Space Grotesk, system-ui, sans-serif"
     fontSize: "clamp(2.1rem, 3.3vw, 3rem)"
@@ -42,6 +87,11 @@ typography:
     fontSize: "0.75rem"
     fontWeight: 500
     lineHeight: 1.4
+  skip-link:
+    fontFamily: "Manrope, sans-serif"
+    fontSize: "0.8125rem"
+    fontWeight: 500
+    lineHeight: 1.2
 rounded:
   sm: "4px"
   md: "6px"
@@ -65,7 +115,7 @@ components:
     height: "48px"
 ---
 
-# Design System: AXIOM 4.0
+# Design System: AXIOM
 
 ## Overview
 
@@ -114,7 +164,7 @@ AXIOM's visual language prioritizes institutional clarity, numerical precision, 
 
 ## Elevation & Depth
 
-Surfaces use crisp `1px` borders (`#2B302E` and `#3C4340`) and subtle luminance steps (`#0D0F10` -> `#121515` -> `#171A1B`) rather than heavy drop shadows or frosted blurs.
+A single persistent `fixed inset-0 z-0` background `<video>` plays continuously across routes behind `z-10` content. The hero renders cleanly over the unblurred video, while Sections 03–12, `/app`, `/docs`, and footer surfaces use crisp `1px` borders (`#2B302E` and `#3C4340`) paired with subtle frosted dark-glass translucency (`.axiom-glass-section`: `rgba(13, 15, 16, 0.58)` + `blur(16px) saturate(145%)`, `.axiom-glass-section-alt`: `rgba(18, 21, 21, 0.66)` + `blur(20px) saturate(150%)`) to preserve legibility while letting ambient motion show behind panels.
 
 ## Shapes
 

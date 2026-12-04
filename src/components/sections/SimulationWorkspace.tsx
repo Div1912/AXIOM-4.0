@@ -99,7 +99,7 @@ export function SimulationWorkspace({
       {...(compactHeading
         ? { "aria-label": "AXIOM Treasury Simulation Workspace" }
         : { "aria-labelledby": "simulation-heading" })}
-      className="border-b border-[var(--axiom-border)] bg-[var(--axiom-bg)] py-20 lg:py-28"
+      className="axiom-glass-section border-b border-[var(--axiom-border)] py-20 lg:py-28"
     >
       <div className="axiom-container">
         {!compactHeading && (
@@ -127,7 +127,7 @@ export function SimulationWorkspace({
         )}
 
         {/* Workspace Shell */}
-        <div className="mt-10 overflow-hidden rounded-lg border border-[var(--axiom-border-strong)] bg-[var(--axiom-bg-alt)]">
+        <div className="mt-10 overflow-hidden rounded-lg border border-[var(--axiom-border-strong)] bg-[#121515]/82">
           {/* Top Objective Telemetry Bar */}
           <div className="grid grid-cols-2 divide-x divide-y divide-[var(--axiom-border)] border-b border-[var(--axiom-border)] bg-[var(--axiom-surface)] sm:grid-cols-4 sm:divide-y-0">
             <div className="p-4">

@@ -58,7 +58,7 @@ export function CrossChainSection() {
     <section
       id="cross-chain"
       aria-labelledby="crosschain-heading"
-      className="border-b border-[var(--axiom-border)] bg-[var(--axiom-bg-alt)] py-20 lg:py-28"
+      className="axiom-glass-section-alt border-b border-[var(--axiom-border)] py-20 lg:py-28"
     >
       <div className="axiom-container">
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-end">

@@ -51,8 +51,8 @@ export function AppWorkspaceClient() {
   const [view, setView] = useState<"treasury" | "activity">(initialView);
 
   return (
-    <main id="top" className="flex-1 bg-[var(--axiom-bg)]">
-      <div className="border-b border-[var(--axiom-border)] bg-[var(--axiom-bg-alt)] py-8">
+    <main id="top" className="flex-1 bg-transparent">
+      <div className="axiom-glass-section-alt border-b border-[var(--axiom-border)] py-8">
         <div className="axiom-container">
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
             <div>
@@ -64,7 +64,7 @@ export function AppWorkspaceClient() {
                 Back to overview
               </Link>
               <h1 className="mt-2 font-display text-2xl font-bold tracking-tight text-[var(--axiom-ink)] sm:text-3xl">
-                AXIOM 4.0 Treasury Workspace
+                AXIOM Treasury Workspace
               </h1>
               <p className="mt-1 text-sm text-[var(--axiom-ink-secondary)]">
                 Interactive deterministic simulation mode. Zero private keys,
@@ -107,9 +107,9 @@ export function AppWorkspaceClient() {
       {view === "treasury" ? (
         <SimulationWorkspace compactHeading />
       ) : (
-        <section className="py-12 lg:py-16">
+        <section className="axiom-glass-section py-12 lg:py-16">
           <div className="axiom-container">
-            <div className="rounded-lg border border-[var(--axiom-border)] bg-[var(--axiom-bg-alt)] p-5 sm:p-6">
+            <div className="rounded-lg border border-[var(--axiom-border)] bg-[#121515]/80 p-5 sm:p-6">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--axiom-border)] pb-4">
                 <div>
                   <h2 className="font-display text-lg font-semibold text-[var(--axiom-ink)]">

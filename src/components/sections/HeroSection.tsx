@@ -1,579 +1,391 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useRef } from "react";
 import Link from "next/link";
-import { motion } from "motion/react";
-import { ArrowRight, Pause, Play, ShieldCheck } from "lucide-react";
+import {
+  motion,
+  useReducedMotion,
+  useScroll,
+  useSpring,
+  useTransform,
+  type MotionValue,
+} from "motion/react";
 
-const ENGINE_PHASES = [
-  {
-    id: "inputs",
-    label: "Capital Discovery",
-    code: "01 // LIQUIDITY HORIZON",
-    metric: "80.00 USDC shortfall detected",
-    detail: "Hedera: 20.00 USDC + HBAR | Unichain: Uniswap v4 depth active",
-  },
-  {
-    id: "evidence",
-    label: "ENSv2 & x402 Proof",
-    code: "02 // EVSI OPTIMIZER",
-    metric: "EVSI +1.00 USDC > 0.12 fee",
-    detail: "ENSv2 attestor ACTIVE | x402 quote freshness verified (2s TTL)",
-  },
-  {
-    id: "evaluate",
-    label: "Strategy Challenge",
-    code: "03 // DEBATE & PROOF",
-    metric: "3 routes simulated vs bounds",
-    detail: "Slippage <= 1.50% | Deadline <= 10m 00s | Budget <= 102.00 USDC",
-  },
-  {
-    id: "settle",
-    label: "Verified Settlement",
-    code: "04 // HEDERA HCS RECORD",
-    metric: "100.00 USDC target settled",
-    detail: "SaucerSwap execution committed | HCS rationale proof anchored",
-  },
-] as const;
+const VERTICAL_POSITIONS = ["12.6%", "37.5%", "61.9%", "86.2%"];
+const HORIZONTAL_POSITIONS = ["32.7%", "71.4%"];
+
+const CONNECTORS = [
+  { x1: "38%", y1: "14%", x2: "52%", y2: "14%", delay: 1200 },
+  { x1: "52%", y1: "14%", x2: "60%", y2: "27%", delay: 1400 },
+  { x1: "32%", y1: "58%", x2: "20%", y2: "74%", delay: 1500 },
+  { x1: "20%", y1: "74%", x2: "6%", y2: "74%", delay: 1700 },
+  { x1: "78%", y1: "53%", x2: "63%", y2: "53%", delay: 1800 },
+  { x1: "63%", y1: "53%", x2: "50%", y2: "63%", delay: 2000 },
+];
+
+const LAZY_SPRING = {
+  stiffness: 140,
+  damping: 24,
+  mass: 0.6,
+  restDelta: 0.0005,
+} as const;
+
+function GridLines({
+  progress,
+  reduced,
+}: {
+  progress: MotionValue<number>;
+  reduced: boolean;
+}) {
+  const y = useTransform(progress, [0, 1], [0, 130]);
+  const scale = useTransform(progress, [0, 1], [1, 1.045]);
+  const opacity = useTransform(progress, [0.05, 0.88], [1, 0.14]);
+
+  return (
+    <motion.div
+      className="absolute inset-0 pointer-events-none will-change-transform"
+      aria-hidden="true"
+      style={reduced ? undefined : { y, scale, opacity }}
+    >
+      {VERTICAL_POSITIONS.map((left, i) => (
+        <div
+          key={`v-${left}`}
+          className="absolute top-0 h-full w-px bg-white/[0.04] anim-grid-v"
+          style={{ left, animationDelay: `${600 + i * 100}ms` }}
+        />
+      ))}
+
+      {HORIZONTAL_POSITIONS.map((top, i) => (
+        <div
+          key={`h-${top}`}
+          className="absolute left-0 w-full h-px bg-white/[0.04] anim-grid-h"
+          style={{ top, animationDelay: `${800 + i * 150}ms` }}
+        />
+      ))}
+
+      {HORIZONTAL_POSITIONS.map((top, hi) =>
+        VERTICAL_POSITIONS.map((left, vi) => (
+          <div
+            key={`plus-${hi}-${vi}`}
+            className="absolute anim-scale-in"
+            style={{
+              top,
+              left,
+              animationDelay: `${1000 + (hi * 4 + vi) * 80}ms`,
+            }}
+          >
+            <div className="absolute w-[10px] h-px bg-white/70 -translate-x-1/2 -translate-y-1/2" />
+            <div className="absolute w-px h-[10px] bg-white/70 -translate-x-1/2 -translate-y-1/2" />
+          </div>
+        ))
+      )}
+    </motion.div>
+  );
+}
+
+function ConnectorLine({
+  x1,
+  y1,
+  x2,
+  y2,
+  delay,
+}: {
+  x1: string;
+  y1: string;
+  x2: string;
+  y2: string;
+  delay: number;
+}) {
+  return (
+    <svg
+      className="absolute inset-0 w-full h-full pointer-events-none anim-fade-in"
+      style={{ animationDelay: `${delay}ms` }}
+    >
+      <line
+        x1={x1}
+        y1={y1}
+        x2={x2}
+        y2={y2}
+        stroke="rgba(255,255,255,0.25)"
+        strokeWidth="1"
+        vectorEffect="non-scaling-stroke"
+      />
+    </svg>
+  );
+}
+
+function CentralNodes({
+  progress,
+  reduced,
+}: {
+  progress: MotionValue<number>;
+  reduced: boolean;
+}) {
+  // Cluster 1: [ LIQUIDITY_HORIZON ] floats gently up & left
+  const c1Y = useTransform(progress, [0, 1], [0, -78]);
+  const c1X = useTransform(progress, [0, 1], [0, -32]);
+  const c1Opacity = useTransform(progress, [0.12, 0.9], [1, 0]);
+  const sq1Rotate = useTransform(progress, [0, 1], [0, 12]);
+  const sq1Scale = useTransform(progress, [0, 1], [1, 0.86]);
+
+  // Cluster 2: [ EVSI_PROOF_ENGINE ] glides smoothly left & gently upward
+  const c2Y = useTransform(progress, [0, 1], [0, -42]);
+  const c2X = useTransform(progress, [0, 1], [0, -52]);
+  const c2Opacity = useTransform(progress, [0.12, 0.88], [1, 0]);
+  const sq2Rotate = useTransform(progress, [0, 1], [0, -10]);
+  const sq2Scale = useTransform(progress, [0, 1], [1, 0.88]);
+
+  // Cluster 3: [ HCS_SETTLEMENT ] floats up & right
+  const c3Y = useTransform(progress, [0, 1], [0, -52]);
+  const c3X = useTransform(progress, [0, 1], [0, 44]);
+  const c3Opacity = useTransform(progress, [0.12, 0.88], [1, 0]);
+  const sq3Rotate = useTransform(progress, [0, 1], [0, 14]);
+  const sq3Scale = useTransform(progress, [0, 1], [1, 0.84]);
+
+  return (
+    <div
+      className="absolute inset-0 pointer-events-none hidden md:block"
+      aria-hidden="true"
+    >
+      {/* Cluster 1 */}
+      <motion.div
+        className="absolute inset-0 pointer-events-none will-change-transform"
+        style={reduced ? undefined : { x: c1X, y: c1Y, opacity: c1Opacity }}
+      >
+        {CONNECTORS.slice(0, 2).map((line, i) => (
+          <ConnectorLine
+            key={`conn-1-${i}`}
+            x1={line.x1}
+            y1={line.y1}
+            x2={line.x2}
+            y2={line.y2}
+            delay={line.delay}
+          />
+        ))}
+        <motion.div
+          className="absolute top-[27%] left-[60%] w-[80px] h-[80px] lg:w-[100px] lg:h-[100px] will-change-transform"
+          style={reduced ? undefined : { rotate: sq1Rotate, scale: sq1Scale }}
+        >
+          <div
+            className="w-full h-full border border-white/80 anim-scale-in"
+            style={{ animationDelay: "1500ms" }}
+          />
+        </motion.div>
+        <div
+          className="absolute top-[11%] left-[26%] anim-slide-left"
+          style={{ animationDelay: "1100ms" }}
+        >
+          <span className="font-manrope text-white text-[13px] leading-[15.6px] whitespace-nowrap">
+            [ LIQUIDITY_HORIZON ]
+          </span>
+          <p className="font-manrope text-white/50 text-[11px] leading-[14px] mt-[4px] max-w-[160px]">
+            Anticipates treasury shortfalls across Hedera and Unichain.
+          </p>
+        </div>
+      </motion.div>
+
+      {/* Cluster 2 */}
+      <motion.div
+        className="absolute inset-0 pointer-events-none will-change-transform"
+        style={reduced ? undefined : { x: c2X, y: c2Y, opacity: c2Opacity }}
+      >
+        {CONNECTORS.slice(2, 4).map((line, i) => (
+          <ConnectorLine
+            key={`conn-2-${i}`}
+            x1={line.x1}
+            y1={line.y1}
+            x2={line.x2}
+            y2={line.y2}
+            delay={line.delay}
+          />
+        ))}
+        <motion.div
+          className="absolute top-[58%] left-[32%] w-[80px] h-[80px] lg:w-[100px] lg:h-[100px] will-change-transform"
+          style={reduced ? undefined : { rotate: sq2Rotate, scale: sq2Scale }}
+        >
+          <div
+            className="w-full h-full border border-white/80 anim-scale-in"
+            style={{ animationDelay: "1800ms" }}
+          />
+        </motion.div>
+        <div
+          className="absolute top-[76%] left-[3%] anim-slide-left"
+          style={{ animationDelay: "1400ms" }}
+        >
+          <span className="font-manrope text-white text-[13px] leading-[15.6px] whitespace-nowrap">
+            [ EVSI_PROOF_ENGINE ]
+          </span>
+          <p className="font-manrope text-white/50 text-[11px] leading-[14px] mt-[4px] max-w-[160px]">
+            Acquires x402 data via ENSv2 and challenges every strategy.
+          </p>
+        </div>
+      </motion.div>
+
+      {/* Cluster 3 */}
+      <motion.div
+        className="absolute inset-0 pointer-events-none will-change-transform"
+        style={reduced ? undefined : { x: c3X, y: c3Y, opacity: c3Opacity }}
+      >
+        {CONNECTORS.slice(4, 6).map((line, i) => (
+          <ConnectorLine
+            key={`conn-3-${i}`}
+            x1={line.x1}
+            y1={line.y1}
+            x2={line.x2}
+            y2={line.y2}
+            delay={line.delay}
+          />
+        ))}
+        <motion.div
+          className="absolute top-[63%] left-[50%] w-[80px] h-[80px] lg:w-[100px] lg:h-[100px] will-change-transform"
+          style={reduced ? undefined : { rotate: sq3Rotate, scale: sq3Scale }}
+        >
+          <div
+            className="w-full h-full border border-white/80 anim-scale-in"
+            style={{ animationDelay: "2100ms" }}
+          />
+        </motion.div>
+        <div
+          className="absolute top-[50%] left-[78%] anim-slide-right"
+          style={{ animationDelay: "1700ms" }}
+        >
+          <span className="font-manrope text-white text-[13px] leading-[15.6px] whitespace-nowrap">
+            [ HCS_SETTLEMENT ]
+          </span>
+          <p className="font-manrope text-white/50 text-[11px] leading-[14px] mt-[4px] max-w-[180px]">
+            Executes bounded DeFi settlement with verifiable Hedera records.
+          </p>
+        </div>
+      </motion.div>
+    </div>
+  );
+}
 
 export function HeroSection() {
-  const [activePhase, setActivePhase] = useState(0);
-  const [isPaused, setIsPaused] = useState(false);
+  const sectionRef = useRef<HTMLElement>(null);
+  const reduced = Boolean(useReducedMotion());
 
-  useEffect(() => {
-    const prefersReduced =
-      typeof window !== "undefined" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const { scrollYProgress } = useScroll({
+    target: sectionRef,
+    offset: ["start start", "end start"],
+  });
 
-    if (isPaused || prefersReduced) return;
+  const lazyProgress = useSpring(scrollYProgress, LAZY_SPRING);
 
-    const timer = window.setInterval(() => {
-      setActivePhase((prev) => (prev + 1) % ENGINE_PHASES.length);
-    }, 3200);
+  const headlineY = useTransform(lazyProgress, [0, 1], [0, 72]);
+  const headlineX = useTransform(lazyProgress, [0, 1], [0, -32]);
+  const headlineScale = useTransform(lazyProgress, [0, 1], [1, 0.94]);
+  const headlineOpacity = useTransform(lazyProgress, [0.1, 0.84], [1, 0]);
 
-    return () => window.clearInterval(timer);
-  }, [isPaused]);
+  const ctaY = useTransform(lazyProgress, [0, 1], [0, -10]);
+  const ctaX = useTransform(lazyProgress, [0, 1], [0, -42]);
+  const ctaOpacity = useTransform(lazyProgress, [0.05, 0.72], [1, 0]);
 
-  const current = ENGINE_PHASES[activePhase];
+  const cardY = useTransform(lazyProgress, [0, 1], [0, -24]);
+  const cardX = useTransform(lazyProgress, [0, 1], [0, 38]);
+  const cardScale = useTransform(lazyProgress, [0, 1], [1, 0.96]);
+  const cardOpacity = useTransform(lazyProgress, [0.06, 0.75], [1, 0]);
 
   return (
     <section
+      ref={sectionRef}
       id="top"
-      className="relative flex min-h-[calc(100svh-4rem)] items-center border-b border-[var(--axiom-border)] bg-[var(--axiom-bg)] py-10 lg:py-12"
+      aria-label="AXIOM Hero"
+      className="relative w-full h-screen min-h-[640px] overflow-hidden bg-transparent border-b border-white/15 scroll-mt-0"
     >
-      <div className="axiom-container grid grid-cols-1 items-center gap-10 lg:grid-cols-12 lg:gap-10">
-        {/* Left: Editorial Messaging */}
+      {/* Layer 1: Content over global background video with live lazy-scroll parallax */}
+      <div className="relative z-10 w-full h-full">
+        {/* Main Heading */}
         <motion.div
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-          className="min-w-0 lg:col-span-5"
+          className="absolute top-[128px] sm:top-[152px] md:top-[168px] left-5 md:left-[35px] max-w-[300px] sm:max-w-[420px] md:max-w-[520px] xl:max-w-[560px] will-change-transform"
+          style={
+            reduced
+              ? undefined
+              : {
+                  x: headlineX,
+                  y: headlineY,
+                  scale: headlineScale,
+                  opacity: headlineOpacity,
+                }
+          }
         >
-          <div className="mb-5 inline-flex items-center gap-2.5 font-mono-tabular text-xs font-medium tracking-[0.08em] text-[var(--axiom-accent)]">
-            <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--axiom-accent)]" />
-            AUTONOMOUS FINANCIAL INTELLIGENCE
-          </div>
-
-          <h1 className="font-display text-[clamp(2.1rem,3.3vw,3rem)] font-bold leading-[1.08] tracking-[-0.03em] text-[var(--axiom-ink)]">
-            Capital is decentralized.
-            <br />
-            Intelligence shouldn&apos;t be fragmented.
+          <h1
+            className="font-graphik text-white font-normal leading-[1em] anim-fade-up text-[32px] sm:text-[44px] lg:text-[54px] xl:text-[60px]"
+            style={{ animationDelay: "400ms" }}
+          >
+            Capital is decentralized. Intelligence shouldn&apos;t be fragmented.
           </h1>
+        </motion.div>
 
-          <p className="mt-5 max-w-[54ch] text-base leading-[1.6] text-[var(--axiom-ink-secondary)] sm:text-[17px]">
-            AXIOM anticipates financial needs, discovers capital across chains,
-            constructs intelligent strategies, and executes verifiable financial
-            decisions under uncertainty.
-          </p>
+        <GridLines progress={lazyProgress} reduced={reduced} />
+        <CentralNodes progress={lazyProgress} reduced={reduced} />
 
-          <div className="mt-7 flex flex-wrap items-center gap-3.5">
+        {/* Bottom Row */}
+        <div className="absolute bottom-5 md:bottom-[35px] left-5 md:left-[35px] right-5 md:right-[35px] flex flex-col md:flex-row items-start md:items-end justify-between gap-5 md:gap-0 pointer-events-none">
+          {/* Left CTA */}
+          <motion.div
+            className="pointer-events-auto will-change-transform"
+            style={reduced ? undefined : { x: ctaX, y: ctaY, opacity: ctaOpacity }}
+          >
             <Link
               href="/app"
-              className="inline-flex min-h-[48px] items-center gap-2 rounded bg-[var(--axiom-accent)] px-6 text-[15px] font-semibold text-[var(--axiom-accent-ink)] transition-opacity hover:opacity-90 active:scale-[0.98]"
+              className="bg-[#AFDDFF] px-[16px] md:px-[20px] py-[10px] md:py-[12px] flex items-center gap-[10px] hover:bg-[#c8e8ff] transition-colors anim-fade-up"
+              style={{ animationDelay: "900ms" }}
             >
-              Launch AXIOM
-              <ArrowRight className="h-4 w-4" />
+              <span className="text-black text-[16px] leading-none" aria-hidden="true">
+                &#10022;
+              </span>
+              <span className="font-manrope text-black text-[12px] md:text-[13px] leading-[15.6px] uppercase tracking-wide">
+                Launch AXIOM
+              </span>
             </Link>
+          </motion.div>
 
-            <a
-              href="#intelligence-action"
-              className="inline-flex min-h-[48px] items-center gap-2 rounded border border-[var(--axiom-border-strong)] bg-[var(--axiom-surface)] px-5 text-[15px] font-medium text-[var(--axiom-ink)] transition-colors hover:border-[var(--axiom-ink-secondary)] hover:bg-[var(--axiom-surface-elevated)] active:scale-[0.98]"
-            >
-              Explore Intelligence
-            </a>
-          </div>
+          {/* Right Info Card */}
+          <motion.div
+            className="relative max-w-[280px] hidden sm:block pointer-events-auto will-change-transform"
+            style={
+              reduced
+                ? undefined
+                : { x: cardX, y: cardY, scale: cardScale, opacity: cardOpacity }
+            }
+          >
+            <div className="anim-slide-right" style={{ animationDelay: "1100ms" }}>
+              <span className="font-manrope text-black text-[13px] leading-[15.6px] bg-[#AFDDFF] px-[6px] py-[2px] inline-block mb-[10px]">
+                NOT A BOT — AN INTELLIGENCE
+              </span>
 
-          <div className="mt-7 grid grid-cols-3 gap-4 border-t border-[var(--axiom-border)] pt-5">
-            <div>
-              <div className="font-mono-tabular text-xs text-[var(--axiom-ink-secondary)]">
-                Decision Model
-              </div>
-              <div className="mt-0.5 font-display text-sm font-semibold text-[var(--axiom-ink)]">
-                Neuro-Symbolic + EVSI
-              </div>
-            </div>
-            <div>
-              <div className="font-mono-tabular text-xs text-[var(--axiom-ink-secondary)]">
-                Execution Anchor
-              </div>
-              <div className="mt-0.5 font-display text-sm font-semibold text-[var(--axiom-ink)]">
-                Hedera + HCS Proof
-              </div>
-            </div>
-            <div>
-              <div className="font-mono-tabular text-xs text-[var(--axiom-ink-secondary)]">
-                Trust Root
-              </div>
-              <div className="mt-0.5 font-display text-sm font-semibold text-[var(--axiom-ink)]">
-                ENSv2 + x402
-              </div>
-            </div>
-          </div>
-        </motion.div>
-
-        {/* Right: AXIOM Intelligence Engine Topology Visualization */}
-        <motion.div
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.55, delay: 0.08, ease: [0.16, 1, 0.3, 1] }}
-          className="min-w-0 lg:col-span-7"
-        >
-          <div className="rounded-lg border border-[var(--axiom-border)] bg-[var(--axiom-bg-alt)] p-4 sm:p-5">
-            {/* Engine Header Controls */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--axiom-border)] pb-3.5">
-              <div className="flex items-center gap-2.5 font-mono-tabular text-xs text-[var(--axiom-ink)]">
-                <ShieldCheck className="h-4 w-4 text-[var(--axiom-accent)]" />
-                <span>AXIOM 4.0 // DECISION TOPOLOGY</span>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <div className="flex items-center gap-1" role="tablist" aria-label="Engine lifecycle stage">
-                  {ENGINE_PHASES.map((phase, idx) => (
-                    <button
-                      key={phase.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={activePhase === idx}
-                      onClick={() => {
-                        setActivePhase(idx);
-                        setIsPaused(true);
-                      }}
-                      className={`min-h-[32px] rounded px-2.5 font-mono-tabular text-[11px] transition-colors ${
-                        activePhase === idx
-                          ? "bg-[var(--axiom-accent)] font-semibold text-[var(--axiom-accent-ink)]"
-                          : "border border-[var(--axiom-border)] bg-[var(--axiom-surface)] text-[var(--axiom-ink-secondary)] hover:text-[var(--axiom-ink)]"
-                      }`}
-                    >
-                      0{idx + 1}
-                    </button>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsPaused((p) => !p)}
-                  aria-label={isPaused ? "Resume engine cycle" : "Pause engine cycle"}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded border border-[var(--axiom-border)] bg-[var(--axiom-surface)] text-[var(--axiom-ink-secondary)] transition-colors hover:text-[var(--axiom-ink)]"
+              <div className="relative p-[20px]">
+                <svg
+                  className="absolute inset-0 w-full h-full pointer-events-none"
+                  viewBox="0 0 280 168"
+                  preserveAspectRatio="none"
+                  aria-hidden="true"
                 >
-                  {isPaused ? (
-                    <Play className="h-3.5 w-3.5" />
-                  ) : (
-                    <Pause className="h-3.5 w-3.5" />
-                  )}
-                </button>
-              </div>
-            </div>
-
-            {/* Precision Vector Architecture Diagram */}
-            <div className="relative mt-4 overflow-hidden rounded border border-[var(--axiom-border)] bg-[#0D0F10] p-3 sm:p-4">
-              <svg
-                viewBox="0 0 720 350"
-                className="h-auto w-full"
-                role="img"
-                aria-label="AXIOM Intelligence Engine diagram linking Hedera and Unichain inputs, ENSv2 authorized evidence providers, strategy evaluation, and Hedera verified settlement"
-              >
-                <defs>
-                  <pattern
-                    id="heroGrid"
-                    width="36"
-                    height="36"
-                    patternUnits="userSpaceOnUse"
-                  >
-                    <path
-                      d="M 36 0 L 0 0 0 36"
-                      fill="none"
-                      stroke="#2B302E"
-                      strokeWidth="0.6"
-                      strokeOpacity="0.45"
-                    />
-                  </pattern>
-                </defs>
-                <rect width="720" height="350" fill="url(#heroGrid)" />
-
-                {/* Connection Paths: Inputs -> Evaluation Core -> Settlement */}
-                {/* Hedera Input -> Core */}
-                <path
-                  d="M 210 66 L 262 66 L 288 148 L 310 148"
-                  fill="none"
-                  stroke={activePhase === 0 ? "#D0F59A" : "#3B423F"}
-                  strokeWidth={activePhase === 0 ? "2" : "1.25"}
-                />
-                {/* Unichain Input -> Core */}
-                <path
-                  d="M 210 175 L 310 175"
-                  fill="none"
-                  stroke={activePhase === 0 || activePhase === 2 ? "#D0F59A" : "#3B423F"}
-                  strokeWidth={activePhase === 0 || activePhase === 2 ? "2" : "1.25"}
-                />
-                {/* ENSv2 + x402 Evidence -> Core */}
-                <path
-                  d="M 210 284 L 262 284 L 288 202 L 310 202"
-                  fill="none"
-                  stroke={activePhase === 1 ? "#D0F59A" : "#3B423F"}
-                  strokeWidth={activePhase === 1 ? "2" : "1.25"}
-                  strokeDasharray={activePhase === 1 ? "none" : "4 4"}
-                />
-                {/* Core -> Settlement */}
-                <path
-                  d="M 468 175 L 522 175"
-                  fill="none"
-                  stroke={activePhase === 3 ? "#D0F59A" : "#3B423F"}
-                  strokeWidth={activePhase === 3 ? "2.25" : "1.25"}
-                />
-                {/* Settlement -> HCS Proof */}
-                <path
-                  d="M 612 220 L 612 254"
-                  fill="none"
-                  stroke={activePhase === 3 ? "#D0F59A" : "#3B423F"}
-                  strokeWidth={activePhase === 3 ? "2" : "1.25"}
-                />
-
-                {/* Animated Packet Markers (subtle, deterministic) */}
-                {activePhase === 0 && (
-                  <circle cx="250" cy="66" r="4" fill="#D0F59A" />
-                )}
-                {activePhase === 1 && (
-                  <circle cx="262" cy="284" r="4" fill="#D0F59A" />
-                )}
-                {activePhase === 2 && (
-                  <circle cx="389" cy="112" r="4" fill="#D0F59A" />
-                )}
-                {activePhase === 3 && (
-                  <circle cx="495" cy="175" r="4.5" fill="#D0F59A" />
-                )}
-
-                {/* Left Node 1: Hedera Liquidity */}
-                <g transform="translate(22, 24)">
-                  <rect
-                    width="188"
-                    height="84"
-                    rx="6"
-                    fill="#171A1B"
-                    stroke={activePhase === 0 ? "#D0F59A" : "#2B302E"}
-                    strokeWidth={activePhase === 0 ? "1.5" : "1"}
+                  <polygon
+                    points="0.5,0.5 279.5,0.5 279.5,167.5 30,167.5 0.5,137.5"
+                    fill="none"
+                    stroke="#AFDDFF"
+                    strokeWidth="1"
+                    vectorEffect="non-scaling-stroke"
                   />
-                  <text
-                    x="14"
-                    y="24"
-                    fill="#969C98"
-                    fontSize="10"
-                    fontFamily="var(--font-geist-mono), monospace"
-                  >
-                    INPUT // HEDERA
-                  </text>
-                  <text
-                    x="14"
-                    y="47"
-                    fill="#F5F5F2"
-                    fontSize="14"
-                    fontWeight="600"
-                    fontFamily="var(--font-space-grotesk), sans-serif"
-                  >
-                    SaucerSwap + Balance
-                  </text>
-                  <text
-                    x="14"
-                    y="68"
-                    fill="#D0F59A"
-                    fontSize="11.5"
-                    fontFamily="var(--font-geist-mono), monospace"
-                  >
-                    20.00 USDC | HBAR Ready
-                  </text>
-                </g>
+                </svg>
 
-                {/* Left Node 2: Unichain + Uniswap */}
-                <g transform="translate(22, 133)">
-                  <rect
-                    width="188"
-                    height="84"
-                    rx="6"
-                    fill="#171A1B"
-                    stroke={activePhase === 0 || activePhase === 2 ? "#D0F59A" : "#2B302E"}
-                    strokeWidth={activePhase === 0 || activePhase === 2 ? "1.5" : "1"}
-                  />
-                  <text
-                    x="14"
-                    y="24"
-                    fill="#969C98"
-                    fontSize="10"
-                    fontFamily="var(--font-geist-mono), monospace"
-                  >
-                    INPUT // UNICHAIN
-                  </text>
-                  <text
-                    x="14"
-                    y="47"
-                    fill="#F5F5F2"
-                    fontSize="14"
-                    fontWeight="600"
-                    fontFamily="var(--font-space-grotesk), sans-serif"
-                  >
-                    Uniswap Capital Source
-                  </text>
-                  <text
-                    x="14"
-                    y="68"
-                    fill="#969C98"
-                    fontSize="11.5"
-                    fontFamily="var(--font-geist-mono), monospace"
-                  >
-                    Executable Quote Ready
-                  </text>
-                </g>
-
-                {/* Left Node 3: ENSv2 + x402 */}
-                <g transform="translate(22, 242)">
-                  <rect
-                    width="188"
-                    height="84"
-                    rx="6"
-                    fill="#171A1B"
-                    stroke={activePhase === 1 ? "#D0F59A" : "#2B302E"}
-                    strokeWidth={activePhase === 1 ? "1.5" : "1"}
-                  />
-                  <text
-                    x="14"
-                    y="24"
-                    fill="#969C98"
-                    fontSize="10"
-                    fontFamily="var(--font-geist-mono), monospace"
-                  >
-                    EVIDENCE // ENSv2 + x402
-                  </text>
-                  <text
-                    x="14"
-                    y="47"
-                    fill="#F5F5F2"
-                    fontSize="14"
-                    fontWeight="600"
-                    fontFamily="var(--font-space-grotesk), sans-serif"
-                  >
-                    Authorized Providers
-                  </text>
-                  <text
-                    x="14"
-                    y="68"
-                    fill={activePhase === 1 ? "#D0F59A" : "#969C98"}
-                    fontSize="11.5"
-                    fontFamily="var(--font-geist-mono), monospace"
-                  >
-                    EVSI Check // Key ACTIVE
-                  </text>
-                </g>
-
-                {/* Center Node: AXIOM Strategy Evaluation Core */}
-                <g transform="translate(310, 96)">
-                  <rect
-                    width="158"
-                    height="158"
-                    rx="8"
-                    fill="#121515"
-                    stroke={activePhase === 2 ? "#D0F59A" : "#3B423F"}
-                    strokeWidth={activePhase === 2 ? "1.75" : "1.25"}
-                  />
-                  <rect
-                    x="10"
-                    y="10"
-                    width="138"
-                    height="24"
-                    rx="4"
-                    fill="#171A1B"
-                    stroke="#2B302E"
-                  />
-                  <text
-                    x="79"
-                    y="26"
-                    textAnchor="middle"
-                    fill="#D0F59A"
-                    fontSize="10"
-                    fontWeight="600"
-                    fontFamily="var(--font-geist-mono), monospace"
-                  >
-                    REASONING ENGINE
-                  </text>
-
-                  <text
-                    x="79"
-                    y="62"
-                    textAnchor="middle"
-                    fill="#F5F5F2"
-                    fontSize="14"
-                    fontWeight="700"
-                    fontFamily="var(--font-space-grotesk), sans-serif"
-                  >
-                    Strategy Evaluation
-                  </text>
-                  <text
-                    x="79"
-                    y="84"
-                    textAnchor="middle"
-                    fill="#969C98"
-                    fontSize="11"
-                    fontFamily="var(--font-geist-sans), sans-serif"
-                  >
-                    Neuro-Symbolic Proof
-                  </text>
-                  <text
-                    x="79"
-                    y="102"
-                    textAnchor="middle"
-                    fill="#969C98"
-                    fontSize="11"
-                    fontFamily="var(--font-geist-sans), sans-serif"
-                  >
-                    Adversarial Digital Twin
-                  </text>
-
-                  <line
-                    x1="18"
-                    y1="118"
-                    x2="140"
-                    y2="118"
-                    stroke="#2B302E"
-                  />
-                  <text
-                    x="79"
-                    y="138"
-                    textAnchor="middle"
-                    fill={activePhase >= 2 ? "#D0F59A" : "#F5F5F2"}
-                    fontSize="11"
-                    fontFamily="var(--font-geist-mono), monospace"
-                  >
-                    {activePhase === 2
-                      ? "CHALLENGING ROUTES"
-                      : activePhase === 3
-                        ? "PLAN VERIFIED"
-                        : "CONSTRAINTS ARMED"}
-                  </text>
-                </g>
-
-                {/* Right Top Node: Verified Settlement */}
-                <g transform="translate(522, 118)">
-                  <rect
-                    width="176"
-                    height="102"
-                    rx="6"
-                    fill="#171A1B"
-                    stroke={activePhase === 3 ? "#D0F59A" : "#2B302E"}
-                    strokeWidth={activePhase === 3 ? "1.75" : "1"}
-                  />
-                  <text
-                    x="14"
-                    y="24"
-                    fill="#969C98"
-                    fontSize="10"
-                    fontFamily="var(--font-geist-mono), monospace"
-                  >
-                    OUTPUT // SETTLEMENT
-                  </text>
-                  <text
-                    x="14"
-                    y="50"
-                    fill="#F5F5F2"
-                    fontSize="14.5"
-                    fontWeight="600"
-                    fontFamily="var(--font-space-grotesk), sans-serif"
-                  >
-                    100.00 USDC Settled
-                  </text>
-                  <text
-                    x="14"
-                    y="72"
-                    fill="#D0F59A"
-                    fontSize="11"
-                    fontFamily="var(--font-geist-mono), monospace"
-                  >
-                    Hedera Finality (&lt;10m)
-                  </text>
-                  <text
-                    x="14"
-                    y="90"
-                    fill="#969C98"
-                    fontSize="10.5"
-                    fontFamily="var(--font-geist-mono), monospace"
-                  >
-                    Policy Bounds: PASSED
-                  </text>
-                </g>
-
-                {/* Right Bottom Node: HCS Decision Record */}
-                <g transform="translate(522, 254)">
-                  <rect
-                    width="176"
-                    height="72"
-                    rx="6"
-                    fill="#121515"
-                    stroke={activePhase === 3 ? "#D0F59A" : "#2B302E"}
-                    strokeWidth={activePhase === 3 ? "1.5" : "1"}
-                  />
-                  <text
-                    x="14"
-                    y="24"
-                    fill="#969C98"
-                    fontSize="10"
-                    fontFamily="var(--font-geist-mono), monospace"
-                  >
-                    AUDIT // HEDERA HCS
-                  </text>
-                  <text
-                    x="14"
-                    y="45"
-                    fill="#F5F5F2"
-                    fontSize="13"
-                    fontWeight="600"
-                    fontFamily="var(--font-space-grotesk), sans-serif"
-                  >
-                    Verifiable Decision Log
-                  </text>
-                  <text
-                    x="14"
-                    y="62"
-                    fill="#969C98"
-                    fontSize="10.5"
-                    fontFamily="var(--font-geist-mono), monospace"
-                  >
-                    Evidence + Regret Hook
-                  </text>
-                </g>
-              </svg>
-            </div>
-
-            {/* Live Phase Status Footer */}
-            <div className="mt-3.5 flex flex-col justify-between gap-2 rounded border border-[var(--axiom-border)] bg-[var(--axiom-surface)] px-3.5 py-2.5 sm:flex-row sm:items-center">
-              <div className="min-w-0">
-                <div className="font-mono-tabular text-[11px] text-[var(--axiom-accent)]">
-                  {current.code} — {current.label}
-                </div>
-                <p className="truncate text-xs text-[var(--axiom-ink-secondary)]">
-                  {current.detail}
+                <p className="relative font-manrope text-white text-[13px] leading-[18px] mb-[18px]">
+                  AXIOM anticipates financial needs, discovers capital across
+                  chains, and executes verifiable decisions under uncertainty.
                 </p>
-              </div>
-              <div className="shrink-0 font-mono-tabular text-xs font-semibold text-[var(--axiom-ink)]">
-                {current.metric}
+
+                <a
+                  href="#intelligence-action"
+                  className="relative font-manrope text-[#AFDDFF] text-[13px] leading-[15.6px] cursor-pointer hover:underline"
+                >
+                  EXPLORE_INTELLIGENCE
+                </a>
               </div>
             </div>
-          </div>
-        </motion.div>
+          </motion.div>
+        </div>
       </div>
     </section>
   );

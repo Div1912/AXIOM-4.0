@@ -24,7 +24,7 @@ export function ProblemSection() {
     <section
       id="product"
       aria-labelledby="problem-heading"
-      className="border-b border-[var(--axiom-border)] bg-[var(--axiom-bg)] py-20 lg:py-28"
+      className="axiom-glass-section border-b border-[var(--axiom-border)] py-20 lg:py-28"
     >
       <div className="axiom-container grid grid-cols-1 items-start gap-12 lg:grid-cols-12 lg:gap-12">
         {/* Left: Editorial Dossier */}
@@ -60,7 +60,7 @@ export function ProblemSection() {
 
         {/* Right: Distributed Capital vs Urgent Obligation Schematic */}
         <div className="min-w-0 lg:col-span-6">
-          <div className="rounded-lg border border-[var(--axiom-border)] bg-[var(--axiom-bg-alt)] p-5 sm:p-6">
+          <div className="rounded-lg border border-[var(--axiom-border)] bg-[#121515]/75 p-5 sm:p-6">
             <div className="flex items-center justify-between border-b border-[var(--axiom-border)] pb-3">
               <span className="font-mono-tabular text-xs font-medium text-[var(--axiom-ink)]">
                 LIQUIDITY DISTRIBUTION VS OBLIGATION

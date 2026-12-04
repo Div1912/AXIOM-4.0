@@ -4,9 +4,9 @@ import { SiteFooter } from "@/components/chrome/SiteFooter";
 
 export default function NotFoundPage() {
   return (
-    <div className="flex min-h-screen flex-col bg-[var(--axiom-bg)]">
+    <div className="flex min-h-screen flex-col bg-transparent">
       <SiteHeader />
-      <main className="flex flex-1 items-center py-24">
+      <main className="axiom-glass-section flex flex-1 items-center py-24">
         <div className="axiom-container max-w-2xl">
           <div className="font-mono-tabular text-xs text-[var(--axiom-accent)]">
             404 // ROUTE NOT FOUND

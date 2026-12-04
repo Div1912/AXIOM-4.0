@@ -6,15 +6,15 @@ export function FinalCtaSection() {
   return (
     <section
       aria-labelledby="final-cta-heading"
-      className="border-b border-[var(--axiom-border)] bg-[var(--axiom-bg-alt)] py-20 lg:py-28"
+      className="axiom-glass-section-alt border-b border-[var(--axiom-border)] py-20 lg:py-28"
     >
       <div className="axiom-container">
-        <div className="relative overflow-hidden rounded-lg border border-[var(--axiom-border-strong)] bg-[#0D0F10] px-6 py-14 sm:px-12 lg:px-16 lg:py-20">
+        <div className="relative overflow-hidden rounded-lg border border-[var(--axiom-border-strong)] bg-[#0D0F10]/78 px-6 py-14 backdrop-blur-md sm:px-12 lg:px-16 lg:py-20">
           <div className="relative z-10 grid grid-cols-1 items-center gap-10 lg:grid-cols-12">
             <div className="lg:col-span-8">
               <div className="inline-flex items-center gap-2.5 font-mono-tabular text-xs font-medium text-[var(--axiom-accent)]">
                 <AxiomMark className="h-5 w-5" />
-                <span>AXIOM 4.0</span>
+                <span>AXIOM</span>
               </div>
 
               <h2

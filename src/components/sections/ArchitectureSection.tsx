@@ -31,7 +31,7 @@ export function ArchitectureSection() {
     <section
       id="architecture"
       aria-labelledby="architecture-heading"
-      className="border-b border-[var(--axiom-border)] bg-[var(--axiom-bg-alt)] py-20 lg:py-28"
+      className="axiom-glass-section-alt border-b border-[var(--axiom-border)] py-20 lg:py-28"
     >
       <div className="axiom-container">
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-end">
@@ -86,7 +86,7 @@ export function ArchitectureSection() {
             <div className="rounded-lg border border-[var(--axiom-border)] bg-[#0D0F10] p-4 sm:p-5">
               <div className="flex items-center justify-between border-b border-[var(--axiom-border)] pb-3">
                 <span className="font-mono-tabular text-xs font-medium text-[var(--axiom-ink)]">
-                  AXIOM 4.0 // MODULE GRAPH
+                  AXIOM // MODULE GRAPH
                 </span>
                 <span className="font-mono-tabular text-xs text-[var(--axiom-accent)]">
                   MODULE {activeModule.number}
@@ -97,7 +97,7 @@ export function ArchitectureSection() {
                 viewBox="0 0 420 350"
                 className="mt-3 h-auto w-full"
                 role="img"
-                aria-label="Connected architecture diagram of AXIOM 4.0's nine intelligence modules"
+                aria-label="Connected architecture diagram of AXIOM's nine intelligence modules"
               >
                 {/* Theme Grouping Rings */}
                 <rect

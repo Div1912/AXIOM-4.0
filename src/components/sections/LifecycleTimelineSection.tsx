@@ -620,7 +620,7 @@ export function LifecycleTimelineSection() {
   return (
     <section
       aria-labelledby="lifecycle-heading"
-      className="border-b border-[var(--axiom-border)] bg-[var(--axiom-bg)] py-20 lg:py-28"
+      className="axiom-glass-section border-b border-[var(--axiom-border)] py-20 lg:py-28"
     >
       <div className="axiom-container">
         <div className="max-w-[60ch]">

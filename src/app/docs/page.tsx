@@ -8,15 +8,15 @@ import { INTELLIGENCE_MODULES, SECURITY_CONTROLS } from "@/lib/axiom-data";
 export const metadata: Metadata = {
   title: "Documentation",
   description:
-    "Technical documentation for AXIOM 4.0: nine intelligence systems, EVSI information economics, neuro-symbolic proof verification, ENSv2, x402, and Hedera HCS.",
+    "Technical documentation for AXIOM: nine intelligence systems, EVSI information economics, neuro-symbolic proof verification, ENSv2, x402, and Hedera HCS.",
 };
 
 export default function DocsPage() {
   return (
-    <div className="flex min-h-screen flex-col bg-[var(--axiom-bg)]">
+    <div className="flex min-h-screen flex-col bg-transparent">
       <SiteHeader />
 
-      <main id="top" className="flex-1 py-12 lg:py-16">
+      <main id="top" className="axiom-glass-section flex-1 py-12 lg:py-16">
         <div className="axiom-container grid grid-cols-1 gap-10 lg:grid-cols-12">
           {/* Sidebar Table of Contents */}
           <aside className="lg:sticky lg:top-24 lg:col-span-3 lg:self-start">
@@ -79,7 +79,7 @@ export default function DocsPage() {
           <article className="space-y-14 lg:col-span-9">
             <header className="border-b border-[var(--axiom-border)] pb-8">
               <div className="font-mono-tabular text-xs text-[var(--axiom-accent)]">
-                AXIOM 4.0 // TECHNICAL REFERENCE
+                AXIOM // TECHNICAL REFERENCE
               </div>
               <h1 className="mt-3 font-display text-3xl font-bold tracking-tight text-[var(--axiom-ink)] sm:text-4xl">
                 Predictive and Adaptive Cross-Chain Financial Intelligence

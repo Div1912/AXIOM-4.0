@@ -7,12 +7,12 @@ import { AppWorkspaceClient } from "@/components/workspace/AppWorkspaceClient";
 export const metadata: Metadata = {
   title: "Treasury Workspace Simulation",
   description:
-    "Interactive deterministic treasury liquidity simulation for AXIOM 4.0 across Hedera, SaucerSwap, Uniswap, Unichain, ENSv2, and x402.",
+    "Interactive deterministic treasury liquidity simulation for AXIOM across Hedera, SaucerSwap, Uniswap, Unichain, ENSv2, and x402.",
 };
 
 export default function AppPage() {
   return (
-    <div className="flex min-h-screen flex-col bg-[var(--axiom-bg)]">
+    <div className="flex min-h-screen flex-col bg-transparent">
       <SiteHeader />
       <Suspense
         fallback={

@@ -20,7 +20,7 @@ export function SecuritySection() {
     <section
       id="security"
       aria-labelledby="security-heading"
-      className="border-b border-[var(--axiom-border)] bg-[var(--axiom-bg)] py-20 lg:py-28"
+      className="axiom-glass-section border-b border-[var(--axiom-border)] py-20 lg:py-28"
     >
       <div className="axiom-container grid grid-cols-1 gap-12 lg:grid-cols-12 lg:items-start">
         {/* Left 7 Cols: 10 Deterministic Security Controls */}

@@ -11,8 +11,8 @@ export default function GlobalError({
   reset: () => void;
 }) {
   return (
-    <main className="flex min-h-screen items-center justify-center bg-[var(--axiom-bg)] px-6 py-16">
-      <div className="w-full max-w-md rounded-lg border border-[var(--axiom-border-strong)] bg-[var(--axiom-bg-alt)] p-6">
+    <main className="axiom-glass-section flex min-h-screen items-center justify-center px-6 py-16">
+      <div className="w-full max-w-md rounded-lg border border-[var(--axiom-border-strong)] bg-[#121515]/85 p-6">
         <div className="flex items-center gap-2 font-mono-tabular text-xs text-[var(--axiom-warn)]">
           <AlertTriangle className="h-4 w-4" />
           <span>RUNTIME BOUNDARY // SAFE RECOVERY</span>

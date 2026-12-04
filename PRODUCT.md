@@ -16,7 +16,7 @@ Institutional Web3 treasury operators, autonomous protocol managers, and DeFi in
 
 ## Product Purpose
 
-Present AXIOM 4.0 — a Predictive and Adaptive Cross-Chain Financial Intelligence Agent — so visitors understand its purpose, autonomous reasoning architecture, competitive differentiation, and financial utility within the first ten seconds, and can test its deterministic decision-making behavior interactively.
+Present AXIOM — a Predictive and Adaptive Cross-Chain Financial Intelligence Agent — so visitors understand its purpose, autonomous reasoning architecture, competitive differentiation, and financial utility within the first ten seconds, and can test its deterministic decision-making behavior interactively.
 
 ## Positioning
 

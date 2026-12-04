@@ -1,6 +1,9 @@
 import type { Metadata, Viewport } from "next";
-import { Geist, Geist_Mono, Space_Grotesk } from "next/font/google";
+import { Geist, Geist_Mono, Manrope, Space_Grotesk } from "next/font/google";
 import { MotionProvider } from "@/components/providers/MotionProvider";
+import { LenisProvider } from "@/components/providers/LenisProvider";
+import { GlobalVideoBackdrop } from "@/components/chrome/GlobalVideoBackdrop";
+import "lenis/dist/lenis.css";
 import "./globals.css";
 
 const spaceGrotesk = Space_Grotesk({
@@ -22,8 +25,15 @@ const geistMono = Geist_Mono({
   variable: "--font-geist-mono",
 });
 
+const manrope = Manrope({
+  subsets: ["latin"],
+  weight: ["400", "500"],
+  display: "swap",
+  variable: "--font-manrope",
+});
+
 export const viewport: Viewport = {
-  themeColor: "#0D0F10",
+  themeColor: "#000000",
   colorScheme: "dark",
 };
 
@@ -33,7 +43,7 @@ export const metadata: Metadata = {
     template: "%s | AXIOM",
   },
   description:
-    "AXIOM 4.0 is an autonomous financial intelligence agent for high-stakes, deadline-constrained cross-chain treasury liquidity management across Hedera, Uniswap, Unichain, ENSv2, x402, and SaucerSwap.",
+    "AXIOM is an autonomous financial intelligence agent for high-stakes, deadline-constrained cross-chain treasury liquidity management across Hedera, Uniswap, Unichain, ENSv2, x402, and SaucerSwap.",
   keywords: [
     "AXIOM",
     "autonomous financial intelligence",
@@ -71,13 +81,24 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${spaceGrotesk.variable} ${geistSans.variable} ${geistMono.variable}`}
+      className={`${spaceGrotesk.variable} ${geistSans.variable} ${geistMono.variable} ${manrope.variable}`}
     >
-      <body className="min-h-screen bg-[var(--axiom-bg)] text-[var(--axiom-ink)] antialiased selection:bg-[#D0F59A]/25 selection:text-[#F5F5F2]">
-        <a href="#top" className="axiom-skip-link">
-          Skip to content
-        </a>
-        <MotionProvider>{children}</MotionProvider>
+      <head>
+        <link
+          href="https://db.onlinewebfonts.com/c/ca3d10781128664daddf89bf2e2d1305?family=Graphik+LCG+Regular+Regular"
+          rel="stylesheet"
+        />
+      </head>
+      <body className="relative min-h-screen bg-[#000000] text-[var(--axiom-ink)] antialiased selection:bg-[#AFDDFF]/25 selection:text-white">
+        <MotionProvider>
+          <LenisProvider>
+            <GlobalVideoBackdrop />
+            <a href="#top" className="axiom-skip-link">
+              Skip to content
+            </a>
+            <div className="relative z-10">{children}</div>
+          </LenisProvider>
+        </MotionProvider>
       </body>
     </html>
   );

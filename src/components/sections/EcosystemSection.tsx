@@ -57,7 +57,7 @@ export function EcosystemSection() {
     <section
       id="ecosystem"
       aria-labelledby="ecosystem-heading"
-      className="border-b border-[var(--axiom-border)] bg-[var(--axiom-bg-alt)] py-12 lg:py-14"
+      className="axiom-glass-section-alt border-b border-[var(--axiom-border)] py-12 lg:py-14"
     >
       <div className="axiom-container">
         <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
@@ -83,7 +83,7 @@ export function EcosystemSection() {
               onMouseLeave={() => setHoveredId(null)}
               onFocus={() => setHoveredId(protocol.id)}
               onBlur={() => setHoveredId(null)}
-              className="group flex min-h-[84px] flex-col items-center justify-center bg-[var(--axiom-bg)] px-4 py-5 text-[var(--axiom-ink)] transition-colors hover:bg-[var(--axiom-surface)] focus-visible:z-10"
+              className="group flex min-h-[84px] flex-col items-center justify-center bg-[#0D0F10]/65 px-4 py-5 text-[var(--axiom-ink)] transition-colors hover:bg-[#171A1B]/80 focus-visible:z-10"
             >
               <div className="opacity-85 transition-opacity group-hover:opacity-100">
                 {protocol.renderLogo()}

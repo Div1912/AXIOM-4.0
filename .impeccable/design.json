@@ -1,9 +1,21 @@
 {
   "schemaVersion": 2,
   "generatedAt": "2026-12-04T18:10:00Z",
-  "title": "Design System: AXIOM 4.0",
+  "title": "Design System: AXIOM",
   "extensions": {
     "colorMeta": {
+      "bg-hero": {
+        "role": "neutral",
+        "displayName": "Pure Void",
+        "canonical": "#000000",
+        "tonalRamp": ["#000000", "#0A0C0D", "#0D0F10", "#121515", "#171A1B", "#2B302E", "#969C98", "#FFFFFF"]
+      },
+      "hero-ice": {
+        "role": "primary",
+        "displayName": "Lumen Ice Blue",
+        "canonical": "#AFDDFF",
+        "tonalRamp": ["#132433", "#244766", "#4278A6", "#6EA8D9", "#8FC4F0", "#AFDDFF", "#C8E8FF", "#EBF6FF"]
+      },
       "bg-primary": {
         "role": "neutral",
         "displayName": "Obsidian Carbon",
@@ -11,7 +23,7 @@
         "tonalRamp": ["#0A0C0D", "#0D0F10", "#121515", "#171A1B", "#1D2122", "#2B302E", "#969C98", "#F5F5F2"]
       },
       "accent": {
-        "role": "primary",
+        "role": "secondary",
         "displayName": "Signal Lime",
         "canonical": "#D0F59A",
         "tonalRamp": ["#1E2616", "#3E5228", "#658640", "#8EC058", "#B2DF77", "#D0F59A", "#E3F9C0", "#F3FCE4"]

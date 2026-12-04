@@ -73,7 +73,7 @@ export function SolutionSection() {
   return (
     <section
       aria-labelledby="solution-heading"
-      className="border-b border-[var(--axiom-border)] bg-[var(--axiom-bg-alt)] py-20 lg:py-28"
+      className="axiom-glass-section-alt border-b border-[var(--axiom-border)] py-20 lg:py-28"
     >
       <div className="axiom-container">
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-end">
@@ -109,8 +109,8 @@ export function SolutionSection() {
                   aria-pressed={selected}
                   className={`w-full rounded-md border px-5 py-4 text-left transition-colors ${
                     selected
-                      ? "border-[var(--axiom-accent)] bg-[var(--axiom-surface)]"
-                      : "border-[var(--axiom-border)] bg-[var(--axiom-bg)] hover:border-[var(--axiom-border-strong)]"
+                      ? "border-[var(--axiom-accent)] bg-[#171A1B]/85"
+                      : "border-[var(--axiom-border)] bg-[#0D0F10]/65 hover:border-[var(--axiom-border-strong)]"
                   }`}
                 >
                   <div className="flex items-start gap-3.5">
@@ -139,7 +139,7 @@ export function SolutionSection() {
 
           {/* Right: Convergent Reasoning Diagram + Reasoning vs Automation Table */}
           <div className="flex flex-col justify-between gap-6 lg:col-span-7">
-            <div className="rounded-lg border border-[var(--axiom-border)] bg-[#0D0F10] p-4 sm:p-5">
+            <div className="rounded-lg border border-[var(--axiom-border)] bg-[#0D0F10]/75 p-4 sm:p-5">
               <div className="flex items-center justify-between border-b border-[var(--axiom-border)] pb-3">
                 <span className="font-mono-tabular text-xs text-[var(--axiom-ink)]">
                   CONVERGENT FINANCIAL REASONING SYSTEM

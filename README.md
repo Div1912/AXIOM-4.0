@@ -1,6 +1,6 @@
 # AXIOM — Predictive & Adaptive Cross-Chain Financial Intelligence
 
-Production landing page and interactive treasury intelligence simulation for **AXIOM 4.0**.
+Production landing page and interactive treasury intelligence simulation for **AXIOM**.
 
 ## Stack
 

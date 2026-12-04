@@ -3,7 +3,7 @@ import { AxiomMark, GithubMark } from "@/components/icons/BrandMarks";
 
 export function SiteFooter() {
   return (
-    <footer className="bg-[#0A0C0D] py-14 text-sm text-[var(--axiom-ink-secondary)]">
+    <footer className="axiom-glass-footer border-t border-[var(--axiom-border)] py-14 text-sm text-[var(--axiom-ink-secondary)]">
         <div className="axiom-container">
           <div className="grid grid-cols-1 gap-10 md:grid-cols-12">
             {/* Brand & Tagline */}
@@ -21,7 +21,7 @@ export function SiteFooter() {
                 Predictive and Adaptive Cross-Chain Financial Intelligence.
               </p>
               <p className="mt-4 font-mono-tabular text-xs text-[var(--axiom-ink-secondary)]">
-                AXIOM 4.0 — Anticipate. Challenge. Recover. Improve.
+                AXIOM — Anticipate. Challenge. Recover. Improve.
               </p>
             </div>
 
