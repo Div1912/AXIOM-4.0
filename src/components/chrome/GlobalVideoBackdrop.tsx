@@ -1,5 +1,6 @@
 "use client";
 
+import { useRef } from "react";
 import { usePathname } from "next/navigation";
 import {
   motion,
@@ -8,8 +9,10 @@ import {
   useSpring,
   useTransform,
 } from "motion/react";
+import { FlowerGlitterCanvas } from "@/components/chrome/FlowerGlitterCanvas";
 
 export function GlobalVideoBackdrop() {
+  const videoRef = useRef<HTMLVideoElement>(null);
   const pathname = usePathname();
   const isOnboarding = Boolean(pathname?.startsWith("/app/onboarding"));
   const reduced = Boolean(useReducedMotion());
@@ -34,6 +37,7 @@ export function GlobalVideoBackdrop() {
         style={reduced || isOnboarding ? undefined : { scale, y }}
       >
         <video
+          ref={videoRef}
           className={
             isOnboarding
               ? "h-full w-full object-contain object-center anim-fade-in blur-[14px] brightness-[0.85] [mask-image:radial-gradient(ellipse_78%_78%_at_50%_50%,#000_58%,transparent_100%)]"
@@ -46,6 +50,7 @@ export function GlobalVideoBackdrop() {
           playsInline
         />
       </motion.div>
+      {!isOnboarding && <FlowerGlitterCanvas videoRef={videoRef} />}
     </div>
   );
 }

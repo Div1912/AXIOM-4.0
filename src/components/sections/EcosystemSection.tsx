@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { ScrollHorizonLine } from "@/components/motion/ScrollReveal";
 import {
   HederaLogo,
   UniswapLogo,
@@ -49,16 +50,46 @@ const PROTOCOLS = [
   },
 ] as const;
 
+const REEL_CYCLE = [...PROTOCOLS, ...PROTOCOLS];
+
 export function EcosystemSection() {
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const activeProtocol = PROTOCOLS.find((p) => p.id === hoveredId);
+
+  const renderReelHalf = (isClone: boolean) => (
+    <div className="flex shrink-0" aria-hidden={isClone || undefined}>
+      {REEL_CYCLE.map((protocol, idx) => (
+        <button
+          key={`${isClone ? "clone" : "primary"}-${idx}-${protocol.id}`}
+          type="button"
+          tabIndex={isClone || idx >= PROTOCOLS.length ? -1 : 0}
+          onMouseEnter={() => setHoveredId(protocol.id)}
+          onMouseLeave={() => setHoveredId(null)}
+          onFocus={() => setHoveredId(protocol.id)}
+          onBlur={() => setHoveredId(null)}
+          className="group flex min-h-[88px] w-[200px] shrink-0 flex-col items-center justify-center border-r border-[var(--axiom-border)] bg-transparent px-4 py-5 text-[var(--axiom-ink)] transition-colors hover:bg-[#171A1B]/80 focus-visible:z-10 sm:w-[240px]"
+        >
+          <div className="opacity-85 transition-opacity group-hover:opacity-100">
+            {protocol.renderLogo()}
+          </div>
+          {!isClone && idx < PROTOCOLS.length && (
+            <span className="sr-only">
+              {protocol.name}: {protocol.role}
+            </span>
+          )}
+        </button>
+      ))}
+    </div>
+  );
 
   return (
     <section
       id="ecosystem"
       aria-labelledby="ecosystem-heading"
-      className="axiom-glass-section-alt border-b border-[var(--axiom-border)] py-12 lg:py-14"
+      className="axiom-glass-section-alt relative border-b border-[var(--axiom-border)] py-12 lg:py-14"
     >
+      <ScrollHorizonLine className="absolute top-0 left-0 right-0" />
+
       <div className="axiom-container">
         <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
           <h2
@@ -73,28 +104,26 @@ export function EcosystemSection() {
               : "Designed protocol integrations — hover or focus any network to inspect its role"}
           </p>
         </div>
+      </div>
 
-        <div className="mt-6 grid grid-cols-2 gap-px overflow-hidden rounded border border-[var(--axiom-border)] bg-[var(--axiom-border)] sm:grid-cols-3 lg:grid-cols-6">
-          {PROTOCOLS.map((protocol) => (
-            <button
-              key={protocol.id}
-              type="button"
-              onMouseEnter={() => setHoveredId(protocol.id)}
-              onMouseLeave={() => setHoveredId(null)}
-              onFocus={() => setHoveredId(protocol.id)}
-              onBlur={() => setHoveredId(null)}
-              className="group flex min-h-[84px] flex-col items-center justify-center bg-[#0D0F10]/65 px-4 py-5 text-[var(--axiom-ink)] transition-colors hover:bg-[#171A1B]/80 focus-visible:z-10"
-            >
-              <div className="opacity-85 transition-opacity group-hover:opacity-100">
-                {protocol.renderLogo()}
-              </div>
-              <span className="sr-only">
-                {protocol.name}: {protocol.role}
-              </span>
-            </button>
-          ))}
+      {/* Edge-to-Edge Full-Screen Cinematic Reel */}
+      <div className="axiom-reel relative mt-6 w-full overflow-hidden border-y border-[var(--axiom-border)] bg-[#0D0F10]/65">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 left-0 z-10 w-10 bg-gradient-to-r from-[#0D0F10]/85 to-transparent sm:w-20"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 right-0 z-10 w-10 bg-gradient-to-l from-[#0D0F10]/85 to-transparent sm:w-20"
+        />
+
+        <div className="axiom-reel-track">
+          {renderReelHalf(false)}
+          {renderReelHalf(true)}
         </div>
+      </div>
 
+      <div className="axiom-container">
         <p className="mt-4 text-xs text-[var(--axiom-ink-secondary)]">
           Integration architecture spans Hedera, Uniswap, Unichain, ENSv2, x402,
           and SaucerSwap. Protocol marks are used nominatively to indicate

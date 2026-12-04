@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import { motion } from "motion/react";
+import { ScrollHorizonLine, ScrollReveal } from "@/components/motion/ScrollReveal";
+import { SpecTooltip } from "@/components/ui/VisualPrimitives";
 import { LIFECYCLE_STAGES } from "@/lib/axiom-data";
 
 function StageVisualizer({ stageIndex }: { stageIndex: number }) {
@@ -620,47 +622,116 @@ export function LifecycleTimelineSection() {
   return (
     <section
       aria-labelledby="lifecycle-heading"
-      className="axiom-glass-section border-b border-[var(--axiom-border)] py-20 lg:py-28"
+      className="axiom-glass-section relative border-b border-[var(--axiom-border)] py-20 lg:py-24"
     >
+      <ScrollHorizonLine className="absolute top-0 left-0 right-0" />
       <div className="axiom-container">
-        <div className="max-w-[60ch]">
-          <h2
-            id="lifecycle-heading"
-            className="font-display text-[clamp(2rem,3.4vw,3rem)] font-bold leading-[1.1] tracking-[-0.025em] text-[var(--axiom-ink)]"
-          >
-            From financial objective to verified outcome.
-          </h2>
-          <p className="mt-3 text-base text-[var(--axiom-ink-secondary)]">
-            Every treasury obligation moves through an eight-stage closed
-            decision loop—replacing static cron triggers with auditable
-            reasoning and post-settlement learning.
-          </p>
-        </div>
+        <ScrollReveal variant="up" amount={0.18}>
+          <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
+            <div>
+              <h2
+                id="lifecycle-heading"
+                className="font-display text-[clamp(1.9rem,3.2vw,2.85rem)] font-bold leading-[1.08] tracking-[-0.025em] text-[var(--axiom-ink)]"
+              >
+                Eight-Stage Closed Loop
+              </h2>
+              <p className="mt-2 max-w-[48ch] text-sm text-[var(--axiom-ink-secondary)]">
+                Inspect each autonomous state transition from early obligation
+                detection to HCS calibration.
+              </p>
+            </div>
+            <div className="font-mono-tabular text-xs text-[var(--axiom-accent)]">
+              ACTIVE STAGE: 0{current.index} / 0{LIFECYCLE_STAGES.length}
+            </div>
+          </div>
+        </ScrollReveal>
 
-        {/* Desktop Horizontal Interactive Timeline (lg+) */}
-        <div className="mt-10 hidden lg:block">
-          <div
-            className="grid grid-cols-8 gap-2"
-            role="tablist"
-            aria-label="Eight-stage decision lifecycle"
-          >
+        {/* Desktop Connected Horizontal Timeline Rail (lg+) */}
+        <ScrollReveal variant="scale" delay={0.08} amount={0.1}>
+          <div className="relative mt-8 hidden lg:block">
+            {/* Connected Background Track & Dynamic Fill */}
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute top-3.5 right-6 left-6 h-px bg-[var(--axiom-border)]"
+            />
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute top-3.5 left-6 right-6 h-px origin-left bg-[var(--axiom-accent)] transition-transform duration-300"
+              style={{
+                transform: `scaleX(${(activeIndex - 1) / (LIFECYCLE_STAGES.length - 1)})`,
+              }}
+            />
+
+            <div
+              className="relative grid grid-cols-8 gap-2"
+              role="tablist"
+              aria-label="Eight-stage decision lifecycle"
+            >
+              {LIFECYCLE_STAGES.map((stage) => {
+                const selected = stage.index === activeIndex;
+                const passed = stage.index < activeIndex;
+                return (
+                  <button
+                    key={stage.index}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => setActiveIndex(stage.index)}
+                    className={`group relative flex min-h-[76px] flex-col justify-between rounded border p-3 text-left transition-colors ${
+                      selected
+                        ? "border-[var(--axiom-accent)] bg-[#171A1B]/95"
+                        : passed
+                          ? "border-[var(--axiom-accent-border)] bg-[#0D0F10]/85"
+                          : "border-[var(--axiom-border)] bg-[#0D0F10]/70 hover:border-[var(--axiom-border-strong)]"
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between">
+                      <span
+                        className={`font-mono-tabular text-xs font-semibold ${
+                          selected || passed
+                            ? "text-[var(--axiom-accent)]"
+                            : "text-[var(--axiom-ink-secondary)]"
+                        }`}
+                      >
+                        0{stage.index}
+                      </span>
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          selected
+                            ? "bg-[var(--axiom-accent)]"
+                            : passed
+                              ? "bg-[var(--axiom-accent)]/60"
+                              : "bg-[var(--axiom-border-strong)]"
+                        }`}
+                      />
+                    </div>
+                    <span className="font-display text-[13px] font-semibold leading-tight text-[var(--axiom-ink)]">
+                      {stage.title}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Mobile / Tablet Selector (< lg) */}
+          <div className="mt-7 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:hidden">
             {LIFECYCLE_STAGES.map((stage) => {
               const selected = stage.index === activeIndex;
               return (
                 <button
                   key={stage.index}
                   type="button"
-                  role="tab"
-                  aria-selected={selected}
                   onClick={() => setActiveIndex(stage.index)}
-                  className={`group relative flex min-h-[82px] flex-col justify-between rounded border p-3 text-left transition-colors ${
+                  aria-pressed={selected}
+                  className={`flex min-h-[56px] flex-col justify-between rounded border p-3 text-left transition-colors ${
                     selected
                       ? "border-[var(--axiom-accent)] bg-[var(--axiom-surface)]"
-                      : "border-[var(--axiom-border)] bg-[var(--axiom-bg-alt)] hover:border-[var(--axiom-border-strong)]"
+                      : "border-[var(--axiom-border)] bg-[var(--axiom-bg-alt)]"
                   }`}
                 >
                   <span
-                    className={`font-mono-tabular text-xs font-semibold ${
+                    className={`font-mono-tabular text-[11px] font-semibold ${
                       selected
                         ? "text-[var(--axiom-accent)]"
                         : "text-[var(--axiom-ink-secondary)]"
@@ -668,91 +739,62 @@ export function LifecycleTimelineSection() {
                   >
                     0{stage.index}
                   </span>
-                  <span className="font-display text-[13px] font-semibold leading-tight text-[var(--axiom-ink)]">
+                  <span className="font-display text-xs font-semibold text-[var(--axiom-ink)]">
                     {stage.title}
                   </span>
                 </button>
               );
             })}
           </div>
-        </div>
 
-        {/* Mobile / Tablet Vertical Selector (< lg) */}
-        <div className="mt-8 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:hidden">
-          {LIFECYCLE_STAGES.map((stage) => {
-            const selected = stage.index === activeIndex;
-            return (
-              <button
-                key={stage.index}
-                type="button"
-                onClick={() => setActiveIndex(stage.index)}
-                aria-pressed={selected}
-                className={`flex min-h-[56px] flex-col justify-between rounded border p-3 text-left transition-colors ${
-                  selected
-                    ? "border-[var(--axiom-accent)] bg-[var(--axiom-surface)]"
-                    : "border-[var(--axiom-border)] bg-[var(--axiom-bg-alt)]"
-                }`}
-              >
-                <span
-                  className={`font-mono-tabular text-[11px] font-semibold ${
-                    selected
-                      ? "text-[var(--axiom-accent)]"
-                      : "text-[var(--axiom-ink-secondary)]"
-                  }`}
-                >
-                  0{stage.index}
+          {/* Active Stage Blueprint & Schematic */}
+          <motion.div
+            key={current.index}
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
+            className="mt-6 grid grid-cols-1 gap-6 rounded-lg border border-[var(--axiom-border)] bg-[#0D0F10]/85 p-5 sm:p-6 lg:grid-cols-12 lg:items-center"
+          >
+            <div className="min-w-0 lg:col-span-5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono-tabular text-xs font-semibold text-[var(--axiom-accent)]">
+                  STAGE 0{current.index} {"//"} {current.moduleRef}
                 </span>
-                <span className="font-display text-xs font-semibold text-[var(--axiom-ink)]">
-                  {stage.title}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Active Stage Detail & Technical Visualization */}
-        <motion.div
-          key={current.index}
-          initial={{ opacity: 0, y: 6 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
-          className="mt-6 grid grid-cols-1 gap-8 rounded-lg border border-[var(--axiom-border)] bg-[var(--axiom-bg-alt)] p-5 sm:p-7 lg:grid-cols-12 lg:items-center"
-        >
-          <div className="min-w-0 lg:col-span-6">
-            <div className="font-mono-tabular text-xs font-semibold text-[var(--axiom-accent)]">
-              STAGE 0{current.index} {"//"} {current.moduleRef}
-            </div>
-            <h3 className="mt-2 font-display text-2xl font-bold text-[var(--axiom-ink)]">
-              {current.headline}
-            </h3>
-            <p className="mt-3 text-base leading-relaxed text-[var(--axiom-ink-secondary)]">
-              {current.description}
-            </p>
-
-            <div className="mt-5 grid grid-cols-1 gap-3 border-t border-[var(--axiom-border)] pt-4 sm:grid-cols-2">
-              <div className="rounded border border-[var(--axiom-border)] bg-[var(--axiom-bg)] p-3">
-                <div className="font-mono-tabular text-[10px] text-[var(--axiom-ink-secondary)]">
-                  INPUT CONTRACT
-                </div>
-                <div className="mt-1 font-mono-tabular text-xs text-[var(--axiom-ink)]">
-                  {current.inputContract}
-                </div>
+                <SpecTooltip
+                  label="Inspect detailed stage mechanics"
+                  content={current.description}
+                />
               </div>
-              <div className="rounded border border-[var(--axiom-border)] bg-[var(--axiom-bg)] p-3">
-                <div className="font-mono-tabular text-[10px] text-[var(--axiom-ink-secondary)]">
-                  OUTPUT CONTRACT
+
+              <h3 className="mt-2 font-display text-xl font-bold text-[var(--axiom-ink)] sm:text-2xl">
+                {current.headline}
+              </h3>
+
+              <div className="mt-5 grid grid-cols-1 gap-3 border-t border-[var(--axiom-border)] pt-4">
+                <div className="rounded border border-[var(--axiom-border)] bg-[var(--axiom-surface)] p-3">
+                  <div className="font-mono-tabular text-[10px] text-[var(--axiom-ink-secondary)]">
+                    INPUT CONTRACT
+                  </div>
+                  <div className="mt-1 font-mono-tabular text-xs text-[var(--axiom-ink)]">
+                    {current.inputContract}
+                  </div>
                 </div>
-                <div className="mt-1 font-mono-tabular text-xs text-[var(--axiom-accent)]">
-                  {current.outputContract}
+                <div className="rounded border border-[var(--axiom-accent-border)] bg-[var(--axiom-accent-dim)] p-3">
+                  <div className="font-mono-tabular text-[10px] text-[var(--axiom-accent)]">
+                    OUTPUT CONTRACT
+                  </div>
+                  <div className="mt-1 font-mono-tabular text-xs text-[var(--axiom-ink)]">
+                    {current.outputContract}
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
 
-          <div className="min-w-0 lg:col-span-6">
-            <StageVisualizer stageIndex={current.index} />
-          </div>
-        </motion.div>
+            <div className="min-w-0 lg:col-span-7">
+              <StageVisualizer stageIndex={current.index} />
+            </div>
+          </motion.div>
+        </ScrollReveal>
       </div>
     </section>
   );
