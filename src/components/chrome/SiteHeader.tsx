@@ -126,7 +126,7 @@ export function SiteHeader() {
               STATUS:
             </span>
             <Link
-              href="/app"
+              href="/app/onboarding"
               className="font-manrope bg-[#AFDDFF] hover:bg-[#c8e8ff] rounded-[3px] px-[5px] py-[2px] text-black text-[13px] leading-[15.6px] whitespace-nowrap transition-colors"
             >
               AXIOM_ENGINE
@@ -251,7 +251,7 @@ export function SiteHeader() {
                   STATUS:
                 </span>
                 <Link
-                  href="/app"
+                  href="/app/onboarding"
                   onClick={() => setMenuOpen(false)}
                   className="font-manrope bg-[#AFDDFF] rounded-[3px] px-[5px] py-[2px] text-black text-[13px] leading-[15.6px]"
                 >

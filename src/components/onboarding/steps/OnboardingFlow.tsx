@@ -1,0 +1,556 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useWallets } from "@/components/providers/WalletProvider";
+import { FinancialPolicyForm } from "@/components/onboarding/FinancialPolicyForm";
+import { OnboardingLayout } from "@/components/onboarding/OnboardingLayout";
+import { OnboardingReview } from "@/components/onboarding/OnboardingReview";
+import { TreasuryConfigurationForm } from "@/components/onboarding/TreasuryConfigurationForm";
+import { WalletConnectionDialog } from "@/components/onboarding/WalletConnectionDialog";
+import { HederaSetupStep } from "@/components/onboarding/steps/HederaSetupStep";
+import { UnichainSetupStep } from "@/components/onboarding/steps/UnichainSetupStep";
+import { WalletStep } from "@/components/onboarding/steps/WalletStep";
+import { WelcomeStep } from "@/components/onboarding/steps/WelcomeStep";
+import { inspectHederaAccount } from "@/lib/wallets/hedera-mirror";
+import { inspectUnichainAccount } from "@/lib/wallets/unichain-rpc";
+import {
+  DEFAULT_FINANCIAL_POLICY,
+  generateWorkspaceId,
+  getActiveWorkspaceSnapshot,
+  subscribeWorkspaceStore,
+  upsertWorkspace,
+} from "@/lib/workspace-storage";
+import type {
+  FinancialPolicy,
+  HederaAccountInspection,
+  HederaEnvironment,
+  OnboardingMode,
+  OnboardingStep,
+  TreasuryConfigurationDraft,
+  TreasuryWorkspace,
+  UnichainAccountInspection,
+  UnichainEnvironment,
+} from "@/types/onboarding";
+
+const DEMO_HEDERA_ACCOUNT = "0.0.4829100";
+const DEMO_UNICHAIN_ADDRESS = "0x71C9A4E2F3B1084D00E93B52A7D491B8C9029A4E";
+
+export function OnboardingFlow() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const isEditMode = searchParams.get("edit") === "1";
+
+  const activeWorkspace = useSyncExternalStore<TreasuryWorkspace | null | undefined>(
+    subscribeWorkspaceStore,
+    getActiveWorkspaceSnapshot,
+    () => undefined
+  );
+
+  useEffect(() => {
+    if (activeWorkspace && !isEditMode) {
+      router.replace("/app");
+    }
+  }, [activeWorkspace, isEditMode, router]);
+
+  if (activeWorkspace === undefined || (activeWorkspace && !isEditMode)) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-transparent font-manrope text-xs tracking-wide text-[#AFDDFF]/80">
+        [ CHECKING_WORKSPACE_CONFIGURATION... ]
+      </div>
+    );
+  }
+
+  return (
+    <OnboardingWizard
+      key={isEditMode && activeWorkspace ? activeWorkspace.id : "fresh"}
+      initialWorkspace={isEditMode ? activeWorkspace : null}
+    />
+  );
+}
+
+function OnboardingWizard({
+  initialWorkspace,
+}: {
+  initialWorkspace: TreasuryWorkspace | null;
+}) {
+  const router = useRouter();
+  const { wallets, accountChangeNotice, dismissAccountChangeNotice } =
+    useWallets();
+
+  const [currentStep, setCurrentStep] = useState<OnboardingStep>(
+    initialWorkspace ? 7 : 1
+  );
+  const [maxVisitedStep, setMaxVisitedStep] = useState<OnboardingStep>(
+    initialWorkspace ? 7 : 1
+  );
+  const [mode, setMode] = useState<OnboardingMode>(
+    initialWorkspace?.mode ?? "wallet"
+  );
+
+  const [hederaEnvironment, setHederaEnvironment] = useState<HederaEnvironment>(
+    initialWorkspace?.environment ?? "testnet"
+  );
+  const [unichainEnvironment, setUnichainEnvironment] =
+    useState<UnichainEnvironment>(
+      initialWorkspace?.externalFundingEnvironment ?? "unichain-sepolia"
+    );
+  const [unichainSkipped, setUnichainSkipped] = useState(
+    initialWorkspace ? !initialWorkspace.externalFundingAccountAddress : false
+  );
+
+  const [hederaInspection, setHederaInspection] =
+    useState<HederaAccountInspection | null>(null);
+  const [unichainInspection, setUnichainInspection] =
+    useState<UnichainAccountInspection | null>(null);
+
+  const [workspaceId] = useState<string>(
+    () => initialWorkspace?.id ?? generateWorkspaceId()
+  );
+  const [createdAt] = useState<string>(
+    () => initialWorkspace?.createdAt ?? new Date().toISOString()
+  );
+  const [workspaceDraft, setWorkspaceDraft] =
+    useState<TreasuryConfigurationDraft>(() =>
+      initialWorkspace
+        ? {
+            name: initialWorkspace.name,
+            defaultSettlementAsset: initialWorkspace.defaultSettlementAsset,
+            displayCurrency: initialWorkspace.displayCurrency,
+          }
+        : {
+            name: "AXIOM Primary Treasury",
+            defaultSettlementAsset: "USDC",
+            displayCurrency: "USD",
+          }
+    );
+
+  const [policyDraft, setPolicyDraft] = useState<FinancialPolicy>(() =>
+    initialWorkspace?.policy
+      ? { ...initialWorkspace.policy }
+      : { ...DEFAULT_FINANCIAL_POLICY }
+  );
+
+  const [walletDialogOpen, setWalletDialogOpen] = useState(false);
+  const [walletDialogTab, setWalletDialogTab] = useState<"hedera" | "evm">(
+    "hedera"
+  );
+
+  const effectiveSettlementAccountId =
+    mode === "demo" ? DEMO_HEDERA_ACCOUNT : wallets.hedera.accountId;
+
+  const effectiveUnichainAddress =
+    mode === "demo"
+      ? unichainSkipped
+        ? null
+        : DEMO_UNICHAIN_ADDRESS
+      : unichainSkipped
+        ? null
+        : wallets.evm.address;
+
+  // Derived policy resets authorization-sensitive fields automatically if connected Hedera account changes (Acceptance Test 10)
+  const effectivePolicy = useMemo<FinancialPolicy>(() => {
+    if (
+      effectiveSettlementAccountId &&
+      policyDraft.boundAccountId &&
+      policyDraft.boundAccountId !== effectiveSettlementAccountId
+    ) {
+      return {
+        ...DEFAULT_FINANCIAL_POLICY,
+        boundAccountId: effectiveSettlementAccountId,
+      };
+    }
+    return {
+      ...policyDraft,
+      boundAccountId:
+        effectiveSettlementAccountId ?? policyDraft.boundAccountId,
+    };
+  }, [effectiveSettlementAccountId, policyDraft]);
+
+  const activeHederaInspection = useMemo(() => {
+    if (!hederaInspection || !effectiveSettlementAccountId) return null;
+    if (
+      hederaInspection.accountId !== effectiveSettlementAccountId ||
+      hederaInspection.network !== hederaEnvironment
+    ) {
+      return null;
+    }
+    return hederaInspection;
+  }, [effectiveSettlementAccountId, hederaEnvironment, hederaInspection]);
+
+  const activeUnichainInspection = useMemo(() => {
+    if (!unichainInspection || !effectiveUnichainAddress) return null;
+    if (
+      unichainInspection.address.toLowerCase() !==
+        effectiveUnichainAddress.toLowerCase() ||
+      unichainInspection.network !== unichainEnvironment
+    ) {
+      return null;
+    }
+    return unichainInspection;
+  }, [effectiveUnichainAddress, unichainEnvironment, unichainInspection]);
+
+  const goToStep = useCallback((next: OnboardingStep) => {
+    setCurrentStep(next);
+    setMaxVisitedStep((prev) => (next > prev ? next : prev));
+  }, []);
+
+  const refreshHederaInspection = useCallback(
+    async (accountId: string, env: HederaEnvironment) => {
+      if (mode === "demo") {
+        setHederaInspection({
+          accountId,
+          network: env,
+          status: "loading",
+          existsOnNetwork: null,
+          evmAddress: null,
+          hbarBalance: null,
+          usdcBalance: null,
+          usdcAssociated: null,
+          associatedTokenCount: null,
+          otherTokens: [],
+          fetchedAt: null,
+          error: null,
+        });
+        await new Promise((r) => setTimeout(r, 220));
+        setHederaInspection({
+          accountId,
+          network: env,
+          status: "ready",
+          existsOnNetwork: true,
+          evmAddress: "0x000000000000000000000000000000000049af84",
+          hbarBalance: "1,420.50",
+          usdcBalance: "20.00",
+          usdcAssociated: true,
+          associatedTokenCount: 2,
+          otherTokens: [],
+          fetchedAt: new Date().toISOString(),
+          error: null,
+        });
+        return;
+      }
+
+      setHederaInspection((prev) => ({
+        accountId,
+        network: env,
+        status: "loading",
+        existsOnNetwork: prev?.existsOnNetwork ?? null,
+        evmAddress: prev?.evmAddress ?? null,
+        hbarBalance: null,
+        usdcBalance: null,
+        usdcAssociated: null,
+        associatedTokenCount: null,
+        otherTokens: [],
+        fetchedAt: null,
+        error: null,
+      }));
+      const res = await inspectHederaAccount(accountId, env);
+      setHederaInspection(res);
+    },
+    [mode]
+  );
+
+  const refreshUnichainInspection = useCallback(
+    async (address: string, env: UnichainEnvironment) => {
+      if (mode === "demo") {
+        setUnichainInspection({
+          address,
+          network: env,
+          status: "loading",
+          nativeEthBalance: null,
+          usdcBalance: null,
+          fetchedAt: null,
+          error: null,
+        });
+        await new Promise((r) => setTimeout(r, 200));
+        setUnichainInspection({
+          address,
+          network: env,
+          status: "ready",
+          nativeEthBalance: "0.45",
+          usdcBalance: "240.00",
+          fetchedAt: new Date().toISOString(),
+          error: null,
+        });
+        return;
+      }
+
+      setUnichainInspection({
+        address,
+        network: env,
+        status: "loading",
+        nativeEthBalance: null,
+        usdcBalance: null,
+        fetchedAt: null,
+        error: null,
+      });
+      const res = await inspectUnichainAccount(address, env);
+      setUnichainInspection(res);
+    },
+    [mode]
+  );
+
+  const workspaceValidationErrors = useMemo(() => {
+    const errs: string[] = [];
+    if (workspaceDraft.name.trim().length < 2) {
+      errs.push("Treasury name must be at least 2 characters.");
+    }
+    if (!effectiveSettlementAccountId) {
+      errs.push(
+        "A Hedera settlement account is required. Return to Step 02/03 to connect a Hedera wallet."
+      );
+    }
+    if (
+      mode === "wallet" &&
+      wallets.hedera.network &&
+      wallets.hedera.network !== hederaEnvironment
+    ) {
+      errs.push(
+        `Connected Hedera wallet is on ${wallets.hedera.network}, which mismatches ${hederaEnvironment}.`
+      );
+    }
+    return errs;
+  }, [
+    effectiveSettlementAccountId,
+    hederaEnvironment,
+    mode,
+    wallets.hedera.network,
+    workspaceDraft.name,
+  ]);
+
+  const policyValidationErrors = useMemo(() => {
+    const errs: string[] = [];
+    if (
+      !Number.isFinite(effectivePolicy.maxPerOperationUsdc) ||
+      effectivePolicy.maxPerOperationUsdc <= 0
+    ) {
+      errs.push("Maximum spend per operation must be greater than 0 USDC.");
+    }
+    if (
+      !Number.isFinite(effectivePolicy.maxDailySpendUsdc) ||
+      effectivePolicy.maxDailySpendUsdc < effectivePolicy.maxPerOperationUsdc
+    ) {
+      errs.push(
+        "Maximum daily spend must be greater than or equal to per-operation max."
+      );
+    }
+    if (
+      !Number.isFinite(effectivePolicy.maxIntelligenceBudgetUsdc) ||
+      effectivePolicy.maxIntelligenceBudgetUsdc < 0
+    ) {
+      errs.push("Intelligence budget cannot be negative.");
+    }
+    if (effectivePolicy.allowedOperations.length === 0) {
+      errs.push("Select at least one allowed operation preference.");
+    }
+    return errs;
+  }, [effectivePolicy]);
+
+  function openWalletModal(tab: "hedera" | "evm" = "hedera") {
+    setWalletDialogTab(tab);
+    setWalletDialogOpen(true);
+  }
+
+  function handleCompleteOnboarding() {
+    if (!effectiveSettlementAccountId) return;
+    const now = new Date().toISOString();
+    const workspace: TreasuryWorkspace = {
+      id: workspaceId,
+      name: workspaceDraft.name.trim(),
+      environment: hederaEnvironment,
+      settlementNetwork: "hedera",
+      settlementAccountId: effectiveSettlementAccountId,
+      defaultSettlementAsset: workspaceDraft.defaultSettlementAsset,
+      ...(effectiveUnichainAddress
+        ? {
+            externalFundingNetwork: "unichain",
+            externalFundingEnvironment: unichainEnvironment,
+            externalFundingAccountAddress: effectiveUnichainAddress,
+          }
+        : {}),
+      displayCurrency: workspaceDraft.displayCurrency,
+      mode,
+      policy: {
+        ...effectivePolicy,
+        boundAccountId: effectiveSettlementAccountId,
+      },
+      completedOnboarding: true,
+      createdAt,
+      updatedAt: now,
+    };
+
+    upsertWorkspace(workspace);
+    router.push("/app");
+  }
+
+  return (
+    <OnboardingLayout
+      currentStep={currentStep}
+      maxVisitedStep={maxVisitedStep}
+      mode={mode}
+      wallets={wallets}
+      onStepSelect={(step) => goToStep(step)}
+      onOpenWalletDialog={() =>
+        openWalletModal(currentStep === 4 ? "evm" : "hedera")
+      }
+      accountChangeNotice={accountChangeNotice}
+      onDismissAccountChangeNotice={dismissAccountChangeNotice}
+    >
+      {currentStep === 1 && (
+        <WelcomeStep
+          onConnectWallet={() => {
+            setMode("wallet");
+            goToStep(2);
+            openWalletModal("hedera");
+          }}
+          onExploreDemo={() => {
+            setMode("demo");
+            setWorkspaceDraft((prev) => ({
+              ...prev,
+              name: "AXIOM Demo Treasury",
+            }));
+            goToStep(2);
+          }}
+        />
+      )}
+
+      {currentStep === 2 && (
+        <WalletStep
+          mode={mode}
+          hederaEnvironment={hederaEnvironment}
+          unichainEnvironment={unichainEnvironment}
+          onOpenWalletDialog={(tab) => openWalletModal(tab ?? "hedera")}
+          onSwitchToDemo={() => {
+            setMode("demo");
+            setWorkspaceDraft((prev) => ({
+              ...prev,
+              name: "AXIOM Demo Treasury",
+            }));
+          }}
+          onBack={() => goToStep(1)}
+          onContinue={() => goToStep(3)}
+        />
+      )}
+
+      {currentStep === 3 && (
+        <HederaSetupStep
+          mode={mode}
+          hederaEnvironment={hederaEnvironment}
+          onEnvironmentChange={(nextEnv) => {
+            setHederaEnvironment(nextEnv);
+            setHederaInspection(null);
+          }}
+          inspection={activeHederaInspection}
+          onRefreshInspection={refreshHederaInspection}
+          onOpenWalletDialog={() => openWalletModal("hedera")}
+          onBack={() => goToStep(2)}
+          onContinue={() => goToStep(4)}
+        />
+      )}
+
+      {currentStep === 4 && (
+        <UnichainSetupStep
+          mode={mode}
+          unichainEnvironment={unichainEnvironment}
+          onEnvironmentChange={(nextEnv) => {
+            setUnichainEnvironment(nextEnv);
+            setUnichainInspection(null);
+          }}
+          unichainSkipped={unichainSkipped}
+          inspection={activeUnichainInspection}
+          onRefreshInspection={refreshUnichainInspection}
+          onOpenWalletDialog={() => {
+            setUnichainSkipped(false);
+            openWalletModal("evm");
+          }}
+          onSkip={() => {
+            setUnichainSkipped(true);
+            setPolicyDraft((prev) => ({
+              ...prev,
+              allowCrossChainFunding: false,
+              allowedExecutionNetworks: ["hedera"],
+            }));
+            goToStep(5);
+          }}
+          onBack={() => goToStep(3)}
+          onContinue={() => {
+            setUnichainSkipped(!effectiveUnichainAddress);
+            goToStep(5);
+          }}
+        />
+      )}
+
+      {currentStep === 5 && (
+        <TreasuryConfigurationForm
+          workspaceId={workspaceId}
+          draft={workspaceDraft}
+          onChange={setWorkspaceDraft}
+          hederaEnvironment={hederaEnvironment}
+          settlementAccountId={effectiveSettlementAccountId}
+          unichainEnvironment={unichainEnvironment}
+          externalFundingAddress={effectiveUnichainAddress}
+          unichainSkipped={unichainSkipped}
+          mode={mode}
+          validationErrors={workspaceValidationErrors}
+          onBack={() => goToStep(4)}
+          onContinue={() => {
+            if (workspaceValidationErrors.length === 0) {
+              goToStep(6);
+            }
+          }}
+        />
+      )}
+
+      {currentStep === 6 && (
+        <FinancialPolicyForm
+          policy={effectivePolicy}
+          onChange={(next) =>
+            setPolicyDraft({
+              ...next,
+              boundAccountId: effectiveSettlementAccountId,
+            })
+          }
+          unichainConnected={Boolean(effectiveUnichainAddress)}
+          validationErrors={policyValidationErrors}
+          onBack={() => goToStep(5)}
+          onContinue={() => {
+            if (policyValidationErrors.length === 0) {
+              goToStep(7);
+            }
+          }}
+        />
+      )}
+
+      {currentStep === 7 && effectiveSettlementAccountId && (
+        <OnboardingReview
+          workspaceId={workspaceId}
+          mode={mode}
+          wallets={wallets}
+          hederaEnvironment={hederaEnvironment}
+          settlementAccountId={effectiveSettlementAccountId}
+          unichainEnvironment={unichainEnvironment}
+          externalFundingAddress={effectiveUnichainAddress}
+          unichainSkipped={unichainSkipped}
+          workspaceDraft={workspaceDraft}
+          policy={effectivePolicy}
+          onEditStep={(step) => goToStep(step)}
+          onBack={() => goToStep(6)}
+          onComplete={handleCompleteOnboarding}
+        />
+      )}
+
+      <WalletConnectionDialog
+        open={walletDialogOpen}
+        onOpenChange={setWalletDialogOpen}
+        defaultTab={walletDialogTab}
+        hederaEnvironment={hederaEnvironment}
+        unichainEnvironment={unichainEnvironment}
+        onConnected={(kind) => {
+          if (kind === "evm") {
+            setUnichainSkipped(false);
+          }
+        }}
+      />
+    </OnboardingLayout>
+  );
+}

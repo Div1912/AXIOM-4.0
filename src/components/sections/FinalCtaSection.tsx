@@ -31,7 +31,7 @@ export function FinalCtaSection() {
 
               <div className="mt-8 flex flex-wrap items-center gap-3.5">
                 <Link
-                  href="/app"
+                  href="/app/onboarding"
                   className="inline-flex min-h-[48px] items-center gap-2 rounded bg-[var(--axiom-accent)] px-6 text-[15px] font-semibold text-[var(--axiom-accent-ink)] transition-opacity hover:opacity-90 active:scale-[0.98]"
                 >
                   Launch AXIOM

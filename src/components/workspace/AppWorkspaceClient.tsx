@@ -1,10 +1,17 @@
 "use client";
 
-import { useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, Activity, Cpu, ShieldCheck } from "lucide-react";
+import { ArrowLeft, Activity, CheckCircle2, Cpu, ShieldCheck } from "lucide-react";
 import { SimulationWorkspace } from "@/components/sections/SimulationWorkspace";
+import { WorkspaceReadyView } from "@/components/workspace/WorkspaceReadyView";
+import {
+  clearActiveWorkspace,
+  getActiveWorkspaceSnapshot,
+  subscribeWorkspaceStore,
+} from "@/lib/workspace-storage";
+import type { TreasuryWorkspace } from "@/types/onboarding";
 
 const SIMULATED_ACTIVITY_LOG = [
   {
@@ -45,10 +52,53 @@ const SIMULATED_ACTIVITY_LOG = [
 ];
 
 export function AppWorkspaceClient() {
+  const router = useRouter();
   const searchParams = useSearchParams();
-  const initialView =
-    searchParams.get("view") === "activity" ? "activity" : "treasury";
-  const [view, setView] = useState<"treasury" | "activity">(initialView);
+  const urlView = searchParams.get("view");
+  const isExplicitDemo = searchParams.get("demo") === "1";
+
+  const workspace = useSyncExternalStore<TreasuryWorkspace | null | undefined>(
+    subscribeWorkspaceStore,
+    getActiveWorkspaceSnapshot,
+    () => undefined
+  );
+
+  const [selectedView, setSelectedView] = useState<
+    "ready" | "treasury" | "activity" | null
+  >(null);
+
+  useEffect(() => {
+    if (
+      workspace === null &&
+      !isExplicitDemo &&
+      urlView !== "activity"
+    ) {
+      router.replace("/app/onboarding");
+    }
+  }, [isExplicitDemo, router, urlView, workspace]);
+
+  if (
+    workspace === undefined ||
+    (workspace === null && !isExplicitDemo && urlView !== "activity")
+  ) {
+    return (
+      <main className="flex-1 bg-transparent py-16">
+        <div className="axiom-container font-mono-tabular text-xs text-[var(--axiom-ink-secondary)]">
+          Checking AXIOM workspace state...
+        </div>
+      </main>
+    );
+  }
+
+  const activeView: "ready" | "treasury" | "activity" =
+    selectedView ??
+    (urlView === "activity"
+      ? "activity"
+      : isExplicitDemo
+        ? "treasury"
+        : workspace
+          ? "ready"
+          : "treasury");
 
   return (
     <main id="top" className="flex-1 bg-transparent">
@@ -67,20 +117,36 @@ export function AppWorkspaceClient() {
                 AXIOM Treasury Workspace
               </h1>
               <p className="mt-1 text-sm text-[var(--axiom-ink-secondary)]">
-                Interactive deterministic simulation mode. Zero private keys,
-                wallet approvals, or live transactions are initiated here.
+                {workspace
+                  ? `Workspace "${workspace.name}" configured. Simulation views below run deterministically without live transactions.`
+                  : "Interactive deterministic simulation mode. Zero private keys, wallet approvals, or live transactions are initiated here."}
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {workspace && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedView("ready")}
+                  aria-pressed={activeView === "ready"}
+                  className={`inline-flex min-h-[42px] items-center gap-2 rounded-[3px] border px-4 font-manrope text-xs font-medium transition-colors ${
+                    activeView === "ready"
+                      ? "border-[#AFDDFF] bg-[#AFDDFF] text-black"
+                      : "border-white/15 bg-black/50 text-white hover:border-[#AFDDFF]/60"
+                  }`}
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  Workspace Ready
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => setView("treasury")}
-                aria-pressed={view === "treasury"}
-                className={`inline-flex min-h-[42px] items-center gap-2 rounded border px-4 text-xs font-semibold transition-colors ${
-                  view === "treasury"
-                    ? "border-[var(--axiom-accent)] bg-[var(--axiom-accent)] text-[var(--axiom-accent-ink)]"
-                    : "border-[var(--axiom-border)] bg-[var(--axiom-surface)] text-[var(--axiom-ink)] hover:border-[var(--axiom-border-strong)]"
+                onClick={() => setSelectedView("treasury")}
+                aria-pressed={activeView === "treasury"}
+                className={`inline-flex min-h-[42px] items-center gap-2 rounded-[3px] border px-4 font-manrope text-xs font-medium transition-colors ${
+                  activeView === "treasury"
+                    ? "border-[#AFDDFF] bg-[#AFDDFF] text-black"
+                    : "border-white/15 bg-black/50 text-white hover:border-[#AFDDFF]/60"
                 }`}
               >
                 <Cpu className="h-4 w-4" />
@@ -88,12 +154,12 @@ export function AppWorkspaceClient() {
               </button>
               <button
                 type="button"
-                onClick={() => setView("activity")}
-                aria-pressed={view === "activity"}
-                className={`inline-flex min-h-[42px] items-center gap-2 rounded border px-4 text-xs font-semibold transition-colors ${
-                  view === "activity"
-                    ? "border-[var(--axiom-accent)] bg-[var(--axiom-accent)] text-[var(--axiom-accent-ink)]"
-                    : "border-[var(--axiom-border)] bg-[var(--axiom-surface)] text-[var(--axiom-ink)] hover:border-[var(--axiom-border-strong)]"
+                onClick={() => setSelectedView("activity")}
+                aria-pressed={activeView === "activity"}
+                className={`inline-flex min-h-[42px] items-center gap-2 rounded-[3px] border px-4 font-manrope text-xs font-medium transition-colors ${
+                  activeView === "activity"
+                    ? "border-[#AFDDFF] bg-[#AFDDFF] text-black"
+                    : "border-white/15 bg-black/50 text-white hover:border-[#AFDDFF]/60"
                 }`}
               >
                 <Activity className="h-4 w-4" />
@@ -104,7 +170,18 @@ export function AppWorkspaceClient() {
         </div>
       </div>
 
-      {view === "treasury" ? (
+      {activeView === "ready" && workspace ? (
+        <div className="axiom-glass-section">
+          <WorkspaceReadyView
+            workspace={workspace}
+            onOpenDemoSimulator={() => setSelectedView("treasury")}
+            onResetWorkspace={() => {
+              clearActiveWorkspace();
+              router.push("/app/onboarding");
+            }}
+          />
+        </div>
+      ) : activeView === "treasury" ? (
         <SimulationWorkspace compactHeading />
       ) : (
         <section className="axiom-glass-section py-12 lg:py-16">

@@ -328,7 +328,7 @@ export function HeroSection() {
             style={reduced ? undefined : { x: ctaX, y: ctaY, opacity: ctaOpacity }}
           >
             <Link
-              href="/app"
+              href="/app/onboarding"
               className="bg-[#AFDDFF] px-[16px] md:px-[20px] py-[10px] md:py-[12px] flex items-center gap-[10px] hover:bg-[#c8e8ff] transition-colors anim-fade-up"
               style={{ animationDelay: "900ms" }}
             >
