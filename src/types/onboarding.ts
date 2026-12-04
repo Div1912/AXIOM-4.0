@@ -134,6 +134,8 @@ export interface HederaAccountInspection {
   evmAddress: string | null;
   hbarBalance: string | null;
   usdcBalance: string | null;
+  hbarTinybars?: string | null;
+  usdcBaseUnits?: string | null;
   usdcAssociated: boolean | null;
   associatedTokenCount: number | null;
   otherTokens: HederaTokenSummary[];
@@ -147,6 +149,8 @@ export interface UnichainAccountInspection {
   status: QueryDataStatus;
   nativeEthBalance: string | null;
   usdcBalance: string | null;
+  nativeWei?: string | null;
+  usdcBaseUnits?: string | null;
   fetchedAt: string | null;
   error: string | null;
 }

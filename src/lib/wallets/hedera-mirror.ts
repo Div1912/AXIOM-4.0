@@ -111,9 +111,14 @@ export async function inspectHederaAccount(
     const tinybars = accountJson.balance?.balance;
     const hbarBalance =
       typeof tinybars === "number" ? formatTinybarsToHbar(tinybars) : null;
+    const hbarTinybars =
+      typeof tinybars === "number" && Number.isFinite(tinybars)
+        ? Math.trunc(tinybars).toString()
+        : null;
 
     let usdcAssociated: boolean | null = null;
     let usdcBalance: string | null = null;
+    let usdcBaseUnits: string | null = null;
     let associatedTokenCount: number | null = null;
     const otherTokens: HederaTokenSummary[] = [];
 
@@ -135,9 +140,11 @@ export async function inspectHederaAccount(
             : netConfig.usdcAsset.decimals;
         const rawBal = typeof usdcRel.balance === "number" ? usdcRel.balance : 0;
         usdcBalance = formatTokenUnits(rawBal, decimals);
+        usdcBaseUnits = Math.trunc(rawBal).toString();
       } else {
         usdcAssociated = false;
         usdcBalance = null;
+        usdcBaseUnits = "0";
       }
 
       for (const t of list.slice(0, 6)) {
@@ -163,6 +170,8 @@ export async function inspectHederaAccount(
       evmAddress: accountJson.evm_address ?? null,
       hbarBalance,
       usdcBalance,
+      hbarTinybars,
+      usdcBaseUnits,
       usdcAssociated,
       associatedTokenCount,
       otherTokens,

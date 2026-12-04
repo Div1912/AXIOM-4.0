@@ -57,6 +57,8 @@ export async function inspectUnichainAccount(
         formatUnits(rawUsdc, net.usdcAsset.decimals),
         2
       ),
+      nativeWei: nativeWei.toString(),
+      usdcBaseUnits: rawUsdc.toString(),
       fetchedAt: new Date().toISOString(),
       error: null,
     };
