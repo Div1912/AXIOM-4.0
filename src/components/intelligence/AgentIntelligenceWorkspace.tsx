@@ -391,10 +391,18 @@ export function AgentIntelligenceWorkspace() {
           >
             {SECTION_TABS.intelligence.map((tab) => {
               const active = tab.href === "/app/intelligence";
+              const href =
+                model.selectedObjective &&
+                (tab.href === "/app/intelligence/strategies" ||
+                  tab.href === "/app/intelligence/digital-twin")
+                  ? `${tab.href}?objective=${encodeURIComponent(
+                      model.selectedObjective.id
+                    )}`
+                  : tab.href;
               return (
                 <Link
                   key={tab.href}
-                  href={tab.href}
+                  href={href}
                   aria-current={active ? "page" : undefined}
                   className={`whitespace-nowrap border-b-2 px-3.5 py-2.5 font-manrope text-xs font-medium transition-colors ${
                     active

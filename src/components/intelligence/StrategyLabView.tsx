@@ -366,7 +366,10 @@ export function StrategyLabView() {
             {SECTION_TABS.intelligence.map((tab) => {
               const active = tab.href === "/app/intelligence/strategies";
               const href =
-                tab.href === "/app/intelligence" ? `${tab.href}${objQuery}` : tab.href;
+                tab.href === "/app/intelligence" ||
+                tab.href === "/app/intelligence/digital-twin"
+                  ? `${tab.href}${objQuery}`
+                  : tab.href;
               return (
                 <Link
                   key={tab.href}
@@ -1117,7 +1120,13 @@ export function StrategyLabView() {
               View Evidence
             </Link>
             <Link
-              href="/app/intelligence/digital-twin"
+              href={
+                inspectedCandidate
+                  ? `/app/intelligence/digital-twin?objective=${encodeURIComponent(
+                      inspectedCandidate.objectiveId
+                    )}&strategy=${encodeURIComponent(inspectedCandidate.id)}`
+                  : `/app/intelligence/digital-twin${objQuery}`
+              }
               className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[4px] border border-white/15 bg-black/55 px-3 font-manrope text-xs font-medium text-white transition-colors hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
             >
               Open Digital Twin

@@ -156,13 +156,12 @@ export const APP_ROUTES = {
   },
   "/app/intelligence/digital-twin": {
     path: "/app/intelligence/digital-twin",
-    title: "Adversarial Digital Twin",
+    title: "Digital Twin",
     sectionTitle: "Intelligence",
     sectionHref: "/app/intelligence",
     sectionKey: "intelligence",
-    phaseTag: "Phase 04.03 — Adversarial Challenge & Verification",
-    description:
-      "Stress-test candidate strategies under liquidity shock, relay delay, and symbolic rule invariants prior to execution.",
+    phaseTag: "Phase 03.07 — Digital Twin",
+    description: "Discover failure before execution.",
     layout: "intelligence",
   },
   "/app/intelligence/evidence": {

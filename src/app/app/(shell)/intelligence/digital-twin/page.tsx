@@ -1,8 +1,13 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
-import { ApplicationSectionView } from "@/components/app-shell/PageScaffold";
+import { DigitalTwinView } from "@/components/intelligence/DigitalTwinView";
 
-export const metadata: Metadata = { title: "Adversarial Digital Twin" };
+export const metadata: Metadata = { title: "Digital Twin" };
 
 export default function IntelligenceDigitalTwinPage() {
-  return <ApplicationSectionView route="/app/intelligence/digital-twin" />;
+  return (
+    <Suspense fallback={null}>
+      <DigitalTwinView />
+    </Suspense>
+  );
 }
