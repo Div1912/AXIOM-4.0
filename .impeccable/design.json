@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-04T18:10:00Z",
+  "title": "Design System: AXIOM 4.0",
+  "extensions": {
+    "colorMeta": {
+      "bg-primary": {
+        "role": "neutral",
+        "displayName": "Obsidian Carbon",
+        "canonical": "#0D0F10",
+        "tonalRamp": ["#0A0C0D", "#0D0F10", "#121515", "#171A1B", "#1D2122", "#2B302E", "#969C98", "#F5F5F2"]
+      },
+      "accent": {
+        "role": "primary",
+        "displayName": "Signal Lime",
+        "canonical": "#D0F59A",
+        "tonalRamp": ["#1E2616", "#3E5228", "#658640", "#8EC058", "#B2DF77", "#D0F59A", "#E3F9C0", "#F3FCE4"]
+      }
+    },
+    "typographyMeta": {
+      "display": { "displayName": "Display", "purpose": "Hero headline using Space Grotesk" },
+      "headline": { "displayName": "Section Headline", "purpose": "Editorial section h2 headings" },
+      "body": { "displayName": "Body", "purpose": "Geist Sans prose and module explanations" },
+      "label": { "displayName": "Telemetry Mono", "purpose": "Geist Mono financial figures and protocol labels" }
+    },
+    "shadows": [],
+    "motion": [
+      { "name": "ease-out-axiom", "value": "cubic-bezier(0.16, 1, 0.3, 1)", "purpose": "Hero entrance and timeline transitions" }
+    ],
+    "breakpoints": [
+      { "name": "sm", "value": "640px" },
+      { "name": "md", "value": "768px" },
+      { "name": "lg", "value": "1024px" },
+      { "name": "xl", "value": "1280px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Primary treasury action CTA",
+      "html": "<a class=\"ds-btn-primary\" href=\"/app\">Launch AXIOM</a>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; min-height: 48px; padding: 0 24px; background: #D0F59A; color: #0D0F10; font-weight: 600; border-radius: 4px; transition: opacity 150ms ease-out, transform 120ms ease-out; } .ds-btn-primary:hover { opacity: 0.9; } .ds-btn-primary:focus-visible { outline: 2px solid #D0F59A; outline-offset: 2px; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Secondary exploration or documentation action",
+      "html": "<a class=\"ds-btn-secondary\" href=\"#intelligence-action\">Explore Intelligence</a>",
+      "css": ".ds-btn-secondary { display: inline-flex; align-items: center; min-height: 48px; padding: 0 20px; background: #171A1B; color: #F5F5F2; border: 1px solid #3C4340; font-weight: 500; border-radius: 4px; transition: border-color 150ms ease-out, background-color 150ms ease-out; } .ds-btn-secondary:hover { border-color: #969C98; background: #1D2122; } .ds-btn-secondary:focus-visible { outline: 2px solid #D0F59A; outline-offset: 2px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Verifiable Ledger Schematic",
+    "overview": "AXIOM's visual language prioritizes institutional clarity, numerical precision, and restrained financial hierarchy over decorative Web3 hype.",
+    "keyCharacteristics": [
+      "Asymmetric 12-column editorial compositions capped at 1320px",
+      "Tabular numeric alignment across financial balances and EVSI metrics",
+      "Zero glowing neon orbs, floating coins, or generic SaaS card grids"
+    ],
+    "rules": [
+      {
+        "name": "The Signal Discipline Rule",
+        "body": "Primary accent #D0F59A never blankets full sections or inactive cards; its visual scarcity directs immediate focus to verified strategy paths and primary actions.",
+        "section": "colors"
+      }
+    ],
+    "dos": [
+      "Do enforce tabular-nums on every financial balance, slippage %, and EVSI metric.",
+      "Do mark all workspace figures clearly as deterministic simulations when demonstrating treasury flows."
+    ],
+    "donts": [
+      "Don't add transition: all or animate layout dimensions.",
+      "Don't invent TVL figures, user counts, audit seals, or unverified commercial endorsements."
+    ]
+  }
+}
