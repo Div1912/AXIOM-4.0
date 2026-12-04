@@ -1,4 +1,9 @@
 import { getEvmChainLabel, HEDERA_NETWORKS, UNICHAIN_NETWORKS } from "@/lib/networks";
+import {
+  getObjectivesForWorkspace,
+  type ObjectiveStatus,
+  type StoredFinancialObjective,
+} from "@/lib/objectives";
 import type {
   ConnectedWallet,
   HederaAccountInspection,
@@ -6,6 +11,8 @@ import type {
   TreasuryWorkspace,
   UnichainAccountInspection,
 } from "@/types/onboarding";
+
+export type { ObjectiveStatus, StoredFinancialObjective };
 
 export type PortfolioRange = "24H" | "7D" | "30D" | "90D";
 
@@ -31,18 +38,6 @@ export interface TreasuryObligation {
   status: ObligationStatus;
 }
 
-export type ObjectiveStatus =
-  | "created"
-  | "investigating"
-  | "planning"
-  | "verifying"
-  | "awaiting_authorization"
-  | "executing"
-  | "recovering"
-  | "completed"
-  | "failed"
-  | "cancelled";
-
 export interface FinancialObjective {
   id: string;
   name: string;
@@ -52,6 +47,7 @@ export interface FinancialObjective {
   deadlineIso: string;
   status: ObjectiveStatus;
   progressLabel: string | null;
+  stored?: StoredFinancialObjective;
 }
 
 export interface NetworkAllocation {
@@ -210,6 +206,7 @@ export function getDemoPortfolioSeries(
 }
 
 export const OBJECTIVE_STATUS_LABELS: Record<ObjectiveStatus, string> = {
+  draft: "Draft",
   created: "Created",
   investigating: "Investigating",
   planning: "Planning",
@@ -222,12 +219,48 @@ export const OBJECTIVE_STATUS_LABELS: Record<ObjectiveStatus, string> = {
   cancelled: "Cancelled",
 };
 
+export function toFinancialObjective(
+  obj: StoredFinancialObjective
+): FinancialObjective {
+  const net = HEDERA_NETWORKS[obj.settlementNetwork];
+  return {
+    id: obj.id,
+    name: obj.name,
+    amountMicro: parseBaseUnits(obj.targetAmountBaseUnits) ?? ZERO,
+    asset: obj.asset,
+    targetNetwork: net.name,
+    deadlineIso: obj.deadlineIso,
+    status: obj.status,
+    progressLabel:
+      obj.status === "created" ? "Awaiting agent investigation" : null,
+    stored: obj,
+  };
+}
+
+export function formatObjectiveAmount(obj: Pick<FinancialObjective, "amountMicro" | "asset">): string {
+  return obj.asset === "HBAR"
+    ? `${formatIntegerTokenUnits(obj.amountMicro, 8, 2)} HBAR`
+    : `${formatMicroUsd(obj.amountMicro).slice(1)} USDC`;
+}
+
+export function formatObjectiveDeadline(deadlineIso: string): string {
+  const d = new Date(deadlineIso);
+  if (Number.isNaN(d.getTime())) return deadlineIso;
+  return d.toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
 export function buildTreasuryOverviewModel(params: {
   workspace: TreasuryWorkspace;
   wallets: ConnectedWallet;
   hederaInspection: HederaAccountInspection | null;
   unichainInspection: UnichainAccountInspection | null;
   accountChangeNotice: string | null;
+  storedObjectives?: StoredFinancialObjective[];
 }): TreasuryOverviewModel {
   const {
     workspace,
@@ -235,7 +268,14 @@ export function buildTreasuryOverviewModel(params: {
     hederaInspection,
     unichainInspection,
     accountChangeNotice,
+    storedObjectives = [],
   } = params;
+
+  const userObjectives = getObjectivesForWorkspace(
+    workspace,
+    storedObjectives,
+    false
+  ).map(toFinancialObjective);
 
   const hederaNet = HEDERA_NETWORKS[workspace.environment];
   const unichainEnv = workspace.externalFundingEnvironment ?? "unichain-sepolia";
@@ -266,6 +306,7 @@ export function buildTreasuryOverviewModel(params: {
     ];
 
     const objectives: FinancialObjective[] = [
+      ...userObjectives,
       {
         id: "demo-obj-1",
         name: "Maintain 80.00 USDC Hedera Reserve",
@@ -339,6 +380,15 @@ export function buildTreasuryOverviewModel(params: {
     ];
 
     const activity: TreasuryActivityEvent[] = [
+      ...userObjectives.map((obj) => ({
+        id: `demo-act-${obj.id}`,
+        type: "objective_creation" as const,
+        timestampIso: obj.stored?.createdAt ?? workspace.updatedAt,
+        title: `Created objective "${obj.name}"`,
+        description: `Target: ${formatObjectiveAmount(obj)} on ${obj.targetNetwork}`,
+        statusLabel: "Created",
+        simulated: true,
+      })),
       {
         id: "demo-act-config",
         type: "treasury_configuration",
@@ -428,7 +478,7 @@ export function buildTreasuryOverviewModel(params: {
   // Phase 03.03 live mode has 0 configured obligations until obligation management phase
   const obligations: TreasuryObligation[] = [];
   const upcomingObligationsMicro = ZERO;
-  const objectives: FinancialObjective[] = [];
+  const objectives: FinancialObjective[] = userObjectives;
 
   const projectedShortfallMicro = computeLiquidityShortfallMicro({
     availableMicro: availableSettlementUsdcMicro,
@@ -581,6 +631,17 @@ export function buildTreasuryOverviewModel(params: {
 
   // Recent Activity derived strictly from genuine events
   const activity: TreasuryActivityEvent[] = [];
+
+  for (const obj of userObjectives) {
+    activity.push({
+      id: `act-obj-${obj.id}`,
+      type: "objective_creation",
+      timestampIso: obj.stored?.createdAt ?? workspace.updatedAt,
+      title: `Created objective "${obj.name}"`,
+      description: `Target balance: ${formatObjectiveAmount(obj)} on ${obj.targetNetwork}`,
+      statusLabel: OBJECTIVE_STATUS_LABELS[obj.status],
+    });
+  }
 
   if (accountChangeNotice) {
     activity.push({

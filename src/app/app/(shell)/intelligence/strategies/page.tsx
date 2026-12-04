@@ -1,8 +1,13 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
-import { ApplicationSectionView } from "@/components/app-shell/PageScaffold";
+import { StrategyLabView } from "@/components/intelligence/StrategyLabView";
 
-export const metadata: Metadata = { title: "Strategy Synthesizer" };
+export const metadata: Metadata = { title: "Strategy Lab" };
 
 export default function IntelligenceStrategiesPage() {
-  return <ApplicationSectionView route="/app/intelligence/strategies" />;
+  return (
+    <Suspense fallback={null}>
+      <StrategyLabView />
+    </Suspense>
+  );
 }

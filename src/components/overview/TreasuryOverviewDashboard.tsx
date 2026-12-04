@@ -25,8 +25,15 @@ import { EthMark, UsdcMark } from "@/components/icons/WalletMarks";
 import { useWallets } from "@/components/providers/WalletProvider";
 import { HEDERA_NETWORKS, UNICHAIN_NETWORKS } from "@/lib/networks";
 import {
+  getAllObjectivesSnapshot,
+  subscribeObjectivesStore,
+  type StoredFinancialObjective,
+} from "@/lib/objectives";
+import {
   buildTreasuryOverviewModel,
   formatMicroUsd,
+  formatObjectiveAmount,
+  formatObjectiveDeadline,
   getDemoPortfolioSeries,
   OBJECTIVE_STATUS_LABELS,
   type ObligationStatus,
@@ -45,6 +52,7 @@ import type {
 } from "@/types/onboarding";
 
 const RANGES: PortfolioRange[] = ["24H", "7D", "30D", "90D"];
+const EMPTY_OBJECTIVES: StoredFinancialObjective[] = [];
 
 const OBLIGATION_BADGE: Record<ObligationStatus, { label: string; cls: string }> = {
   funded: {
@@ -75,6 +83,11 @@ export function TreasuryOverviewDashboard() {
     subscribeWorkspaceStore,
     getActiveWorkspaceSnapshot,
     () => undefined
+  );
+  const storedObjectives = useSyncExternalStore<StoredFinancialObjective[]>(
+    subscribeObjectivesStore,
+    getAllObjectivesSnapshot,
+    () => EMPTY_OBJECTIVES
   );
 
   const [range, setRange] = useState<PortfolioRange>("7D");
@@ -166,11 +179,13 @@ export function TreasuryOverviewDashboard() {
       hederaInspection: activeHederaInspection,
       unichainInspection: activeUnichainInspection,
       accountChangeNotice,
+      storedObjectives,
     });
   }, [
     accountChangeNotice,
     activeHederaInspection,
     activeUnichainInspection,
+    storedObjectives,
     wallets,
     workspace,
   ]);
@@ -278,7 +293,7 @@ export function TreasuryOverviewDashboard() {
               View Treasury
             </Link>
             <Link
-              href="/app/intelligence/objectives"
+              href="/app/intelligence/objectives/new"
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[4px] bg-[#AFDDFF] px-3.5 font-manrope text-xs font-medium text-black transition-colors hover:bg-[#c8e8ff]"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -782,7 +797,7 @@ export function TreasuryOverviewDashboard() {
                     </p>
                   </div>
                   <Link
-                    href="/app/intelligence/objectives"
+                    href="/app/intelligence/objectives/new"
                     className="inline-flex shrink-0 items-center gap-1.5 rounded-[4px] bg-[#AFDDFF] px-3 py-1.5 font-manrope text-xs font-medium text-black hover:bg-[#c8e8ff]"
                   >
                     <Plus className="h-3.5 w-3.5" />
@@ -792,17 +807,19 @@ export function TreasuryOverviewDashboard() {
               ) : (
                 <div className="mt-3 divide-y divide-white/10">
                   {model.objectives.map((obj) => (
-                    <div
+                    <Link
                       key={obj.id}
-                      className="flex flex-wrap items-center justify-between gap-3 py-3"
+                      href={`/app/intelligence?objective=${encodeURIComponent(obj.id)}`}
+                      className="flex flex-wrap items-center justify-between gap-3 py-3 transition-colors hover:bg-white/[0.02]"
                     >
                       <div className="min-w-0">
                         <div className="font-display text-sm font-semibold text-white">
                           {obj.name}
                         </div>
                         <div className="mt-0.5 font-mono-tabular text-[11px] text-[var(--axiom-ink-secondary)]">
-                          {formatMicroUsd(obj.amountMicro)} {obj.asset} ·{" "}
-                          {obj.targetNetwork} · Due {obj.deadlineIso}
+                          {formatObjectiveAmount(obj)} ·{" "}
+                          {obj.targetNetwork} · Due{" "}
+                          {formatObjectiveDeadline(obj.deadlineIso)}
                         </div>
                       </div>
                       <div className="text-right">
@@ -815,7 +832,7 @@ export function TreasuryOverviewDashboard() {
                           </div>
                         )}
                       </div>
-                    </div>
+                    </Link>
                   ))}
                 </div>
               )}

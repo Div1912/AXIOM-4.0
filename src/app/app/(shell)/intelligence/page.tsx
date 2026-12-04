@@ -1,8 +1,13 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
-import { ApplicationSectionView } from "@/components/app-shell/PageScaffold";
+import { AgentIntelligenceWorkspace } from "@/components/intelligence/AgentIntelligenceWorkspace";
 
 export const metadata: Metadata = { title: "Intelligence Workspace" };
 
 export default function IntelligencePage() {
-  return <ApplicationSectionView route="/app/intelligence" />;
+  return (
+    <Suspense fallback={null}>
+      <AgentIntelligenceWorkspace />
+    </Suspense>
+  );
 }

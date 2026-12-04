@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import { ApplicationSectionView } from "@/components/app-shell/PageScaffold";
+import { ObjectivesDirectoryView } from "@/components/intelligence/ObjectiveCreationForm";
 
 export const metadata: Metadata = { title: "Financial Objectives" };
 
 export default function IntelligenceObjectivesPage() {
-  return <ApplicationSectionView route="/app/intelligence/objectives" />;
+  return <ObjectivesDirectoryView />;
 }
