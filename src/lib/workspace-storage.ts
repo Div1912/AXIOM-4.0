@@ -267,6 +267,8 @@ export function subscribeWorkspaceStore(onStoreChange: () => void): () => void {
 
 let cachedRawSnapshot: string | null | undefined = undefined;
 let cachedParsedWorkspace: TreasuryWorkspace | null = null;
+let cachedListRawSnapshot: string | null | undefined = undefined;
+let cachedParsedWorkspaces: TreasuryWorkspace[] = [];
 
 export function getActiveWorkspaceSnapshot(): TreasuryWorkspace | null {
   if (typeof window === "undefined") return null;
@@ -283,6 +285,23 @@ export function getActiveWorkspaceSnapshot(): TreasuryWorkspace | null {
   }
 }
 
+export function getWorkspacesSnapshot(): TreasuryWorkspace[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (raw === cachedListRawSnapshot) {
+      return cachedParsedWorkspaces;
+    }
+    cachedListRawSnapshot = raw;
+    cachedParsedWorkspaces = localWorkspaceStorage
+      .load()
+      .workspaces.filter(isValidTreasuryWorkspace);
+    return cachedParsedWorkspaces;
+  } catch {
+    return [];
+  }
+}
+
 export function upsertWorkspace(workspace: TreasuryWorkspace): WorkspaceStoreState {
   const current = localWorkspaceStorage.load();
   const nextList = [
@@ -296,8 +315,23 @@ export function upsertWorkspace(workspace: TreasuryWorkspace): WorkspaceStoreSta
   };
   localWorkspaceStorage.save(nextStore);
   cachedRawSnapshot = undefined;
+  cachedListRawSnapshot = undefined;
   notifyWorkspaceStoreChange();
   return nextStore;
+}
+
+export function setActiveWorkspaceId(workspaceId: string): TreasuryWorkspace | null {
+  const current = localWorkspaceStorage.load();
+  const target = current.workspaces.find((w) => w.id === workspaceId);
+  if (!isValidTreasuryWorkspace(target)) return null;
+  localWorkspaceStorage.save({
+    ...current,
+    activeWorkspaceId: target.id,
+  });
+  cachedRawSnapshot = undefined;
+  cachedListRawSnapshot = undefined;
+  notifyWorkspaceStoreChange();
+  return target;
 }
 
 export function getActiveWorkspace(): TreasuryWorkspace | null {
@@ -310,5 +344,6 @@ export function getActiveWorkspace(): TreasuryWorkspace | null {
 export function clearActiveWorkspace(): void {
   localWorkspaceStorage.clear();
   cachedRawSnapshot = undefined;
+  cachedListRawSnapshot = undefined;
   notifyWorkspaceStoreChange();
 }

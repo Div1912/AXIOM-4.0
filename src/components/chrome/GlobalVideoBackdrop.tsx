@@ -14,7 +14,7 @@ import { FlowerGlitterCanvas } from "@/components/chrome/FlowerGlitterCanvas";
 export function GlobalVideoBackdrop() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const pathname = usePathname();
-  const isOnboarding = Boolean(pathname?.startsWith("/app/onboarding"));
+  const isAppSurface = Boolean(pathname?.startsWith("/app"));
   const reduced = Boolean(useReducedMotion());
   const { scrollY } = useScroll();
   const lazyScroll = useSpring(scrollY, {
@@ -34,12 +34,12 @@ export function GlobalVideoBackdrop() {
     >
       <motion.div
         className="flex h-full w-full items-center justify-center will-change-transform"
-        style={reduced || isOnboarding ? undefined : { scale, y }}
+        style={reduced || isAppSurface ? undefined : { scale, y }}
       >
         <video
           ref={videoRef}
           className={
-            isOnboarding
+            isAppSurface
               ? "h-full w-full object-contain object-center anim-fade-in blur-[14px] brightness-[0.85] [mask-image:radial-gradient(ellipse_78%_78%_at_50%_50%,#000_58%,transparent_100%)]"
               : "h-full w-full object-cover anim-fade-in"
           }
@@ -50,7 +50,7 @@ export function GlobalVideoBackdrop() {
           playsInline
         />
       </motion.div>
-      {!isOnboarding && <FlowerGlitterCanvas videoRef={videoRef} />}
+      {!isAppSurface && <FlowerGlitterCanvas videoRef={videoRef} />}
     </div>
   );
 }

@@ -40,6 +40,8 @@ export function OnboardingFlow() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const isEditMode = searchParams.get("edit") === "1";
+  const isNewMode = searchParams.get("new") === "1";
+  const bypassRedirect = isEditMode || isNewMode;
 
   const activeWorkspace = useSyncExternalStore<TreasuryWorkspace | null | undefined>(
     subscribeWorkspaceStore,
@@ -48,12 +50,12 @@ export function OnboardingFlow() {
   );
 
   useEffect(() => {
-    if (activeWorkspace && !isEditMode) {
-      router.replace("/app");
+    if (activeWorkspace && !bypassRedirect) {
+      router.replace("/app/overview");
     }
-  }, [activeWorkspace, isEditMode, router]);
+  }, [activeWorkspace, bypassRedirect, router]);
 
-  if (activeWorkspace === undefined || (activeWorkspace && !isEditMode)) {
+  if (activeWorkspace === undefined || (activeWorkspace && !bypassRedirect)) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-transparent font-manrope text-xs tracking-wide text-[#AFDDFF]/80">
         [ CHECKING_WORKSPACE_CONFIGURATION... ]
@@ -63,7 +65,7 @@ export function OnboardingFlow() {
 
   return (
     <OnboardingWizard
-      key={isEditMode && activeWorkspace ? activeWorkspace.id : "fresh"}
+      key={isEditMode && activeWorkspace ? activeWorkspace.id : isNewMode ? "new" : "fresh"}
       initialWorkspace={isEditMode ? activeWorkspace : null}
     />
   );
@@ -500,7 +502,7 @@ function OnboardingWizard({
     };
 
     upsertWorkspace(workspace);
-    router.push("/app");
+    router.push("/app/overview");
   }
 
   return (
