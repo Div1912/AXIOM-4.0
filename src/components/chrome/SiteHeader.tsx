@@ -12,26 +12,23 @@ import {
 } from "@/components/chrome/MorphingNavbar";
 
 const NAV_LINKS = [
-  { number: "01", label: "PRODUCT", href: "/#product", delay: "350ms" },
+  { label: "PRODUCT", href: "/#product", delay: "350ms" },
   {
-    number: "02",
     label: "INTELLIGENCE",
     href: "/#intelligence-action",
     delay: "450ms",
   },
-  { number: "03", label: "ECOSYSTEM", href: "/#ecosystem", delay: "550ms" },
-  { number: "04", label: "SECURITY", href: "/#security", delay: "650ms" },
-  { number: "05", label: "DOCS", href: "/docs", delay: "750ms" },
+  { label: "ECOSYSTEM", href: "/#ecosystem", delay: "550ms" },
+  { label: "SECURITY", href: "/#security", delay: "650ms" },
+  { label: "DOCS", href: "/docs", delay: "750ms" },
 ];
 
 function NavItem({
-  number,
   label,
   href,
   delay,
   compact,
 }: {
-  number: string;
   label: string;
   href: string;
   delay: string;
@@ -40,16 +37,9 @@ function NavItem({
   return (
     <Link
       href={href}
-      className="flex items-center gap-[3px] whitespace-nowrap anim-fade-up"
+      className="flex items-center whitespace-nowrap anim-fade-up"
       style={{ animationDelay: delay }}
     >
-      <span
-        className={`font-manrope text-[#AFDDFF]/80 leading-[15.6px] transition-[font-size] duration-200 ${
-          compact ? "text-[11px] xl:text-[12px]" : "text-[13px]"
-        }`}
-      >
-        {number}.
-      </span>
       <span
         className={`font-manrope text-white leading-[15.6px] cursor-pointer hover:text-[#AFDDFF] transition-colors ${
           compact ? "text-[11px] xl:text-[12px]" : "text-[13px]"
@@ -116,8 +106,7 @@ export function SiteHeader() {
             >
               {NAV_LINKS.map((item) => (
                 <NavItem
-                  key={item.number}
-                  number={item.number}
+                  key={item.label}
                   label={item.label}
                   href={item.href}
                   delay={item.delay}
@@ -275,19 +264,16 @@ export function SiteHeader() {
           <nav aria-label="Mobile links" className="flex flex-col gap-8">
             {NAV_LINKS.map((item, i) => (
               <Link
-                key={item.number}
+                key={item.label}
                 href={item.href}
                 onClick={() => setMenuOpen(false)}
                 style={{ transitionDelay: menuOpen ? `${150 + i * 75}ms` : "0ms" }}
-                className={`flex items-center gap-3 transition-[opacity,transform] duration-500 ease-[cubic-bezier(0.76,0,0.24,1)] ${
+                className={`flex items-center transition-[opacity,transform] duration-500 ease-[cubic-bezier(0.76,0,0.24,1)] ${
                   menuOpen
                     ? "opacity-100 translate-x-0"
                     : "opacity-0 -translate-x-6"
                 }`}
               >
-                <span className="font-manrope text-[#AFDDFF]/80 text-[14px] leading-[1]">
-                  {item.number}.
-                </span>
                 <span className="font-manrope text-white text-[28px] leading-[1.2] tracking-tight hover:text-[#AFDDFF] transition-colors">
                   {item.label}
                 </span>
