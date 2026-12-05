@@ -30,6 +30,11 @@ import {
   type StoredFinancialObjective,
 } from "@/lib/objectives";
 import {
+  getAllStoredObligationsSnapshot,
+  subscribeTreasuryObligationsStore,
+  type StoredTreasuryObligation,
+} from "@/lib/treasury-management";
+import {
   buildTreasuryOverviewModel,
   formatMicroUsd,
   formatObjectiveAmount,
@@ -53,6 +58,7 @@ import type {
 
 const RANGES: PortfolioRange[] = ["24H", "7D", "30D", "90D"];
 const EMPTY_OBJECTIVES: StoredFinancialObjective[] = [];
+const EMPTY_OBLIGATIONS: StoredTreasuryObligation[] = [];
 
 const OBLIGATION_BADGE: Record<ObligationStatus, { label: string; cls: string }> = {
   funded: {
@@ -88,6 +94,11 @@ export function TreasuryOverviewDashboard() {
     subscribeObjectivesStore,
     getAllObjectivesSnapshot,
     () => EMPTY_OBJECTIVES
+  );
+  const storedObligations = useSyncExternalStore<StoredTreasuryObligation[]>(
+    subscribeTreasuryObligationsStore,
+    getAllStoredObligationsSnapshot,
+    () => EMPTY_OBLIGATIONS
   );
 
   const [range, setRange] = useState<PortfolioRange>("7D");
@@ -180,11 +191,13 @@ export function TreasuryOverviewDashboard() {
       unichainInspection: activeUnichainInspection,
       accountChangeNotice,
       storedObjectives,
+      storedObligations,
     });
   }, [
     accountChangeNotice,
     activeHederaInspection,
     activeUnichainInspection,
+    storedObligations,
     storedObjectives,
     wallets,
     workspace,
@@ -735,13 +748,16 @@ export function TreasuryOverviewDashboard() {
                           {obl.requiredAsset}
                         </td>
                         <td className="py-3 px-3 font-mono-tabular font-semibold text-white">
-                          {formatMicroUsd(obl.amountMicro)}
+                          {formatObjectiveAmount({
+                            amountMicro: obl.amountMicro,
+                            asset: obl.requiredAsset,
+                          })}
                         </td>
                         <td className="py-3 px-3 text-[var(--axiom-ink-secondary)]">
                           {obl.settlementNetwork}
                         </td>
                         <td className="py-3 px-3 font-mono-tabular text-white/80">
-                          {obl.deadlineIso}
+                          {formatObjectiveDeadline(obl.deadlineIso)}
                         </td>
                         <td className="py-3 pl-3 text-right">
                           <span

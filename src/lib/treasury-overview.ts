@@ -7,10 +7,25 @@ import {
 import type {
   ConnectedWallet,
   HederaAccountInspection,
+  HederaEnvironment,
+  OnboardingMode,
   QueryDataStatus,
+  SettlementAsset,
   TreasuryWorkspace,
   UnichainAccountInspection,
 } from "@/types/onboarding";
+
+export interface OverviewStoredObligation {
+  id: string;
+  workspaceId: string;
+  mode: OnboardingMode;
+  environment: HederaEnvironment;
+  name: string;
+  asset: SettlementAsset;
+  amountBaseUnits: string;
+  deadlineIso: string;
+  status: "active" | "cancelled";
+}
 
 export type { ObjectiveStatus, StoredFinancialObjective };
 
@@ -261,6 +276,7 @@ export function buildTreasuryOverviewModel(params: {
   unichainInspection: UnichainAccountInspection | null;
   accountChangeNotice: string | null;
   storedObjectives?: StoredFinancialObjective[];
+  storedObligations?: OverviewStoredObligation[];
 }): TreasuryOverviewModel {
   const {
     workspace,
@@ -269,6 +285,7 @@ export function buildTreasuryOverviewModel(params: {
     unichainInspection,
     accountChangeNotice,
     storedObjectives = [],
+    storedObligations = [],
   } = params;
 
   const userObjectives = getObjectivesForWorkspace(
@@ -282,11 +299,33 @@ export function buildTreasuryOverviewModel(params: {
   const unichainNet = UNICHAIN_NETWORKS[unichainEnv];
   const hasUnichain = Boolean(workspace.externalFundingAccountAddress);
 
+  const customObligations: TreasuryObligation[] = storedObligations
+    .filter(
+      (item) =>
+        item.workspaceId === workspace.id &&
+        item.mode === workspace.mode &&
+        item.environment === workspace.environment &&
+        item.status === "active"
+    )
+    .map((item) => ({
+      id: item.id,
+      name: item.name,
+      requiredAsset: item.asset,
+      amountMicro: parseBaseUnits(item.amountBaseUnits) ?? ZERO,
+      settlementNetwork: hederaNet.name,
+      deadlineIso: item.deadlineIso,
+      status: "funding_required" as ObligationStatus,
+    }));
+
   if (workspace.mode === "demo") {
     const hederaUsdcMicro = BigInt(20_000_000); // $20.00 USDC
     const unichainUsdcMicro = hasUnichain ? BigInt(240_000_000) : ZERO; // $240.00 USDC
     const totalMicro = hederaUsdcMicro + unichainUsdcMicro;
-    const obligationsMicro = BigInt(80_000_000); // $80.00 USDC
+    const baseObligationsMicro = BigInt(80_000_000); // $80.00 USDC
+    const customUsdcMicro = customObligations
+      .filter((o) => o.requiredAsset === "USDC")
+      .reduce((acc, o) => acc + o.amountMicro, ZERO);
+    const obligationsMicro = baseObligationsMicro + customUsdcMicro;
     const shortfallMicro = computeLiquidityShortfallMicro({
       availableMicro: hederaUsdcMicro,
       reservedMicro: ZERO,
@@ -294,11 +333,12 @@ export function buildTreasuryOverviewModel(params: {
     });
 
     const obligations: TreasuryObligation[] = [
+      ...customObligations,
       {
         id: "demo-obl-1",
         name: "Settlement Liquidity Window (Sample)",
         requiredAsset: "USDC",
-        amountMicro: obligationsMicro,
+        amountMicro: baseObligationsMicro,
         settlementNetwork: hederaNet.name,
         deadlineIso: "T+4h (Simulated)",
         status: "funding_required",
@@ -475,9 +515,27 @@ export function buildTreasuryOverviewModel(params: {
       ? `${hederaInspection.hbarBalance} HBAR`
       : null;
 
-  // Phase 03.03 live mode has 0 configured obligations until obligation management phase
-  const obligations: TreasuryObligation[] = [];
-  const upcomingObligationsMicro = ZERO;
+  // Live mode obligations & non-overlapping FIFO status assignment
+  let remainingLiveUsdc = availableSettlementUsdcMicro ?? ZERO;
+  const obligations: TreasuryObligation[] = customObligations.map((obl) => {
+    if (!hederaReady || availableSettlementUsdcMicro === null) {
+      return { ...obl, status: "unknown" as ObligationStatus };
+    }
+    if (obl.requiredAsset === "USDC") {
+      if (remainingLiveUsdc >= obl.amountMicro) {
+        remainingLiveUsdc -= obl.amountMicro;
+        return { ...obl, status: "funded" as ObligationStatus };
+      }
+      if (remainingLiveUsdc > ZERO) {
+        remainingLiveUsdc = ZERO;
+        return { ...obl, status: "at_risk" as ObligationStatus };
+      }
+    }
+    return { ...obl, status: "funding_required" as ObligationStatus };
+  });
+  const upcomingObligationsMicro = obligations
+    .filter((o) => o.requiredAsset === "USDC")
+    .reduce((acc, o) => acc + o.amountMicro, ZERO);
   const objectives: FinancialObjective[] = userObjectives;
 
   const projectedShortfallMicro = computeLiquidityShortfallMicro({

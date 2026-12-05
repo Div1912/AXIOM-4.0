@@ -1,8 +1,13 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
-import { ApplicationSectionView } from "@/components/app-shell/PageScaffold";
+import { TreasuryManagementView } from "@/components/treasury/TreasuryManagementView";
 
 export const metadata: Metadata = { title: "Treasury Obligations" };
 
 export default function TreasuryObligationsPage() {
-  return <ApplicationSectionView route="/app/treasury/obligations" />;
+  return (
+    <Suspense fallback={null}>
+      <TreasuryManagementView defaultTab="obligations" />
+    </Suspense>
+  );
 }

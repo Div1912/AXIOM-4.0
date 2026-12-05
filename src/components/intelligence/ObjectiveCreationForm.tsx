@@ -213,6 +213,22 @@ export function ObjectivesDirectoryView() {
   );
 }
 
+interface ObligationPrefill {
+  name: string;
+  amount: string;
+  asset: SettlementAsset;
+  deadlineLocal: string;
+}
+
+function isoToLocalInput(iso: string): string {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(
+    dt.getHours()
+  )}:${pad(dt.getMinutes())}`;
+}
+
 export function ObjectiveCreationForm() {
   const workspace = useSyncExternalStore<TreasuryWorkspace | null | undefined>(
     subscribeWorkspaceStore,
@@ -226,6 +242,10 @@ export function ObjectiveCreationForm() {
   );
   const searchParams = useSearchParams();
   const draftId = searchParams.get("draft");
+  const prefillName = searchParams.get("name");
+  const prefillAmount = searchParams.get("amount");
+  const prefillAsset = searchParams.get("asset");
+  const prefillDeadline = searchParams.get("deadline");
 
   if (!workspace) return null;
 
@@ -236,11 +256,22 @@ export function ObjectiveCreationForm() {
         ) ?? null
       : null;
 
+  const initialPrefill: ObligationPrefill | null =
+    !existingDraft && (prefillName || prefillAmount)
+      ? {
+          name: prefillName ?? "",
+          amount: prefillAmount ?? "100",
+          asset: prefillAsset === "HBAR" ? "HBAR" : workspace.defaultSettlementAsset,
+          deadlineLocal: prefillDeadline ? isoToLocalInput(prefillDeadline) : "",
+        }
+      : null;
+
   return (
     <ObjectiveCreationInner
-      key={`${workspace.id}:${existingDraft?.id ?? "new"}`}
+      key={`${workspace.id}:${existingDraft?.id ?? initialPrefill?.name ?? "new"}`}
       workspace={workspace}
       existingDraft={existingDraft}
+      initialPrefill={initialPrefill}
     />
   );
 }
@@ -248,9 +279,11 @@ export function ObjectiveCreationForm() {
 function ObjectiveCreationInner({
   workspace,
   existingDraft,
+  initialPrefill,
 }: {
   workspace: TreasuryWorkspace;
   existingDraft: StoredFinancialObjective | null;
+  initialPrefill: ObligationPrefill | null;
 }) {
   const router = useRouter();
   const hederaNet = HEDERA_NETWORKS[workspace.environment];
@@ -266,18 +299,23 @@ function ObjectiveCreationInner({
   const [extractionNote, setExtractionNote] = useState<string | null>(null);
   const [extractionConfirmed, setExtractionConfirmed] = useState(true);
 
-  const [name, setName] = useState(existingDraft?.name ?? "");
+  const [name, setName] = useState(
+    existingDraft?.name ?? initialPrefill?.name ?? ""
+  );
   const [targetAmount, setTargetAmount] = useState(
-    existingDraft?.targetAmountFormatted ?? "100"
+    existingDraft?.targetAmountFormatted ?? initialPrefill?.amount ?? "100"
   );
   const [asset, setAsset] = useState<SettlementAsset>(
-    existingDraft?.asset ?? workspace.defaultSettlementAsset
+    existingDraft?.asset ?? initialPrefill?.asset ?? workspace.defaultSettlementAsset
   );
   const [deadlinePreset, setDeadlinePreset] = useState<DeadlinePreset>(
-    existingDraft?.deadlinePreset ?? "10m"
+    existingDraft?.deadlinePreset ??
+      (initialPrefill?.deadlineLocal ? "custom" : "10m")
   );
   const [customDeadline, setCustomDeadline] = useState(
-    existingDraft?.deadlinePreset === "custom" ? existingDraft.deadlineIso : ""
+    existingDraft?.deadlinePreset === "custom"
+      ? existingDraft.deadlineIso
+      : initialPrefill?.deadlineLocal ?? ""
   );
   const [referenceNowMs, setReferenceNowMs] = useState(() => Date.now());
 
