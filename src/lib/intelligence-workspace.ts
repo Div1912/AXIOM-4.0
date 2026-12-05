@@ -32,7 +32,8 @@ export type LifecycleStageId =
   | "verify"
   | "execute"
   | "recover"
-  | "evaluate";
+  | "evaluate"
+  | "improve";
 
 export type TimelineNodeStatus =
   | "completed"

@@ -15,6 +15,7 @@ const { createPool, transaction, SCHEMA_VERSION } = await loadSource("src/lib/se
 const { readServerConfig } = await loadSource("src/lib/server/config.ts");
 const { DEFAULT_FINANCIAL_POLICY } = await loadSource("src/lib/workspace-storage.ts");
 const { HEDERA_NETWORKS } = await loadSource("src/lib/networks.ts");
+const agent = await loadSource("src/lib/server/agent.ts");
 const { migrate } = await import("../../db/migrate.mjs");
 
 const run = randomUUID().slice(0, 8);
@@ -147,6 +148,18 @@ test("7. provider revocation flags only unexecuted strategies", { skip }, async 
   const affected = await store.findDecisionsAffectedByEvidence(pool, owner, ws.id);
   assert.deepEqual(affected.map((a) => [a.strategyId, a.originalStatus, a.currentStatus]), [[pending, "valid", "provider_revoked"]]);
   assert.deepEqual(await store.findDecisionsAffectedByEvidence(pool, outsider, ws.id), []);
+});
+
+test("9. concurrent task claims on separate connections lease each task to exactly one worker", { skip }, async () => {
+  const target = await store.createObjective(pool, owner, ws.id, objectiveInput("Agent Claims"));
+  const { run: agentRun } = await agent.createAgentRun(pool, owner, ws.id, target.id);
+  const claims = await Promise.all(Array.from({ length: 8 }, () =>
+    as(owner, "select task_key, fence from axiom_private.claim_agent_task($1, 60)", [agentRun.id])));
+  assert.deepEqual(claims.flat().map((c) => c.task_key), ["validate_objective"]);
+  assert.deepEqual(await as(outsider, "select * from axiom_private.claim_agent_task($1, 60)", [agentRun.id]), []);
+  assert.equal((await agent.cancelAgentRun(pool, owner, ws.id, agentRun.id)).status, "cancelled");
+  const [{ fenced }] = await as(owner, "select count(*)::int as fenced from agent_tasks where run_id = $1 and status = 'cancelled'", [agentRun.id]);
+  assert.equal(fenced, 11);
 });
 
 test("8. migration reruns are no-ops that preserve existing data", { skip }, async () => {

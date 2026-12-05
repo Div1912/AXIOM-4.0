@@ -1,5 +1,6 @@
 "use client";
 
+import { AgentRunPanel } from "@/components/intelligence/AgentRunPanel";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import {
@@ -115,6 +116,7 @@ export function TreasuryOverviewDashboard() {
   const activeUnichainInspection = server.isGenuine ? server.unichainInspection : null;
   const effectiveObjectives = server.isGenuine ? server.objectives : storedObjectives;
   const effectiveObligations = server.isGenuine ? server.obligations : storedObligations;
+  const nextObjective = server.objectives.find((o) => !["draft", "completed", "failed", "cancelled"].includes(o.status));
 
   const model = useMemo(() => {
     if (!effectiveWorkspace) return null;
@@ -278,6 +280,10 @@ export function TreasuryOverviewDashboard() {
               actionHref={server.status === "unauthorized" ? "/onboarding" : undefined}
             />
           )}
+
+        {server.isGenuine && server.serverId && nextObjective && (
+          <AgentRunPanel workspaceId={server.serverId} objectiveId={nextObjective.id} compact />
+        )}
 
         {refreshError && (
           <CompactErrorBanner

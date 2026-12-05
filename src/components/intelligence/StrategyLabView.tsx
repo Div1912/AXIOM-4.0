@@ -1,5 +1,6 @@
 "use client";
 
+import { AgentRunPanel } from "@/components/intelligence/AgentRunPanel";
 import {
   useCallback,
   useMemo,
@@ -408,6 +409,10 @@ export function StrategyLabView() {
               onRetry={isRetryingLive ? undefined : () => void refreshLive()}
             />
           )}
+
+        {server.isGenuine && server.serverId && model.selectedObjective && (
+          <AgentRunPanel workspaceId={server.serverId} objectiveId={model.selectedObjective.id} compact />
+        )}
 
         {/* 2. Selected Objective Context */}
         <section

@@ -17,7 +17,26 @@ const web3 = URL_ && KEY
       .then((r) => r.json()).then((b) => b.error_code !== "web3_provider_disabled")
   : false;
 const skip = !DATABASE_MIGRATION_URL || !URL_ || !KEY ? "Supabase and database variables are required" : false;
-const skipWeb3 = skip || (!web3 && "Enable Authentication > Providers > Web3 Wallet (Ethereum) in Supabase");
+const siweUri = process.env.TEST_SIWE_URI || "http://localhost:3000";
+
+async function siwe(supabase) {
+  const account = privateKeyToAccount(generatePrivateKey());
+  const message = createSiweMessage({ domain: new URL(siweUri).host, uri: siweUri, address: account.address, version: "1", chainId: 1,
+    nonce: generateSiweNonce(), issuedAt: new Date(), statement: "Sign in to AXIOM. This authorizes no transaction." });
+  return supabase.auth.signInWithWeb3({ chain: "ethereum", message, signature: await account.signMessage({ message }) });
+}
+const memoryClient = (jar = new Map()) => createServerClient(URL_, KEY, {
+  cookies: {
+    getAll: () => [...jar].map(([name, value]) => ({ name, value })),
+    setAll: (list) => list.forEach(({ name, value }) => (value ? jar.set(name, value) : jar.delete(name))),
+  },
+});
+const siweRefused = !skip && web3 ? (await siwe(memoryClient())).error?.message : null;
+const skipWeb3 = skip || (!web3 && "Enable Authentication > Providers > Web3 Wallet (Ethereum) in Supabase")
+  || (siweRefused && `Supabase refused SIWE for ${siweUri} (${siweRefused}); add it to Auth > URL Configuration or set TEST_SIWE_URI`);
+// Session-based tests fall back to auto-confirmed email users (no email is sent) when SIWE is unavailable.
+const autoconfirm = skip ? false : await fetch(`${URL_}/auth/v1/settings`, { headers: { apikey: KEY } }).then((r) => r.json()).then((b) => b.mailer_autoconfirm);
+const skipSession = skipWeb3 && !autoconfirm ? skipWeb3 : skip;
 
 const root = path.resolve(import.meta.dirname, "../..");
 const port = 3198;
@@ -27,20 +46,13 @@ const admin = skip ? null : new pg.Client({ connectionString: DATABASE_MIGRATION
 let server;
 let logs = "";
 
-/** A browser-equivalent cookie jar driven by @supabase/ssr, signed in with a fresh SIWE key. */
+/** A browser-equivalent cookie jar driven by @supabase/ssr, signed in as a fresh throwaway user. */
 async function signIn() {
   const jar = new Map();
-  const supabase = createServerClient(URL_, KEY, {
-    cookies: {
-      getAll: () => [...jar].map(([name, value]) => ({ name, value })),
-      setAll: (list) => list.forEach(({ name, value }) => (value ? jar.set(name, value) : jar.delete(name))),
-    },
-  });
-  const account = privateKeyToAccount(generatePrivateKey());
-  const siweUri = process.env.TEST_SIWE_URI || "http://localhost:3000";
-  const message = createSiweMessage({ domain: new URL(siweUri).host, uri: siweUri, address: account.address, version: "1", chainId: 1,
-    nonce: generateSiweNonce(), issuedAt: new Date(), statement: "Sign in to AXIOM. This authorizes no transaction." });
-  const { data, error } = await supabase.auth.signInWithWeb3({ chain: "ethereum", message, signature: await account.signMessage({ message }) });
+  const supabase = memoryClient(jar);
+  const { data, error } = skipWeb3
+    ? await supabase.auth.signUp({ email: `axiom-test-${run}-${randomBytes(4).toString("hex")}@example.com`, password: randomBytes(18).toString("base64url") })
+    : await siwe(supabase);
   assert.equal(error, null, error?.message);
   const cookie = () => [...jar].map(([n, v]) => `${n}=${v}`).join("; ");
   return { supabase, jar, cookie, authId: data.user.id };
@@ -56,7 +68,7 @@ const call = (path, { cookie, body, origin = base } = {}) =>
 
 /** Rewrites the stored session (possibly chunked) and returns a cookie header with it. */
 function editSession(jar, edit) {
-  const names = [...jar.keys()].filter((n) => n.includes("-auth-token")).sort();
+  const names = [...jar.keys()].filter((n) => /-auth-token(\.\d+)?$/.test(n)).sort();
   const session = JSON.parse(Buffer.from(names.map((n) => jar.get(n)).join("").replace(/^base64-/, ""), "base64url").toString());
   return `${names[0].replace(/\.\d+$/, "")}=base64-${Buffer.from(JSON.stringify(edit(session))).toString("base64url")}`;
 }
@@ -102,7 +114,7 @@ test("Web3 sign-in creates exactly one AXIOM user and the session restores on ev
   assert.equal(rows[0].n, 1);
 });
 
-test("expired access tokens refresh automatically; revoked access tokens (without refresh tokens) fail all reads & writes", { skip: skipWeb3 }, async () => {
+test("expired access tokens refresh automatically; revoked access tokens (without refresh tokens) fail all reads & writes", { skip: skipSession }, async () => {
   const a = await signIn();
   const expired = await call("/api/auth/session", { cookie: editSession(a.jar, (s) => ({ ...s, expires_at: Math.floor(Date.now() / 1000) - 60 })) });
   assert.equal(expired.status, 200, "refreshed with the refresh token");
@@ -142,7 +154,7 @@ test("email callback rejects invalid or expired codes and prevents open redirect
   }
 });
 
-test("workspace access is limited to members and body identity fields are ignored", { skip: skipWeb3 }, async () => {
+test("workspace access is limited to members and body identity fields are ignored", { skip: skipSession }, async () => {
   const [a, b] = [await signIn(), await signIn()];
   const aId = (await call("/api/auth/session", { cookie: a.cookie() })).body.data.user.userId;
   const account = `0.0.99${Date.now() % 1e8}`;
@@ -169,7 +181,7 @@ test("workspace access is limited to members and body identity fields are ignore
   assert.equal((await call("/api/workspaces", { cookie: b.cookie() })).body.data.length, 0);
 });
 
-test("concurrent requests through the shared pool never leak identity or workspaces", { skip: skipWeb3 }, async () => {
+test("concurrent requests through the shared pool never leak identity or workspaces", { skip: skipSession }, async () => {
   const users = [await signIn(), await signIn()];
   const expected = await Promise.all(users.map(async (u) => (await call("/api/auth/session", { cookie: u.cookie() })).body.data.user.userId));
   const account = `0.0.88${Date.now() % 1e8}`;
@@ -191,7 +203,7 @@ test("concurrent requests through the shared pool never leak identity or workspa
   wsRes.forEach((r, i) => assert.equal(r.status, i % 2 === 0 ? 200 : 403));
 });
 
-test("wallet challenges are bound to this host; bad signatures and replays fail against the real Mirror Node", { skip: skipWeb3 }, async () => {
+test("wallet challenges are bound to this host; bad signatures and replays fail against the real Mirror Node", { skip: skipSession }, async () => {
   const a = await signIn();
   const challenge = await call("/api/wallets/challenge", { cookie: a.cookie(), body: { network: "hedera-testnet", accountId: "0.0.2" } });
   assert.equal(challenge.status, 200);
@@ -200,6 +212,62 @@ test("wallet challenges are bound to this host; bad signatures and replays fail 
   const bad = await call("/api/wallets/verify", { cookie: a.cookie(), body: attempt });
   assert.deepEqual([bad.status, bad.body.error.message], [400, "Signature does not match the account key."]);
   assert.match((await call("/api/wallets/verify", { cookie: a.cookie(), body: attempt })).body.error.message, /already used/);
+});
+
+test("agent runs are member-only over the API and private Realtime, and committed events arrive as cursor signals", { skip: skipSession }, async () => {
+  const [a, b] = [await signIn(), await signIn()];
+  const aId = (await call("/api/auth/session", { cookie: a.cookie() })).body.data.user.userId;
+  const account = `0.0.77${Date.now() % 1e8}`;
+  await admin.query("insert into verified_wallets (network, account_id, user_id, key_type, public_key) values ('hedera-testnet', $1, $2, 'ED25519', $3)",
+    [account, aId, "ef".repeat(32)]);
+  const now = new Date().toISOString();
+  const workspace = { id: `axiom_ws_rt_${run}`, name: `[test ${run}] Realtime`, environment: "testnet", settlementNetwork: "hedera", settlementAccountId: account,
+    defaultSettlementAsset: "USDC", displayCurrency: "USD", mode: "wallet", completedOnboarding: true, createdAt: now, updatedAt: now,
+    policy: { maxPerOperationUsdc: 100, maxDailySpendUsdc: 500, maxIntelligenceBudgetUsdc: 0.5, requireHumanApproval: true,
+      allowedExecutionNetworks: ["hedera"], allowedOperations: ["balance-read"], allowCrossChainFunding: false, boundAccountId: account } };
+  const wsId = (await call("/api/workspaces", { cookie: a.cookie(), body: { workspace } })).body.data.workspace.id;
+  const objective = await call(`/api/workspaces/${wsId}/objectives`, { cookie: a.cookie(), body: { name: `[test ${run}] Realtime`,
+    destinationAccountId: account, asset: "USDC", targetAmount: "1000000", deadline: new Date(Date.now() + 3_600_000).toISOString(),
+    constraints: { maxExecutionCostUsdc: 1, maxIntelligenceBudgetUsdc: 0.1, maxCapitalExpenditureUsdc: 50, maxSlippageBps: 50, minTreasuryReserveUsdc: 0,
+      allowCrossChainFunding: false, requireHumanApproval: true, allowedFundingSources: ["hedera_local"], allowedFundingNetworks: ["hedera"],
+      allowedFundingAssets: ["USDC"], executionRestrictions: "" } } });
+  assert.equal(objective.status, 200, JSON.stringify(objective.body));
+  const runs = `/api/workspaces/${wsId}/objectives/${objective.body.data.id}/runs`;
+  assert.equal((await call(runs, { body: {} })).status, 401);
+  assert.equal((await call(runs, { cookie: b.cookie(), body: {} })).status, 403);
+  assert.equal((await call(runs, { cookie: a.cookie(), body: {}, origin: "https://evil.example" })).status, 403);
+  const created = await call(runs, { cookie: a.cookie(), body: {} });
+  assert.equal(created.status, 200);
+  const runId = created.body.data.run.id;
+  assert.equal((await call(`/api/workspaces/${wsId}/runs/${runId}`, { cookie: b.cookie() })).status, 403);
+  assert.equal((await call(`/api/workspaces/${wsId}/runs/${runId}/events`, { cookie: b.cookie() })).status, 403);
+  assert.equal((await call("/api/agent/process")).status, 401, "internal sweep needs the shared secret");
+
+  const subscribe = async ({ supabase }) => {
+    await supabase.realtime.setAuth();
+    const received = [];
+    const channel = supabase.channel(`run:${runId}`, { config: { private: true } })
+      .on("broadcast", { event: "agent_event" }, ({ payload }) => received.push(payload));
+    const [status, reason] = await new Promise((resolve) => channel.subscribe((s, err) => s !== "CLOSED" && resolve([s, err?.message])));
+    return { supabase, received, status, reason };
+  };
+  const [member, outsider] = [await subscribe(a), await subscribe(b)];
+  try {
+    assert.equal(member.status, "SUBSCRIBED", member.reason);
+    assert.equal(outsider.status, "CHANNEL_ERROR", "non-members cannot join the run topic");
+    assert.equal((await call(`/api/workspaces/${wsId}/runs/${runId}/cancel`, { cookie: a.cookie(), body: {} })).status, 200);
+    for (let i = 0; i < 40 && !member.received.some((p) => p.eventType === "run_cancelled"); i++) await new Promise((r) => setTimeout(r, 250));
+    const signal = member.received.find((p) => p.eventType === "run_cancelled");
+    assert.ok(signal, "the member receives the committed event");
+    // Realtime adds its own message id; the application payload is the cursor only.
+    assert.deepEqual(Object.keys(signal).sort(), ["eventType", "id", "runId", "seq", "stage"], "signals carry no financial detail");
+    const replay = (await call(`/api/workspaces/${wsId}/runs/${runId}/events?after=0`, { cookie: a.cookie() })).body.data;
+    assert.equal(replay.events.find((e) => e.runSeq === signal.seq)?.eventType, "run_cancelled", "the database is the source of truth");
+    assert.deepEqual(replay.events.map((e) => e.runSeq), replay.events.map((_, i) => i + 1));
+    assert.equal(outsider.received.length, 0);
+  } finally {
+    await Promise.all([member, outsider].map((s) => s.supabase.removeAllChannels()));
+  }
 });
 
 test("server logs contain no tokens, cookies or credentials", { skip }, () => {

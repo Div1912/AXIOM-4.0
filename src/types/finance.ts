@@ -312,12 +312,55 @@ export interface AgentEventRecord {
   id: string;
   workspaceId: string;
   objectiveId: string | null;
+  /** Set for orchestration events; runSeq is the gap-free per-run replay cursor. */
+  runId?: string | null;
+  runSeq?: number | null;
   stage: LifecycleStageId;
   eventType: string;
   entityType: "objective" | "strategy" | "evidence" | "simulation" | "authorization" | "execution" | "operation" | null;
   entityId: string | null;
   detail: Record<string, unknown>;
   occurredAt: IsoTimestamp;
+}
+
+export type AgentRunStatus = "queued" | "running" | "waiting" | "blocked" | "completed" | "failed" | "cancelled";
+export type AgentTaskStatus = "pending" | "running" | "completed" | "skipped" | "blocked" | "failed" | "cancelled";
+export interface AgentFailure {
+  code: string;
+  message: string;
+  retryable: boolean;
+}
+
+/** Orchestration state only: a completed run means analysis finished, never that funds settled. */
+export interface AgentRunRecord extends Owned {
+  objectiveId: string;
+  initiatedBy: string;
+  policyVersion: number;
+  objectiveRevision: string;
+  stage: Exclude<LifecycleStageId, "verify">;
+  status: AgentRunStatus;
+  deadline: IsoTimestamp;
+  result: Record<string, unknown>;
+  failure: AgentFailure | null;
+  cancelledAt: IsoTimestamp | null;
+  eventCount: number;
+  updatedAt: IsoTimestamp;
+}
+
+export interface AgentTaskRecord {
+  id: string;
+  runId: string;
+  key: string;
+  stage: AgentRunRecord["stage"];
+  position: number;
+  dependsOn: string[];
+  status: AgentTaskStatus;
+  attempts: number;
+  maxAttempts: number;
+  notBefore: IsoTimestamp;
+  result: Record<string, unknown> | null;
+  error: AgentFailure | null;
+  updatedAt: IsoTimestamp;
 }
 
 export interface FinancialObservationRecord extends Owned {

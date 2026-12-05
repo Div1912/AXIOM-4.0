@@ -72,6 +72,8 @@ export function readServerConfig(env: Env = process.env) {
     uniswap: { apiKey: get("UNISWAP_API_KEY") },
     ens: { rpcUrl: url("ENS_RPC_URL") },
     x402: { facilitatorUrl: url("X402_FACILITATOR_URL") },
+    // Shared secret for the internal orchestration sweep; at least 32 characters.
+    cron: { secret: (get("CRON_SECRET")?.length ?? 0) >= 32 ? get("CRON_SECRET") : undefined },
     agent: {
       provider: "anthropic" as const,
       apiKey: get("ANTHROPIC_API_KEY"),

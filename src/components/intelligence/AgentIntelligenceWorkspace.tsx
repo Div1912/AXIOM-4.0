@@ -61,6 +61,7 @@ import {
 } from "@/lib/trust-center";
 import { CompactErrorBanner, CompactLoadingSkeleton } from "@/components/ui/StatePanels";
 import { useServerTreasury } from "@/lib/use-server-treasury";
+import { AgentRunPanel } from "@/components/intelligence/AgentRunPanel";
 import {
   getActiveWorkspaceSnapshot,
   subscribeWorkspaceStore,
@@ -399,6 +400,10 @@ export function AgentIntelligenceWorkspace() {
             actionLabel={server.status === "unauthorized" ? "Sign in / Import" : undefined}
             actionHref={server.status === "unauthorized" ? "/onboarding" : undefined}
           />
+        )}
+
+        {server.isGenuine && server.serverId && model.selectedObjective && (
+          <AgentRunPanel workspaceId={server.serverId} objectiveId={model.selectedObjective.id} />
         )}
 
         {/* 2. Persistent Objective Context Panel */}

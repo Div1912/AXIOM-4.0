@@ -203,7 +203,9 @@ export function ActivityAuditView({
     const persistedEvents: ActivityEventRow[] = server.activity.events.map((ev) => ({
       id: `srv-ev-${ev.id}`,
       eventType: eventTypeLabel(ev.eventType),
-      description: `${ev.eventType.replace(/_/g, " ")} (${ev.stage})`,
+      description: typeof ev.detail.message === "string"
+        ? `${ev.detail.message} (${ev.stage})`
+        : `${ev.eventType.replace(/_/g, " ")} (${ev.stage})`,
       objectiveId: ev.objectiveId,
       objectiveName: (ev.objectiveId && objNameById.get(ev.objectiveId)) || effectiveWorkspace.name,
       networkName: netName,

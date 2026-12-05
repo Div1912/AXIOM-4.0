@@ -1,5 +1,6 @@
 "use client";
 
+import { AgentRunPanel } from "@/components/intelligence/AgentRunPanel";
 import {
   useCallback,
   useMemo,
@@ -289,6 +290,10 @@ export function ExecutionWorkspaceView() {
               actionHref={server.status === "unauthorized" ? "/onboarding" : undefined}
             />
           )}
+
+        {server.isGenuine && server.serverId && model.selectedObjective && (
+          <AgentRunPanel workspaceId={server.serverId} objectiveId={model.selectedObjective.id} compact />
+        )}
 
         {/* Live Network Failure Banner */}
         {!model.isDemo &&
