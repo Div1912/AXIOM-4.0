@@ -6,7 +6,10 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "typecheck": "next typegen && tsc --noEmit",
+    "test": "node --import ./tests/helpers/register-alias.mjs --test tests/*.test.mjs",
+    "test:smoke": "node tests/smoke-routes.mjs"
   },
   "dependencies": {
     "@hashgraph/hedera-wallet-connect": "^2.1.3",

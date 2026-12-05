@@ -39,3 +39,8 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# local specification docs (kept locally, excluded from remote repository)
+PRODUCT.md
+DESIGN.md
+docs/onboarding-integration.md
