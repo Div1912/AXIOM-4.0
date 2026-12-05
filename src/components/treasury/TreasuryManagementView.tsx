@@ -3,7 +3,6 @@
 import {
   Fragment,
   useCallback,
-  useEffect,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -70,18 +69,21 @@ import {
   formatObjectiveDeadline,
   type ObligationStatus,
 } from "@/lib/treasury-overview";
-import { inspectHederaAccount } from "@/lib/wallets/hedera-mirror";
-import { inspectUnichainAccount } from "@/lib/wallets/unichain-rpc";
+import { useServerTreasury } from "@/lib/use-server-treasury";
+import {
+  addWorkspaceWallet,
+  createWorkspaceObligation,
+  updateWorkspaceObligation,
+  updateWorkspaceWallet,
+} from "@/lib/workspace-api";
 import {
   getActiveWorkspaceSnapshot,
   subscribeWorkspaceStore,
   upsertWorkspace,
 } from "@/lib/workspace-storage";
 import type {
-  HederaAccountInspection,
   SettlementAsset,
   TreasuryWorkspace,
-  UnichainAccountInspection,
 } from "@/types/onboarding";
 
 const EMPTY_OBJECTIVES: StoredFinancialObjective[] = [];
@@ -192,12 +194,26 @@ export function TreasuryManagementView({
   );
 
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [liveInspect, setLiveInspect] = useState<{
-    key: string;
-    hedera: HederaAccountInspection | null;
-    unichain: UnichainAccountInspection | null;
-  } | null>(null);
-  const [isRefreshing, setIsRefreshing] = useState(false);
+  const server = useServerTreasury(workspace);
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [oblSubmitting, setOblSubmitting] = useState(false);
+  const [mutatingWalletId, setMutatingWalletId] = useState<string | null>(null);
+
+  const effectiveWorkspace = server.isGenuine ? (server.workspace ?? workspace) : workspace;
+  const activeHedera = server.isGenuine ? server.hederaInspection : null;
+  const activeUnichain = server.isGenuine ? server.unichainInspection : null;
+  const effectiveObjectives = server.isGenuine ? server.objectives : storedObjectives;
+  const effectiveObligations = server.isGenuine ? server.obligations : storedObligations;
+  const liveLoading = server.isGenuine && (server.status === "loading" || server.isRefreshing);
+  const isRefreshing = server.isRefreshing;
+
+  const refreshBalances = useCallback(async () => {
+    if (!server.isGenuine) return;
+    setServerError(null);
+    const err = await server.refreshBalances();
+    if (err) setServerError(err);
+    setNowMs(Date.now());
+  }, [server]);
 
   // Assets tab state
   const [assetQuery, setAssetQuery] = useState("");
@@ -228,85 +244,25 @@ export function TreasuryManagementView({
   const [oblDeadlineLocal, setOblDeadlineLocal] = useState("");
   const [oblErrors, setOblErrors] = useState<string[]>([]);
 
-  const liveInspectKey =
-    workspace && workspace.mode !== "demo"
-      ? `${workspace.settlementAccountId}:${workspace.environment}:${
-          workspace.externalFundingAccountAddress ?? ""
-        }:${workspace.externalFundingEnvironment ?? "unichain-sepolia"}`
-      : null;
-
-  const refreshBalances = useCallback(async () => {
-    if (!workspace || workspace.mode === "demo" || !liveInspectKey) return;
-    setIsRefreshing(true);
-    try {
-      const unichainAddress = workspace.externalFundingAccountAddress;
-      const unichainEnv =
-        workspace.externalFundingEnvironment ?? "unichain-sepolia";
-      const [hRes, uRes] = await Promise.all([
-        inspectHederaAccount(workspace.settlementAccountId, workspace.environment),
-        unichainAddress
-          ? inspectUnichainAccount(unichainAddress, unichainEnv)
-          : Promise.resolve(null),
-      ]);
-      setLiveInspect({ key: liveInspectKey, hedera: hRes, unichain: uRes });
-      setNowMs(Date.now());
-    } finally {
-      setIsRefreshing(false);
-    }
-  }, [liveInspectKey, workspace]);
-
-  useEffect(() => {
-    if (!workspace || workspace.mode === "demo" || !liveInspectKey) return;
-    let cancelled = false;
-    const unichainAddress = workspace.externalFundingAccountAddress;
-    const unichainEnv =
-      workspace.externalFundingEnvironment ?? "unichain-sepolia";
-
-    Promise.all([
-      inspectHederaAccount(workspace.settlementAccountId, workspace.environment),
-      unichainAddress
-        ? inspectUnichainAccount(unichainAddress, unichainEnv)
-        : Promise.resolve(null),
-    ]).then(([hRes, uRes]) => {
-      if (cancelled) return;
-      setLiveInspect({ key: liveInspectKey, hedera: hRes, unichain: uRes });
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [liveInspectKey, workspace]);
-
-  const activeHedera =
-    liveInspectKey && liveInspect?.key === liveInspectKey
-      ? liveInspect.hedera
-      : null;
-  const activeUnichain =
-    liveInspectKey && liveInspect?.key === liveInspectKey
-      ? liveInspect.unichain
-      : null;
-  const liveLoading =
-    liveInspectKey !== null && liveInspect?.key !== liveInspectKey;
-
   const model = useMemo(() => {
-    if (!workspace) return null;
+    if (!effectiveWorkspace) return null;
     return buildTreasuryManagementModel({
-      workspace,
+      workspace: effectiveWorkspace,
       wallets,
       hederaInspection: activeHedera,
       unichainInspection: activeUnichain,
-      storedObjectives,
-      storedObligations,
+      storedObjectives: effectiveObjectives,
+      storedObligations: effectiveObligations,
       referenceNowMs: nowMs,
     });
   }, [
     activeHedera,
     activeUnichain,
+    effectiveObligations,
+    effectiveObjectives,
+    effectiveWorkspace,
     nowMs,
-    storedObjectives,
-    storedObligations,
     wallets,
-    workspace,
   ]);
 
   const filteredAssets = useMemo(() => {
@@ -347,9 +303,9 @@ export function TreasuryManagementView({
     );
   }
 
-  if (!workspace || !model) return null;
+  if (!effectiveWorkspace || !model) return null;
 
-  const hederaNet = HEDERA_NETWORKS[workspace.environment];
+  const hederaNet = HEDERA_NETWORKS[effectiveWorkspace.environment];
 
   const handleSort = (key: AssetSortKey) => {
     if (assetSort === key) {
@@ -374,14 +330,15 @@ export function TreasuryManagementView({
       setOblName("");
       setOblAmount("");
       setOblAsset("USDC");
-      setOblDestAccount(workspace.settlementAccountId);
+      setOblDestAccount(effectiveWorkspace.settlementAccountId);
       setOblDeadlineLocal(toLocalDateTimeInput(Date.now() + 4 * 3600 * 1000));
     }
     setOblDialogOpen(true);
   };
 
-  const handleObligationSubmit = (e: FormEvent) => {
+  const handleObligationSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (oblSubmitting) return;
     const checkNow = Date.now();
     const isoDeadline = oblDeadlineLocal
       ? new Date(oblDeadlineLocal).toISOString()
@@ -399,6 +356,42 @@ export function TreasuryManagementView({
       return;
     }
 
+    if (server.isGenuine) {
+      if (!server.serverId) {
+        setOblErrors([server.error ?? "Workspace session not authenticated."]);
+        return;
+      }
+      setOblSubmitting(true);
+      setOblErrors([]);
+      try {
+        const res = editingOblId
+          ? await updateWorkspaceObligation(server.serverId, editingOblId, {
+              name: oblName.trim(),
+              asset: oblAsset,
+              amount: validation.amountBaseUnits.toString(),
+              destinationAccountId: oblDestAccount.trim(),
+              deadline: isoDeadline,
+            })
+          : await createWorkspaceObligation(server.serverId, {
+              name: oblName.trim(),
+              asset: oblAsset,
+              amount: validation.amountBaseUnits.toString(),
+              destinationAccountId: oblDestAccount.trim(),
+              deadline: isoDeadline,
+            });
+        if ("error" in res) {
+          setOblErrors([res.error.message]);
+          return;
+        }
+        await server.reload();
+        setNowMs(Date.now());
+        setOblDialogOpen(false);
+      } finally {
+        setOblSubmitting(false);
+      }
+      return;
+    }
+
     const dec = assetDecimals(oblAsset);
     const formatted = formatIntegerTokenUnits(validation.amountBaseUnits, dec, 2).replace(
       /,/g,
@@ -408,9 +401,9 @@ export function TreasuryManagementView({
 
     saveStoredObligation({
       id: editingOblId ?? generateObligationId(),
-      workspaceId: workspace.id,
-      mode: workspace.mode,
-      environment: workspace.environment,
+      workspaceId: effectiveWorkspace.id,
+      mode: effectiveWorkspace.mode,
+      environment: effectiveWorkspace.environment,
       name: oblName.trim(),
       asset: oblAsset,
       amountBaseUnits: validation.amountBaseUnits.toString(),
@@ -420,13 +413,29 @@ export function TreasuryManagementView({
       deadlineIso: isoDeadline,
       status: "active",
       createdAt:
-        storedObligations.find((o) => o.id === editingOblId)?.createdAt ??
+        effectiveObligations.find((o) => o.id === editingOblId)?.createdAt ??
         nowIso,
       updatedAt: nowIso,
     });
 
     setNowMs(checkNow);
     setOblDialogOpen(false);
+  };
+
+  const handleCancelObligation = async (obligationId: string) => {
+    setServerError(null);
+    if (server.isGenuine && server.serverId) {
+      const res = await updateWorkspaceObligation(server.serverId, obligationId, {
+        status: "cancelled",
+      });
+      if ("error" in res) {
+        setServerError(res.error.message);
+        return;
+      }
+      await server.reload();
+      return;
+    }
+    cancelStoredObligation(obligationId);
   };
 
   const handleCopy = (id: string, value: string) => {
@@ -451,16 +460,55 @@ export function TreasuryManagementView({
     else disconnectEvm();
   };
 
-  const handleBindConnectedEvm = () => {
+  const handleBindConnectedEvm = async () => {
     if (!wallets.evm.connected || !wallets.evm.address) return;
+    setServerError(null);
+    const unichainEnv =
+      wallets.evm.chainId === 130 ? "unichain-mainnet" : "unichain-sepolia";
+    if (server.isGenuine && server.serverId) {
+      setMutatingWalletId("bind-evm");
+      try {
+        const res = await addWorkspaceWallet(server.serverId, {
+          network: unichainEnv,
+          address: wallets.evm.address,
+          role: "read_only",
+        });
+        if ("error" in res) {
+          setServerError(res.error.message);
+          return;
+        }
+        await server.refreshBalances();
+      } finally {
+        setMutatingWalletId(null);
+      }
+      return;
+    }
     upsertWorkspace({
-      ...workspace,
+      ...effectiveWorkspace,
       externalFundingNetwork: "unichain",
-      externalFundingEnvironment:
-        wallets.evm.chainId === 130 ? "unichain-mainnet" : "unichain-sepolia",
+      externalFundingEnvironment: unichainEnv,
       externalFundingAccountAddress: wallets.evm.address,
       updatedAt: new Date().toISOString(),
     });
+  };
+
+  const handleDisableServerWallet = async (walletId: string) => {
+    if (!server.isGenuine || !server.serverId) return;
+    setServerError(null);
+    setMutatingWalletId(walletId);
+    try {
+      const res = await updateWorkspaceWallet(server.serverId, {
+        walletId,
+        disabled: true,
+      });
+      if ("error" in res) {
+        setServerError(res.error.message);
+        return;
+      }
+      await server.reload();
+    } finally {
+      setMutatingWalletId(null);
+    }
   };
 
   const m = model.metrics;
@@ -477,7 +525,7 @@ export function TreasuryManagementView({
                   [ TREASURY // CAPITAL ]
                 </span>
                 <span className="text-white/30">·</span>
-                <span className="font-medium text-white">{workspace.name}</span>
+                <span className="font-medium text-white">{effectiveWorkspace.name}</span>
                 <span
                   className={`rounded-[3px] border px-1.5 py-0.5 text-[10px] ${
                     model.isDemo
@@ -571,8 +619,39 @@ export function TreasuryManagementView({
           </nav>
         </div>
 
+        {server.isGenuine &&
+          (server.status === "unauthorized" || server.status === "error") && (
+            <CompactErrorBanner
+              title={
+                server.status === "unauthorized"
+                  ? "Workspace authentication required"
+                  : "Unable to load persisted treasury"
+              }
+              message={server.error ?? "Server persistence error."}
+              onRetry={() => void server.reload()}
+              actionLabel={
+                server.status === "unauthorized" ? "Sign in / Import" : undefined
+              }
+              actionHref={
+                server.status === "unauthorized" ? "/onboarding" : undefined
+              }
+            />
+          )}
+
+        {serverError && (
+          <CompactErrorBanner
+            title="Treasury action failed"
+            message={serverError}
+            onRetry={() => {
+              setServerError(null);
+              void server.reload();
+            }}
+          />
+        )}
+
         {/* Live Mirror / RPC Failure Recovery Banner */}
         {!model.isDemo &&
+          server.status === "ready" &&
           (activeHedera?.status === "error" ||
             activeUnichain?.status === "error") && (
             <CompactErrorBanner
@@ -967,6 +1046,11 @@ export function TreasuryManagementView({
             <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
               {model.accounts.map((acc) => {
                 const copied = copiedId === acc.id;
+                const serverWallet = server.summary?.wallets.find(
+                  (w) =>
+                    !w.disabledAt &&
+                    w.address.toLowerCase() === acc.identifier.toLowerCase()
+                );
                 return (
                   <div
                     key={acc.id}
@@ -1073,10 +1157,24 @@ export function TreasuryManagementView({
                           acc.kind === "unichain" && (
                             <button
                               type="button"
-                              onClick={handleBindConnectedEvm}
-                              className="rounded-[3px] border border-[#AFDDFF]/45 bg-[#AFDDFF]/12 px-2.5 py-1 font-manrope text-[11px] text-[#AFDDFF] hover:bg-[#AFDDFF]/20"
+                              disabled={mutatingWalletId === "bind-evm"}
+                              onClick={() => void handleBindConnectedEvm()}
+                              className="rounded-[3px] border border-[#AFDDFF]/45 bg-[#AFDDFF]/12 px-2.5 py-1 font-manrope text-[11px] text-[#AFDDFF] hover:bg-[#AFDDFF]/20 disabled:opacity-50"
                             >
                               Bind External Account
+                            </button>
+                          )}
+
+                        {server.isGenuine &&
+                          serverWallet &&
+                          serverWallet.role !== "settlement" && (
+                            <button
+                              type="button"
+                              disabled={mutatingWalletId === serverWallet.id}
+                              onClick={() => void handleDisableServerWallet(serverWallet.id)}
+                              className="rounded-[3px] border border-white/15 bg-black/50 px-2.5 py-1 font-manrope text-[11px] text-white/80 hover:border-[var(--axiom-danger)]/60 hover:text-[var(--axiom-danger)] disabled:opacity-50"
+                            >
+                              Disable
                             </button>
                           )}
 
@@ -1132,7 +1230,7 @@ export function TreasuryManagementView({
             {model.obligations.length === 0 ? (
               <CompactEmptyState
                 icon={<Layers className="h-4 w-4 text-[#AFDDFF]" />}
-                message={`No payment obligations configured for ${workspace.name}.`}
+                message={`No payment obligations configured for ${effectiveWorkspace.name}.`}
                 actionLabel="Add Obligation"
                 onAction={() => openAddObligation()}
               />
@@ -1217,7 +1315,7 @@ export function TreasuryManagementView({
                                   <button
                                     type="button"
                                     aria-label={`Cancel ${obl.name}`}
-                                    onClick={() => cancelStoredObligation(obl.id)}
+                                    onClick={() => void handleCancelObligation(obl.id)}
                                     className="rounded-[3px] border border-white/15 bg-black/50 p-1.5 text-white/75 hover:border-[var(--axiom-danger)]/60 hover:text-[var(--axiom-danger)]"
                                   >
                                     <X className="h-3 w-3" />
@@ -1347,12 +1445,12 @@ export function TreasuryManagementView({
         open={walletDialogOpen}
         onOpenChange={setWalletDialogOpen}
         defaultTab={walletDialogTab}
-        hederaEnvironment={workspace.environment}
+        hederaEnvironment={effectiveWorkspace.environment}
         unichainEnvironment={
-          workspace.externalFundingEnvironment ?? "unichain-sepolia"
+          effectiveWorkspace.externalFundingEnvironment ?? "unichain-sepolia"
         }
         onConnected={() => {
-          refreshBalances();
+          void refreshBalances();
         }}
       />
 
@@ -1480,9 +1578,14 @@ export function TreasuryManagementView({
                 </Dialog.Close>
                 <button
                   type="submit"
-                  className="rounded-[4px] bg-[#AFDDFF] px-4 py-1.5 font-manrope text-xs font-medium text-black hover:bg-[#c8e8ff]"
+                  disabled={oblSubmitting}
+                  className="rounded-[4px] bg-[#AFDDFF] px-4 py-1.5 font-manrope text-xs font-medium text-black hover:bg-[#c8e8ff] disabled:opacity-50"
                 >
-                  {editingOblId ? "Save Changes" : "Save Obligation"}
+                  {oblSubmitting
+                    ? "Saving..."
+                    : editingOblId
+                      ? "Save Changes"
+                      : "Save Obligation"}
                 </button>
               </div>
             </form>

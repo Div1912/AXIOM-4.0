@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -23,6 +23,7 @@ import { PortfolioChart } from "@/components/charts/PortfolioChart";
 import { HederaMark, UnichainMark } from "@/components/icons/BrandMarks";
 import { EthMark, UsdcMark } from "@/components/icons/WalletMarks";
 import { useWallets } from "@/components/providers/WalletProvider";
+import { CompactErrorBanner, CompactLoadingSkeleton } from "@/components/ui/StatePanels";
 import { HEDERA_NETWORKS, UNICHAIN_NETWORKS } from "@/lib/networks";
 import {
   getAllObjectivesSnapshot,
@@ -44,17 +45,12 @@ import {
   type ObligationStatus,
   type PortfolioRange,
 } from "@/lib/treasury-overview";
-import { inspectHederaAccount } from "@/lib/wallets/hedera-mirror";
-import { inspectUnichainAccount } from "@/lib/wallets/unichain-rpc";
+import { useServerTreasury } from "@/lib/use-server-treasury";
 import {
   getActiveWorkspaceSnapshot,
   subscribeWorkspaceStore,
 } from "@/lib/workspace-storage";
-import type {
-  HederaAccountInspection,
-  TreasuryWorkspace,
-  UnichainAccountInspection,
-} from "@/types/onboarding";
+import type { TreasuryWorkspace } from "@/types/onboarding";
 
 const RANGES: PortfolioRange[] = ["24H", "7D", "30D", "90D"];
 const EMPTY_OBJECTIVES: StoredFinancialObjective[] = [];
@@ -105,108 +101,46 @@ export function TreasuryOverviewDashboard() {
   const [distributionMode, setDistributionMode] = useState<"allocation" | "assets">(
     "allocation"
   );
-  const [hederaInspection, setHederaInspection] =
-    useState<HederaAccountInspection | null>(null);
-  const [unichainInspection, setUnichainInspection] =
-    useState<UnichainAccountInspection | null>(null);
-  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const server = useServerTreasury(workspace);
 
-  const fetchBalances = useCallback(async (ws: TreasuryWorkspace) => {
-    if (ws.mode === "demo") return;
-    setIsRefreshing(true);
-    try {
-      const unichainAddress = ws.externalFundingAccountAddress;
-      const unichainEnv = ws.externalFundingEnvironment ?? "unichain-sepolia";
-      const [hRes, uRes] = await Promise.all([
-        inspectHederaAccount(ws.settlementAccountId, ws.environment),
-        unichainAddress
-          ? inspectUnichainAccount(unichainAddress, unichainEnv)
-          : Promise.resolve(null),
-      ]);
-      setHederaInspection(hRes);
-      setUnichainInspection(uRes);
-    } finally {
-      setIsRefreshing(false);
-    }
-  }, []);
+  const handleRefresh = useCallback(async () => {
+    setRefreshError(null);
+    const err = await server.refreshBalances();
+    if (err) setRefreshError(err);
+  }, [server]);
 
-  useEffect(() => {
-    if (!workspace || workspace.mode === "demo") return;
-    let cancelled = false;
-    const unichainAddress = workspace.externalFundingAccountAddress;
-    const unichainEnv =
-      workspace.externalFundingEnvironment ?? "unichain-sepolia";
-
-    Promise.all([
-      inspectHederaAccount(workspace.settlementAccountId, workspace.environment),
-      unichainAddress
-        ? inspectUnichainAccount(unichainAddress, unichainEnv)
-        : Promise.resolve(null),
-    ]).then(([hRes, uRes]) => {
-      if (cancelled) return;
-      setHederaInspection(hRes);
-      setUnichainInspection(uRes);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [workspace]);
-
-  const activeHederaInspection = useMemo(() => {
-    if (!workspace || !hederaInspection) return null;
-    if (
-      hederaInspection.accountId !== workspace.settlementAccountId ||
-      hederaInspection.network !== workspace.environment
-    ) {
-      return null;
-    }
-    return hederaInspection;
-  }, [hederaInspection, workspace]);
-
-  const activeUnichainInspection = useMemo(() => {
-    if (
-      !workspace?.externalFundingAccountAddress ||
-      !unichainInspection
-    ) {
-      return null;
-    }
-    const env = workspace.externalFundingEnvironment ?? "unichain-sepolia";
-    if (
-      unichainInspection.address.toLowerCase() !==
-        workspace.externalFundingAccountAddress.toLowerCase() ||
-      unichainInspection.network !== env
-    ) {
-      return null;
-    }
-    return unichainInspection;
-  }, [unichainInspection, workspace]);
+  const effectiveWorkspace = server.isGenuine ? (server.workspace ?? workspace) : workspace;
+  const activeHederaInspection = server.isGenuine ? server.hederaInspection : null;
+  const activeUnichainInspection = server.isGenuine ? server.unichainInspection : null;
+  const effectiveObjectives = server.isGenuine ? server.objectives : storedObjectives;
+  const effectiveObligations = server.isGenuine ? server.obligations : storedObligations;
 
   const model = useMemo(() => {
-    if (!workspace) return null;
+    if (!effectiveWorkspace) return null;
     return buildTreasuryOverviewModel({
-      workspace,
+      workspace: effectiveWorkspace,
       wallets,
       hederaInspection: activeHederaInspection,
       unichainInspection: activeUnichainInspection,
       accountChangeNotice,
-      storedObjectives,
-      storedObligations,
+      storedObjectives: effectiveObjectives,
+      storedObligations: effectiveObligations,
     });
   }, [
     accountChangeNotice,
     activeHederaInspection,
     activeUnichainInspection,
-    storedObligations,
-    storedObjectives,
+    effectiveObligations,
+    effectiveObjectives,
+    effectiveWorkspace,
     wallets,
-    workspace,
   ]);
 
-  if (!workspace || !model) return null;
+  if (!effectiveWorkspace || !model) return null;
 
-  const hederaNet = HEDERA_NETWORKS[workspace.environment];
-  const unichainEnv = workspace.externalFundingEnvironment ?? "unichain-sepolia";
+  const hederaNet = HEDERA_NETWORKS[effectiveWorkspace.environment];
+  const unichainEnv = effectiveWorkspace.externalFundingEnvironment ?? "unichain-sepolia";
   const unichainNet = UNICHAIN_NETWORKS[unichainEnv];
 
   const portfolioPoints =
@@ -214,10 +148,19 @@ export function TreasuryOverviewDashboard() {
       ? getDemoPortfolioSeries(range, model.totalTreasuryUsdMicro)
       : [];
 
+  const hederaLoading =
+    !model.isDemo &&
+    (server.status === "loading" || server.isRefreshing || model.hederaStatus === "loading");
   const hederaUnavailable =
     !model.isDemo &&
-    (model.hederaStatus === "error" || model.hederaStatus === "unavailable");
-  const hederaLoading = !model.isDemo && model.hederaStatus === "loading";
+    !hederaLoading &&
+    (server.status === "error" ||
+      model.hederaStatus === "error" ||
+      model.hederaStatus === "unavailable");
+  const snapshotStale =
+    server.isGenuine &&
+    server.status === "ready" &&
+    server.summary?.calculationInputs.observationStatus === "stale";
 
   const totalValueDisplay = hederaLoading
     ? "Querying..."
@@ -227,7 +170,7 @@ export function TreasuryOverviewDashboard() {
 
   const availableSettlementDisplay = hederaLoading
     ? "Querying..."
-    : workspace.defaultSettlementAsset === "HBAR"
+    : effectiveWorkspace.defaultSettlementAsset === "HBAR"
       ? (model.availableSettlementNativeLabel ?? "Unavailable")
       : model.availableSettlementUsdcMicro !== null
         ? `${formatMicroUsd(model.availableSettlementUsdcMicro).slice(1)} USDC`
@@ -251,7 +194,7 @@ export function TreasuryOverviewDashboard() {
             <div className="flex flex-wrap items-center gap-2 font-mono-tabular text-[11px]">
               <span className="text-[#AFDDFF]">[ WORKSPACE // OVERVIEW ]</span>
               <span className="text-white/30">·</span>
-              <span className="font-medium text-white">{workspace.name}</span>
+              <span className="font-medium text-white">{effectiveWorkspace.name}</span>
               <span
                 className={`rounded-[3px] border px-1.5 py-0.5 text-[10px] ${
                   model.isDemo
@@ -284,12 +227,12 @@ export function TreasuryOverviewDashboard() {
               {!model.isDemo && (
                 <button
                   type="button"
-                  onClick={() => void fetchBalances(workspace)}
-                  disabled={isRefreshing || hederaLoading}
+                  onClick={() => void handleRefresh()}
+                  disabled={hederaLoading}
                   className="inline-flex items-center gap-1 text-[#AFDDFF] hover:underline disabled:opacity-50"
                 >
                   <RefreshCw
-                    className={`h-3 w-3 ${isRefreshing || hederaLoading ? "animate-spin" : ""}`}
+                    className={`h-3 w-3 ${hederaLoading ? "animate-spin" : ""}`}
                   />
                   Refresh balances
                 </button>
@@ -315,8 +258,56 @@ export function TreasuryOverviewDashboard() {
           </div>
         </div>
 
+        {server.isGenuine && server.status === "loading" && (
+          <CompactLoadingSkeleton rows={2} label="Loading persisted treasury records..." />
+        )}
+
+        {server.isGenuine &&
+          (server.status === "unauthorized" || server.status === "error") && (
+            <CompactErrorBanner
+              title={
+                server.status === "unauthorized"
+                  ? "Workspace authentication required"
+                  : "Unable to load persisted treasury"
+              }
+              message={server.error ?? "Server persistence check failed."}
+              onRetry={() => void server.reload()}
+              actionLabel={
+                server.status === "unauthorized" ? "Sign in / Import" : undefined
+              }
+              actionHref={server.status === "unauthorized" ? "/onboarding" : undefined}
+            />
+          )}
+
+        {refreshError && (
+          <CompactErrorBanner
+            title="Balance refresh failed"
+            message={refreshError}
+            onRetry={() => void handleRefresh()}
+          />
+        )}
+
+        {snapshotStale && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[5px] border border-[var(--axiom-warn)]/40 bg-[var(--axiom-warn-dim)] px-4 py-2.5 text-xs">
+            <div className="flex items-center gap-2 text-white/90">
+              <Clock className="h-3.5 w-3.5 shrink-0 text-[var(--axiom-warn)]" />
+              <span>
+                Observed balances are stale (older than 5 minutes). Refresh before making allocation decisions.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleRefresh()}
+              disabled={hederaLoading}
+              className="rounded-[3px] border border-white/20 bg-black/60 px-2.5 py-1 font-manrope text-[11px] font-medium text-white hover:border-[#AFDDFF]/60 disabled:opacity-50"
+            >
+              Refresh balances
+            </button>
+          </div>
+        )}
+
         {/* Query Failure Banner (never masked as $0.00) */}
-        {hederaUnavailable && (
+        {hederaUnavailable && server.status === "ready" && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-[5px] border border-[var(--axiom-danger)]/40 bg-[var(--axiom-danger-dim)] px-4 py-3 text-xs">
             <div className="flex items-center gap-2.5 text-white/90">
               <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--axiom-danger)]" />
@@ -327,7 +318,7 @@ export function TreasuryOverviewDashboard() {
             </div>
             <button
               type="button"
-              onClick={() => void fetchBalances(workspace)}
+              onClick={() => void handleRefresh()}
               className="rounded-[3px] border border-white/20 bg-black/60 px-2.5 py-1 font-manrope text-[11px] font-medium text-white hover:border-[#AFDDFF]/60"
             >
               Retry Query
@@ -386,7 +377,7 @@ export function TreasuryOverviewDashboard() {
               <div className="mt-1.5 text-xs text-[var(--axiom-ink-secondary)]">
                 {model.usdcAssociated === false
                   ? "HTS USDC token not yet associated"
-                  : workspace.defaultSettlementAsset === "HBAR" &&
+                  : effectiveWorkspace.defaultSettlementAsset === "HBAR" &&
                       model.availableSettlementNativeLabel
                     ? `Native gas: ${model.availableSettlementNativeLabel}`
                     : `Finalized destination funds · Reserved: ${formatMicroUsd(model.reservedLiquidityMicro)}`}

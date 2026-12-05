@@ -52,6 +52,7 @@ import {
   type TrustProviderRow,
   type TrustTabKey,
 } from "@/lib/trust-center";
+import { useServerTreasury } from "@/lib/use-server-treasury";
 import {
   getActiveWorkspaceSnapshot,
   subscribeWorkspaceStore,
@@ -174,16 +175,20 @@ export function TrustCenterView({
     address: string | null;
     note: string;
   } | null>(null);
+  const server = useServerTreasury(workspace);
+
+  const effectiveWorkspace = server.isGenuine ? (server.workspace ?? workspace) : workspace;
+  const effectiveObjectives = server.isGenuine ? server.objectives : storedObjectives;
 
   const model = useMemo(() => {
-    if (!workspace) return null;
+    if (!effectiveWorkspace) return null;
     return buildTrustCenterModel({
-      workspace,
-      storedObjectives,
+      workspace: effectiveWorkspace,
+      storedObjectives: effectiveObjectives,
       storedProviders,
       referenceNowMs: nowMs,
     });
-  }, [nowMs, storedObjectives, storedProviders, workspace]);
+  }, [effectiveObjectives, effectiveWorkspace, nowMs, storedProviders]);
 
   const handleRefreshAll = useCallback(async () => {
     if (!workspace) return;

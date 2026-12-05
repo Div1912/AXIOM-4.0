@@ -27,7 +27,14 @@ const PG_ERRORS: Record<string, [StoreError["code"], string]> = {
 };
 
 /** Latest migration the application requires; a test keeps it equal to the newest file in db/migrations. */
-export const SCHEMA_VERSION = "0004_auth_identity.sql";
+export const SCHEMA_VERSION = "0005_treasury_apis.sql";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function requireUuid(value: string, label = "workspace"): string {
+  if (!UUID_RE.test(value.trim())) throw new StoreError("invalid", `Invalid ${label} identifier.`);
+  return value.trim();
+}
 
 /** TLS always verifies chain and hostname; Supabase needs its private root CA in DATABASE_CA_CERT. */
 export function createPool(connectionString: string, ca: string | undefined, max: number) {
@@ -75,13 +82,15 @@ export const toRecord = <T>(row: Record<string, unknown>): T =>
 
 export const WRITERS: WorkspaceRole[] = ["owner", "operator"];
 export const APPROVERS: WorkspaceRole[] = ["owner", "approver"];
+export const ALL_MEMBERS: WorkspaceRole[] = ["owner", "operator", "approver", "viewer"];
 
 /** Every workspace operation starts here; non-members get the same answer as a missing workspace. */
 export async function requireRole(tx: Tx, userId: string, workspaceId: string, roles: WorkspaceRole[]) {
+  const validId = requireUuid(workspaceId, "workspace");
   const { rows } = await tx.query<{ role: WorkspaceRole; environment: FinancialEnvironment; settlement_network: NetworkId }>(
     `select m.role, w.environment, w.settlement_network from workspace_members m
      join workspaces w on w.id = m.workspace_id where m.workspace_id = $1 and m.user_id = $2`,
-    [workspaceId, userId]
+    [validId, userId]
   );
   if (!rows[0] || !roles.includes(rows[0].role)) throw new StoreError("forbidden", "Workspace access denied.");
   return rows[0];

@@ -1,10 +1,13 @@
 import { jsonBody, ok, route } from "@/lib/server/api";
 import { requireUser } from "@/lib/server/auth";
-import { importLocalWorkspace, restorableWorkspaces, type LocalWorkspaceExport } from "@/lib/server/store";
+import { importLocalWorkspace, listWorkspaces, restorableWorkspaces, type LocalWorkspaceExport } from "@/lib/server/store";
 
-/** Workspaces the signed-in user is a member of, in the browser's workspace shape. */
+/** Workspaces the signed-in user is a member of (`?view=records` returns server UUID records). */
 export const GET = route(async (req) => {
   const { db, userId } = await requireUser(req);
+  if (new URL(req.url).searchParams.get("view") === "records") {
+    return ok(await listWorkspaces(db, userId));
+  }
   return ok(await restorableWorkspaces(db, userId));
 });
 

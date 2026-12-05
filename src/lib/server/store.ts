@@ -1,21 +1,25 @@
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
 import { PublicKey } from "@hiero-ledger/sdk";
+import { isAddress } from "viem";
 import { HEDERA_NETWORKS, isValidHederaAccountId } from "@/lib/networks";
-import { decimalToBaseUnits, type ObjectiveConstraints, type ObjectiveStatus, type StoredFinancialObjective } from "@/lib/objectives";
+import { decimalToBaseUnits, extractObjectiveFromPrompt, type ObjectiveConstraints, type ObjectiveStatus, type StoredFinancialObjective } from "@/lib/objectives";
 import type { StoredTreasuryObligation } from "@/lib/treasury-management";
 import type { StoredTrustProvider } from "@/lib/trust-center";
 import {
+  ALL_MEMBERS,
   APPROVERS,
   StoreError,
   WRITERS,
   requireRole,
+  requireUuid,
   toRecord,
   transaction,
   type Database,
   type Tx,
 } from "@/lib/server/db";
 import type {
+  AgentEventRecord,
   AuditRecord,
   AuditRecordType,
   BaseUnits,
@@ -25,7 +29,9 @@ import type {
   FinancialPolicyRecord,
   NetworkId,
   ObjectiveRecord,
+  ObligationRecord,
   VerifiedWalletRecord,
+  WalletRecord,
   WorkspaceRecord,
 } from "@/types/finance";
 import type { DisplayCurrency, FinancialPolicy, SettlementAsset, TreasuryWorkspace } from "@/types/onboarding";
@@ -57,6 +63,62 @@ const units = (value: string): string => {
 const settlementNetwork = (environment: FinancialEnvironment) => HEDERA_NETWORKS[environment === "mainnet" ? "mainnet" : "testnet"];
 const assetId = (network: NetworkId, asset: SettlementAsset) =>
   asset === "HBAR" ? "HBAR" : HEDERA_NETWORKS[network === "hedera-mainnet" ? "mainnet" : "testnet"].usdcAsset.identifier;
+const networkMatchesEnvironment = (network: NetworkId, environment: FinancialEnvironment) =>
+  (network === "hedera-mainnet" || network === "unichain-mainnet") === (environment === "mainnet");
+
+async function recordAgentEvent(
+  tx: Tx,
+  workspaceId: string,
+  input: {
+    objectiveId?: string | null;
+    stage: AgentEventRecord["stage"];
+    eventType: string;
+    entityType?: AgentEventRecord["entityType"];
+    entityId?: string | null;
+    detail?: Record<string, unknown>;
+  }
+) {
+  await tx.query(
+    `insert into agent_events (workspace_id, objective_id, stage, event_type, entity_type, entity_id, detail)
+     values ($1, $2, $3, $4, $5, $6, $7)`,
+    [
+      workspaceId,
+      input.objectiveId ?? null,
+      input.stage,
+      input.eventType,
+      input.entityType ?? null,
+      input.entityId ?? null,
+      JSON.stringify(input.detail ?? {}),
+    ]
+  );
+}
+
+async function appendAuditInTx(
+  tx: Tx,
+  workspaceId: string,
+  input: { recordType: AuditRecordType; payload: unknown; objectiveId?: string | null }
+): Promise<AuditRecord> {
+  await tx.query("select 1 from workspaces where id = $1 for update", [workspaceId]);
+  const last = (await tx.query<Row>(
+    "select sequence, record_hash from audit_records where workspace_id = $1 order by sequence desc limit 1", [workspaceId]
+  )).rows[0];
+  const fields: HashedFields = {
+    workspaceId,
+    sequence: (BigInt((last?.sequence as string | undefined) ?? 0) + BigInt(1)).toString(),
+    objectiveId: input.objectiveId ?? null,
+    recordType: input.recordType,
+    payload: input.payload,
+    previousHash: (last?.record_hash as string | undefined) ?? null,
+    createdAt: new Date().toISOString(),
+  };
+  const { rows } = await tx.query<Row>(
+    `insert into audit_records (workspace_id, sequence, objective_id, record_type, payload, previous_hash, record_hash, created_at)
+     values ($1, $2, $3, $4, $5, $6, $7, $8) returning *`,
+    [workspaceId, fields.sequence, fields.objectiveId, fields.recordType, JSON.stringify(fields.payload),
+      fields.previousHash, auditRecordHash(fields), fields.createdAt]
+  );
+  return toRecord<AuditRecord>(rows[0]);
+}
 
 // Identity and workspaces --------------------------------------------------------------------------------------
 
@@ -108,9 +170,46 @@ export async function listWorkspaces(db: Database, userId: string): Promise<(Wor
 /** Authorized workspace selection: non-members and unknown IDs get the same forbidden answer. */
 export function getWorkspace(db: Database, userId: string, workspaceId: string) {
   return transaction(db, userId, async (tx) => {
-    const { role } = await requireRole(tx, userId, workspaceId, ["owner", "operator", "approver", "viewer"]);
+    const { role } = await requireRole(tx, userId, workspaceId, ALL_MEMBERS);
     const { rows } = await tx.query<Row>("select * from workspaces where id = $1", [workspaceId]);
     return { ...toRecord<WorkspaceRecord>(rows[0]), role };
+  });
+}
+
+/** Updates mutable workspace metadata (owner only; environment and settlement network stay immutable). */
+export function updateWorkspace(
+  db: Database,
+  userId: string,
+  workspaceId: string,
+  patch: { name?: string; settlementAsset?: SettlementAsset; displayCurrency?: DisplayCurrency }
+): Promise<WorkspaceRecord> {
+  return transaction(db, userId, async (tx) => {
+    await requireRole(tx, userId, workspaceId, ["owner"]);
+    const current = (await tx.query<Row>("select * from workspaces where id = $1 for update", [workspaceId])).rows[0];
+    if (!current) throw new StoreError("not_found", "Workspace not found.");
+    const nextName = patch.name !== undefined ? patch.name.trim() : (current.name as string);
+    if (nextName.length < 2 || nextName.length > 120) {
+      throw new StoreError("invalid", "Workspace name must be between 2 and 120 characters.");
+    }
+    const nextAsset = patch.settlementAsset ?? (current.settlement_asset as SettlementAsset);
+    if (nextAsset !== "USDC" && nextAsset !== "HBAR") {
+      throw new StoreError("invalid", "Unsupported settlement asset.");
+    }
+    const nextCurrency = patch.displayCurrency ?? (current.display_currency as DisplayCurrency);
+    if (!["USD", "EUR", "GBP"].includes(nextCurrency)) {
+      throw new StoreError("invalid", "Unsupported display currency.");
+    }
+    const { rows } = await tx.query<Row>(
+      `update workspaces set name = $2, settlement_asset = $3, display_currency = $4, updated_at = now()
+       where id = $1 returning *`,
+      [workspaceId, nextName, nextAsset, nextCurrency]
+    );
+    await recordAgentEvent(tx, workspaceId, {
+      stage: "verify",
+      eventType: "workspace_updated",
+      detail: { name: nextName, settlementAsset: nextAsset, displayCurrency: nextCurrency },
+    });
+    return toRecord<WorkspaceRecord>(rows[0]);
   });
 }
 
@@ -240,17 +339,202 @@ export async function listVerifiedWallets(db: Database, userId: string): Promise
   return rows.map((r) => toRecord(r));
 }
 
+export async function listWorkspaceWallets(db: Database, userId: string, workspaceId: string): Promise<WalletRecord[]> {
+  return transaction(db, userId, async (tx) => {
+    await requireRole(tx, userId, workspaceId, ALL_MEMBERS);
+    const { rows } = await tx.query<Row>(
+      "select * from wallets where workspace_id = $1 order by (role = 'settlement') desc, created_at asc",
+      [workspaceId]
+    );
+    return rows.map((r) => toRecord<WalletRecord>(r));
+  });
+}
+
+function normalizeWalletAddress(network: NetworkId, rawAddress: string): string {
+  const trimmed = rawAddress.trim();
+  if (network.startsWith("hedera-")) {
+    if (!isValidHederaAccountId(trimmed)) throw new StoreError("invalid", "Hedera accounts must match 0.0.x format.");
+    return trimmed;
+  }
+  if (!isAddress(trimmed, { strict: false })) throw new StoreError("invalid", "Unichain wallet must be a valid 0x EVM address.");
+  return trimmed.toLowerCase();
+}
+
+export async function addWorkspaceWallet(
+  db: Database,
+  userId: string,
+  workspaceId: string,
+  input: { network: NetworkId; address: string; role: WalletRecord["role"]; label?: string | null }
+): Promise<WalletRecord> {
+  if (!["settlement", "funding", "read_only"].includes(input.role)) {
+    throw new StoreError("invalid", "Invalid wallet role.");
+  }
+  const address = normalizeWalletAddress(input.network, input.address);
+  const label = input.label?.trim() ? input.label.trim().slice(0, 80) : null;
+
+  return transaction(db, userId, async (tx) => {
+    const ws = await requireRole(tx, userId, workspaceId, WRITERS);
+    if (!networkMatchesEnvironment(input.network, ws.environment)) {
+      throw new StoreError("invalid", `Network ${input.network} does not match workspace environment ${ws.environment}.`);
+    }
+    const verified = input.network.startsWith("hedera-")
+      ? (await tx.query<Row>(
+          "select verified_at from verified_wallets where network = $1 and account_id = $2 and user_id = $3",
+          [input.network, address, userId]
+        )).rows[0]
+      : undefined;
+
+    if ((input.role === "settlement" || input.role === "funding") && !verified) {
+      throw new StoreError("forbidden", "Verify wallet ownership before authorizing an active funding or settlement wallet.");
+    }
+    if (input.role === "settlement") {
+      const wsRow = (await tx.query<Row>("select settlement_account_id, settlement_network from workspaces where id = $1", [workspaceId])).rows[0];
+      if (wsRow.settlement_network !== input.network || (wsRow.settlement_account_id && wsRow.settlement_account_id !== address)) {
+        throw new StoreError("conflict", "Settlement wallet must match the workspace settlement account and network.");
+      }
+    }
+
+    const existing = (await tx.query<Row>(
+      "select * from wallets where workspace_id = $1 and network = $2 and address = $3 for update",
+      [workspaceId, input.network, address]
+    )).rows[0];
+    if (existing && !existing.disabled_at) {
+      throw new StoreError("conflict", "This wallet is already associated with the workspace.");
+    }
+
+    const ownershipAt = verified?.verified_at ?? null;
+    const { rows } = existing
+      ? await tx.query<Row>(
+          `update wallets set role = $2, label = $3, ownership_verified_at = coalesce($4, ownership_verified_at), disabled_at = null
+           where id = $1 returning *`,
+          [existing.id, input.role, label, ownershipAt]
+        )
+      : await tx.query<Row>(
+          `insert into wallets (workspace_id, environment, network, address, role, label, ownership_verified_at)
+           values ($1, $2, $3, $4, $5, $6, $7) returning *`,
+          [workspaceId, ws.environment, input.network, address, input.role, label, ownershipAt]
+        );
+
+    await recordAgentEvent(tx, workspaceId, {
+      stage: "verify",
+      eventType: "wallet_associated",
+      detail: { walletId: rows[0].id, network: input.network, address, role: input.role, verified: Boolean(ownershipAt) },
+    });
+    return toRecord<WalletRecord>(rows[0]);
+  });
+}
+
+export async function updateWorkspaceWallet(
+  db: Database,
+  userId: string,
+  workspaceId: string,
+  walletId: string,
+  patch: { role?: WalletRecord["role"]; label?: string | null; disabled?: boolean }
+): Promise<WalletRecord> {
+  const id = requireUuid(walletId, "wallet");
+  if (patch.role !== undefined && !["settlement", "funding", "read_only"].includes(patch.role)) {
+    throw new StoreError("invalid", "Invalid wallet role.");
+  }
+
+  return transaction(db, userId, async (tx) => {
+    await requireRole(tx, userId, workspaceId, WRITERS);
+    const current = (await tx.query<Row>(
+      "select * from wallets where workspace_id = $1 and id = $2 for update",
+      [workspaceId, id]
+    )).rows[0];
+    if (!current) throw new StoreError("not_found", "Wallet not found in this workspace.");
+
+    const nextRole = patch.role ?? (current.role as WalletRecord["role"]);
+    let verifiedAt = current.ownership_verified_at as Date | string | null;
+    if ((nextRole === "settlement" || nextRole === "funding") && !verifiedAt) {
+      const verified = (current.network as string).startsWith("hedera-")
+        ? (await tx.query<Row>(
+            "select verified_at from verified_wallets where network = $1 and account_id = $2 and user_id = $3",
+            [current.network, current.address, userId]
+          )).rows[0]
+        : undefined;
+      if (!verified) {
+        throw new StoreError("forbidden", "Verify wallet ownership before promoting to an authorized funding or settlement wallet.");
+      }
+      verifiedAt = verified.verified_at as Date | string;
+    }
+
+    if (patch.disabled === true) {
+      if (current.role === "settlement" || nextRole === "settlement") {
+        throw new StoreError("conflict", "Primary settlement wallet cannot be disabled.");
+      }
+      const held = (await tx.query<{ cnt: number }>(
+        "select count(*)::int as cnt from capital_allocations where wallet_id = $1 and state in ('reserved', 'committed', 'in_flight')",
+        [id]
+      )).rows[0].cnt;
+      if (held > 0) {
+        throw new StoreError("conflict", "Cannot disable a wallet with active reserved, committed, or in-flight capital.");
+      }
+    }
+
+    const nextLabel = patch.label !== undefined ? (patch.label?.trim() ? patch.label.trim().slice(0, 80) : null) : current.label;
+    const nextDisabled = patch.disabled === undefined ? current.disabled_at : (patch.disabled ? new Date() : null);
+
+    const { rows } = await tx.query<Row>(
+      `update wallets set role = $2, label = $3, ownership_verified_at = $4, disabled_at = $5
+       where id = $1 returning *`,
+      [id, nextRole, nextLabel, verifiedAt, nextDisabled]
+    );
+    await recordAgentEvent(tx, workspaceId, {
+      stage: "verify",
+      eventType: patch.disabled ? "wallet_disabled" : "wallet_updated",
+      detail: { walletId: id, role: nextRole, disabled: Boolean(nextDisabled) },
+    });
+    return toRecord<WalletRecord>(rows[0]);
+  });
+}
+
 // Policies -----------------------------------------------------------------------------------------------------
 
-async function insertPolicy(tx: Tx, workspaceId: string, userId: string, p: FinancialPolicy) {
+const VALID_ALLOWED_NETWORKS = ["hedera", "unichain"] as const;
+const VALID_ALLOWED_OPS = ["balance-read", "quote-discovery", "local-swap", "settlement-transfer"] as const;
+
+export function validatePolicyInput(p: FinancialPolicy) {
+  if (!Number.isFinite(p.maxPerOperationUsdc) || p.maxPerOperationUsdc <= 0) {
+    throw new StoreError("invalid", "Max spending per operation must be > 0 USDC.");
+  }
+  if (!Number.isFinite(p.maxDailySpendUsdc) || p.maxDailySpendUsdc < p.maxPerOperationUsdc) {
+    throw new StoreError("invalid", "Max daily spending must be >= max per operation.");
+  }
+  if (p.maxCapitalExpenditureUsdc !== undefined && (!Number.isFinite(p.maxCapitalExpenditureUsdc) || p.maxCapitalExpenditureUsdc <= 0 || p.maxCapitalExpenditureUsdc > p.maxDailySpendUsdc)) {
+    throw new StoreError("invalid", "Max capital expenditure must be > 0 and <= max daily spend.");
+  }
+  if (p.maxExecutionCostUsdc !== undefined && (!Number.isFinite(p.maxExecutionCostUsdc) || p.maxExecutionCostUsdc <= 0 || p.maxExecutionCostUsdc > p.maxPerOperationUsdc)) {
+    throw new StoreError("invalid", "Max execution cost must be > 0 and <= max per operation.");
+  }
+  if (!Number.isFinite(p.maxIntelligenceBudgetUsdc) || p.maxIntelligenceBudgetUsdc < 0) {
+    throw new StoreError("invalid", "Max intelligence budget cannot be negative.");
+  }
+  if (p.minTreasuryReserveUsdc !== undefined && (!Number.isFinite(p.minTreasuryReserveUsdc) || p.minTreasuryReserveUsdc < 0)) {
+    throw new StoreError("invalid", "Minimum treasury reserve cannot be negative.");
+  }
+  if (p.maxSlippageBps !== undefined && (!Number.isInteger(p.maxSlippageBps) || p.maxSlippageBps < 0 || p.maxSlippageBps > 10000)) {
+    throw new StoreError("invalid", "Max slippage bps must be an integer between 0 and 10000.");
+  }
+  if (!Array.isArray(p.allowedExecutionNetworks) || p.allowedExecutionNetworks.length === 0 || !p.allowedExecutionNetworks.every((n) => VALID_ALLOWED_NETWORKS.includes(n))) {
+    throw new StoreError("invalid", "At least one valid execution network is required.");
+  }
+  if (!Array.isArray(p.allowedOperations) || p.allowedOperations.length === 0 || !p.allowedOperations.every((op) => VALID_ALLOWED_OPS.includes(op))) {
+    throw new StoreError("invalid", "At least one valid allowed operation is required.");
+  }
+}
+
+async function insertPolicy(tx: Tx, workspaceId: string, userId: string, p: FinancialPolicy, strict = false) {
+  if (strict) validatePolicyInput(p);
   const permissions = {
-    allowCrossChainFunding: p.allowCrossChainFunding,
-    allowMixedFunding: p.allowMixedFunding,
-    allowUniswapSourcing: p.allowUniswapSourcing,
-    allowX402Evidence: p.allowX402Evidence,
-    delegatedExecutionRequested: p.delegatedExecutionRequested,
-    executionPaused: p.executionPaused,
-    paidEvidencePaused: p.paidEvidencePaused,
+    allowCrossChainFunding: Boolean(p.allowCrossChainFunding),
+    allowMixedFunding: Boolean(p.allowMixedFunding && p.allowCrossChainFunding),
+    allowUniswapSourcing: Boolean(p.allowUniswapSourcing && p.allowCrossChainFunding),
+    allowX402Evidence: Boolean(p.allowX402Evidence && !p.paidEvidencePaused),
+    // Automated/delegated execution stays disabled until execution endpoints are implemented in a later phase.
+    delegatedExecutionRequested: false,
+    executionPaused: Boolean(p.executionPaused),
+    paidEvidencePaused: Boolean(p.paidEvidencePaused),
   };
   const { rows } = await tx.query<Row>(
     `insert into financial_policies (workspace_id, version, max_per_operation_usdc, max_daily_spend_usdc,
@@ -266,10 +550,155 @@ async function insertPolicy(tx: Tx, workspaceId: string, userId: string, p: Fina
 }
 
 /** Policies are never edited: each change is a new version. Concurrent writers get a conflict, not an overwrite. */
-export function createPolicyVersion(db: Database, userId: string, workspaceId: string, policy: FinancialPolicy) {
+export function createPolicyVersion(
+  db: Database,
+  userId: string,
+  workspaceId: string,
+  policy: FinancialPolicy,
+  options?: { recordEvent?: boolean; validate?: boolean }
+) {
   return transaction(db, userId, async (tx) => {
     await requireRole(tx, userId, workspaceId, APPROVERS);
-    return insertPolicy(tx, workspaceId, userId, policy);
+    const created = await insertPolicy(tx, workspaceId, userId, policy, Boolean(options?.validate));
+    if (options?.recordEvent) {
+      await recordAgentEvent(tx, workspaceId, {
+        stage: "verify",
+        eventType: "policy_version_created",
+        detail: {
+          version: created.version,
+          maxPerOperationUsdc: created.maxPerOperationUsdc,
+          maxDailySpendUsdc: created.maxDailySpendUsdc,
+          requireHumanApproval: created.requireHumanApproval,
+          executionPaused: Boolean(created.permissions.executionPaused),
+        },
+      });
+    }
+    return created;
+  });
+}
+
+export async function listPolicyVersions(db: Database, userId: string, workspaceId: string): Promise<FinancialPolicyRecord[]> {
+  return transaction(db, userId, async (tx) => {
+    await requireRole(tx, userId, workspaceId, ALL_MEMBERS);
+    const { rows } = await tx.query<Row>(
+      "select * from financial_policies where workspace_id = $1 order by version desc",
+      [workspaceId]
+    );
+    return rows.map((r) => toRecord<FinancialPolicyRecord>(r));
+  });
+}
+
+// Obligations --------------------------------------------------------------------------------------------------
+
+export interface ObligationInput {
+  name: string;
+  asset: SettlementAsset;
+  amount: BaseUnits;
+  destinationAccountId: string;
+  deadline: string;
+  objectiveId?: string | null;
+}
+
+export async function listObligations(
+  db: Database,
+  userId: string,
+  workspaceId: string,
+  opts?: { status?: "active" | "settled" | "cancelled" | "all"; limit?: number; offset?: number }
+): Promise<ObligationRecord[]> {
+  return transaction(db, userId, async (tx) => {
+    await requireRole(tx, userId, workspaceId, ALL_MEMBERS);
+    const status = opts?.status && opts.status !== "all" ? opts.status : null;
+    const { rows } = await tx.query<Row>(
+      `select * from obligations where workspace_id = $1 and ($2::text is null or status = $2)
+       order by deadline asc, created_at desc limit $3 offset $4`,
+      [workspaceId, status, opts?.limit ?? 100, opts?.offset ?? 0]
+    );
+    return rows.map((r) => toRecord<ObligationRecord>(r));
+  });
+}
+
+export async function createObligation(db: Database, userId: string, workspaceId: string, input: ObligationInput): Promise<ObligationRecord> {
+  const name = input.name.trim();
+  if (name.length < 2 || name.length > 160) throw new StoreError("invalid", "Obligation name must be 2 to 160 characters.");
+  if (BigInt(units(input.amount)) <= BigInt(0)) throw new StoreError("invalid", "Obligation amount must be > 0.");
+  if (!isValidHederaAccountId(input.destinationAccountId.trim())) throw new StoreError("invalid", "Destination Hedera account ID must match 0.0.x.");
+  if (!(Date.parse(input.deadline) > Date.now())) throw new StoreError("invalid", "Obligation deadline must be in the future.");
+  const linkedObjId = input.objectiveId ? requireUuid(input.objectiveId, "objective") : null;
+
+  return transaction(db, userId, async (tx) => {
+    const ws = await requireRole(tx, userId, workspaceId, WRITERS);
+    const aid = assetId(ws.settlement_network, input.asset);
+    if (linkedObjId) {
+      const obj = await tx.query("select 1 from objectives where workspace_id = $1 and id = $2", [workspaceId, linkedObjId]);
+      if (!obj.rows[0]) throw new StoreError("invalid", "Linked objective does not belong to this workspace.");
+    }
+    const { rows } = await tx.query<Row>(
+      `insert into obligations (workspace_id, network, name, asset_id, amount, destination_account_id, deadline, objective_id)
+       values ($1, $2, $3, $4, $5, $6, $7, $8) returning *`,
+      [workspaceId, ws.settlement_network, name, aid, units(input.amount), input.destinationAccountId.trim(), input.deadline, linkedObjId]
+    );
+    await recordAgentEvent(tx, workspaceId, {
+      objectiveId: linkedObjId,
+      stage: "anticipate",
+      eventType: "obligation_created",
+      detail: { obligationId: rows[0].id, name, assetId: aid, amount: units(input.amount) },
+    });
+    return toRecord<ObligationRecord>(rows[0]);
+  });
+}
+
+export async function updateObligation(
+  db: Database,
+  userId: string,
+  workspaceId: string,
+  obligationId: string,
+  patch: Partial<ObligationInput> & { status?: "active" | "settled" | "cancelled" }
+): Promise<ObligationRecord> {
+  const id = requireUuid(obligationId, "obligation");
+  if (patch.status === "settled") {
+    throw new StoreError("conflict", "Obligations can only be marked settled after verified execution transaction evidence.");
+  }
+
+  return transaction(db, userId, async (tx) => {
+    const ws = await requireRole(tx, userId, workspaceId, WRITERS);
+    const current = (await tx.query<Row>(
+      "select * from obligations where workspace_id = $1 and id = $2 for update",
+      [workspaceId, id]
+    )).rows[0];
+    if (!current) throw new StoreError("not_found", "Obligation not found in this workspace.");
+    if (current.status !== "active") throw new StoreError("conflict", "Only active obligations can be modified or cancelled.");
+
+    const nextStatus = patch.status === "cancelled" ? "cancelled" : "active";
+    const nextName = patch.name !== undefined ? patch.name.trim() : (current.name as string);
+    if (nextName.length < 2 || nextName.length > 160) throw new StoreError("invalid", "Obligation name must be 2 to 160 characters.");
+    const nextAmount = patch.amount !== undefined ? units(patch.amount) : (current.amount as string);
+    if (BigInt(nextAmount) <= BigInt(0)) throw new StoreError("invalid", "Obligation amount must be > 0.");
+    const nextDest = patch.destinationAccountId !== undefined ? patch.destinationAccountId.trim() : (current.destination_account_id as string);
+    if (!isValidHederaAccountId(nextDest)) throw new StoreError("invalid", "Destination Hedera account ID must match 0.0.x.");
+    const nextAssetId = patch.asset !== undefined ? assetId(ws.settlement_network, patch.asset) : (current.asset_id as string);
+    const nextDeadline = patch.deadline !== undefined ? patch.deadline : (current.deadline as Date).toISOString();
+    if (nextStatus === "active" && !(Date.parse(nextDeadline) > Date.now())) {
+      throw new StoreError("invalid", "Obligation deadline must be in the future.");
+    }
+    const nextObjId = patch.objectiveId !== undefined ? (patch.objectiveId ? requireUuid(patch.objectiveId, "objective") : null) : (current.objective_id as string | null);
+    if (nextObjId) {
+      const obj = await tx.query("select 1 from objectives where workspace_id = $1 and id = $2", [workspaceId, nextObjId]);
+      if (!obj.rows[0]) throw new StoreError("invalid", "Linked objective does not belong to this workspace.");
+    }
+
+    const { rows } = await tx.query<Row>(
+      `update obligations set name = $2, asset_id = $3, amount = $4, destination_account_id = $5,
+         deadline = $6, status = $7, objective_id = $8, updated_at = now()
+       where id = $1 returning *`,
+      [id, nextName, nextAssetId, nextAmount, nextDest, nextDeadline, nextStatus, nextObjId]
+    );
+    await recordAgentEvent(tx, workspaceId, {
+      objectiveId: nextObjId,
+      stage: "anticipate",
+      eventType: nextStatus === "cancelled" ? "obligation_cancelled" : "obligation_updated",
+      detail: { obligationId: id, status: nextStatus, amount: nextAmount },
+    });
+    return toRecord<ObligationRecord>(rows[0]);
   });
 }
 
@@ -281,44 +710,341 @@ export interface ObjectiveInput {
   destinationAccountId: string;
   asset: SettlementAsset;
   targetAmount: BaseUnits;
+  amountInterpretation?: "target_total_balance" | "additional_amount";
+  associatedObligationIds?: string[];
+  deadlinePreset?: string;
   deadline: string;
   constraints: ObjectiveConstraints;
   status?: "draft" | "created";
 }
 
-async function insertObjective(tx: Tx, workspaceId: string, network: NetworkId, o: ObjectiveInput, status: ObjectiveStatus, importRef: string | null) {
+async function validateObjectiveAgainstPolicy(
+  tx: Tx,
+  workspaceId: string,
+  o: ObjectiveInput,
+  status: ObjectiveStatus
+) {
+  if (o.name.trim().length < 2 || o.name.trim().length > 160) {
+    throw new StoreError("invalid", "Objective name must be 2 to 160 characters.");
+  }
+  if (!isValidHederaAccountId(o.destinationAccountId.trim())) {
+    throw new StoreError("invalid", "Destination Hedera account ID must match 0.0.x.");
+  }
+  if (BigInt(units(o.targetAmount)) <= BigInt(0)) {
+    throw new StoreError("invalid", "Target settlement amount must be > 0.");
+  }
+  if (Number.isNaN(Date.parse(o.deadline)) || (status !== "draft" && !(Date.parse(o.deadline) > Date.now()))) {
+    throw new StoreError("invalid", "Deadline must be in the future.");
+  }
+
+  const { rows: policyRows } = await tx.query<Row>(
+    "select * from financial_policies where workspace_id = $1 order by version desc limit 1",
+    [workspaceId]
+  );
+  const p = policyRows[0];
+  if (!p) throw new StoreError("invalid", "Workspace financial policy missing.");
+  const perms = (p.permissions as Row | undefined) ?? {};
+
+  const execLimit = BigInt((p.max_execution_cost_usdc as string | null) ?? (p.max_per_operation_usdc as string));
+  const perOpLimit = BigInt(p.max_per_operation_usdc as string);
+  const capExLimit = BigInt((p.max_capital_expenditure_usdc as string | null) ?? (p.max_daily_spend_usdc as string));
+  const dailyLimit = BigInt(p.max_daily_spend_usdc as string);
+  const intelLimit = BigInt(p.max_intelligence_budget_usdc as string);
+  const reserveFloor = BigInt((p.min_treasury_reserve_usdc as string | null) ?? "0");
+  const slippageLimit = (p.max_slippage_bps as number | null) ?? 1000;
+
+  const execMicro = BigInt(usdc(o.constraints.maxExecutionCostUsdc) ?? "0");
+  const intelMicro = BigInt(usdc(o.constraints.maxIntelligenceBudgetUsdc) ?? "0");
+  const capExMicro = BigInt(usdc(o.constraints.maxCapitalExpenditureUsdc) ?? "0");
+  const reserveMicro = BigInt(usdc(o.constraints.minTreasuryReserveUsdc) ?? "0");
+
+  if (execMicro <= BigInt(0) || execMicro > execLimit || execMicro > perOpLimit) {
+    throw new StoreError("invalid", "Max execution cost exceeds workspace financial policy.");
+  }
+  if (intelMicro > intelLimit) {
+    throw new StoreError("invalid", "Intelligence budget exceeds workspace policy limit.");
+  }
+  if (capExMicro <= BigInt(0) || capExMicro > capExLimit || capExMicro > dailyLimit) {
+    throw new StoreError("invalid", "Max capital expenditure exceeds workspace policy limit.");
+  }
+  if (reserveMicro < reserveFloor) {
+    throw new StoreError("invalid", "Minimum treasury reserve is below workspace policy floor.");
+  }
+  if (!Number.isInteger(o.constraints.maxSlippageBps) || o.constraints.maxSlippageBps < 0 || o.constraints.maxSlippageBps > slippageLimit) {
+    throw new StoreError("invalid", "Max slippage exceeds workspace policy limit.");
+  }
+  if (!perms.allowCrossChainFunding && (o.constraints.allowCrossChainFunding || o.constraints.allowedFundingNetworks?.includes("unichain") || o.constraints.allowedFundingSources?.includes("unichain") || o.constraints.allowedFundingSources?.includes("mixed"))) {
+    throw new StoreError("invalid", "Cross-chain funding is disallowed by workspace policy.");
+  }
+  if (p.require_human_approval && !o.constraints.requireHumanApproval) {
+    throw new StoreError("invalid", "Human approval cannot be disabled when required by workspace policy.");
+  }
+  if (status !== "draft" && perms.executionPaused) {
+    throw new StoreError("conflict", "Active objective submission is paused by workspace emergency controls.");
+  }
+
+  if (o.associatedObligationIds?.length) {
+    const cleanIds = o.associatedObligationIds.map((id) => requireUuid(id, "obligation"));
+    const found = await tx.query<{ cnt: number }>(
+      "select count(*)::int as cnt from obligations where workspace_id = $1 and id = any($2::uuid[])",
+      [workspaceId, cleanIds]
+    );
+    if (found.rows[0].cnt !== new Set(cleanIds).size) {
+      throw new StoreError("invalid", "Associated obligations must belong to this workspace.");
+    }
+  }
+  return toRecord<FinancialPolicyRecord>(p);
+}
+
+async function insertObjective(
+  tx: Tx,
+  workspaceId: string,
+  network: NetworkId,
+  o: ObjectiveInput,
+  status: ObjectiveStatus,
+  importRef: string | null,
+  policyMeta?: { policyId: string; policyVersion: number }
+) {
   const { maxExecutionCostUsdc, maxIntelligenceBudgetUsdc, maxCapitalExpenditureUsdc, minTreasuryReserveUsdc, maxSlippageBps, ...rest } = o.constraints;
+  const enriched = {
+    ...rest,
+    amountInterpretation: o.amountInterpretation ?? "target_total_balance",
+    associatedObligationIds: o.associatedObligationIds ?? [],
+    ...(o.deadlinePreset ? { deadlinePreset: o.deadlinePreset } : {}),
+    ...(policyMeta ? { policyId: policyMeta.policyId, policyVersion: policyMeta.policyVersion } : {}),
+  };
   const { rows } = await tx.query<Row>(
     `insert into objectives (workspace_id, network, name, description, destination_account_id, asset_id, target_amount, deadline,
        max_execution_cost_usdc, max_intelligence_budget_usdc, max_capital_expenditure_usdc, min_treasury_reserve_usdc,
        max_slippage_bps, constraints, status, import_ref)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
      ${importRef ? "on conflict do nothing" : ""} returning *`,
-    [workspaceId, network, o.name.trim(), o.description ?? "", o.destinationAccountId, assetId(network, o.asset), units(o.targetAmount),
+    [workspaceId, network, o.name.trim(), o.description ?? "", o.destinationAccountId.trim(), assetId(network, o.asset), units(o.targetAmount),
       o.deadline, usdc(maxExecutionCostUsdc), usdc(maxIntelligenceBudgetUsdc), usdc(maxCapitalExpenditureUsdc),
-      usdc(minTreasuryReserveUsdc), maxSlippageBps, JSON.stringify(rest), status, importRef]
+      usdc(minTreasuryReserveUsdc), maxSlippageBps, JSON.stringify(enriched), status, importRef]
   );
   return rows[0];
 }
 
 /** Duplicate live objectives (same name, asset, amount and deadline minute) are rejected by the database. */
-export function createObjective(db: Database, userId: string, workspaceId: string, input: ObjectiveInput): Promise<ObjectiveRecord> {
-  if (!(Date.parse(input.deadline) > Date.now())) return Promise.reject(new StoreError("invalid", "Deadline must be in the future."));
+export function createObjective(
+  db: Database,
+  userId: string,
+  workspaceId: string,
+  input: ObjectiveInput,
+  options?: { recordAudit?: boolean; prompt?: string }
+): Promise<ObjectiveRecord> {
+  const extracted = options?.prompt ? extractObjectiveFromPrompt(options.prompt) : null;
+  const resolvedInput: ObjectiveInput = extracted
+    ? {
+        ...input,
+        name: input.name?.trim() ? input.name : (extracted.name ?? ""),
+        description: input.description?.trim() ? input.description : options?.prompt?.trim(),
+        asset: input.asset ?? extracted.asset ?? "USDC",
+        deadlinePreset: input.deadlinePreset ?? extracted.deadlinePreset,
+      }
+    : input;
+
+  const targetStatus = resolvedInput.status ?? "created";
   return transaction(db, userId, async (tx) => {
     const ws = await requireRole(tx, userId, workspaceId, WRITERS);
-    return toRecord(await insertObjective(tx, workspaceId, ws.settlement_network, input, input.status ?? "created", null));
+    const policy = await validateObjectiveAgainstPolicy(tx, workspaceId, resolvedInput, targetStatus);
+    const row = await insertObjective(tx, workspaceId, ws.settlement_network, resolvedInput, targetStatus, null, {
+      policyId: policy.id,
+      policyVersion: policy.version,
+    });
+    const record = toRecord<ObjectiveRecord>(row);
+    if (options?.recordAudit) {
+      await recordAgentEvent(tx, workspaceId, {
+        objectiveId: record.id,
+        stage: "anticipate",
+        eventType: targetStatus === "draft" ? "objective_draft_saved" : "objective_created",
+        entityType: "objective",
+        entityId: record.id,
+        detail: {
+          name: record.name,
+          assetId: record.assetId,
+          targetAmount: record.targetAmount,
+          policyVersion: policy.version,
+          amountInterpretation: resolvedInput.amountInterpretation ?? "target_total_balance",
+        },
+      });
+      await appendAuditInTx(tx, workspaceId, {
+        recordType: "objective_definition",
+        objectiveId: record.id,
+        payload: {
+          objectiveId: record.id,
+          name: record.name,
+          assetId: record.assetId,
+          targetAmount: record.targetAmount,
+          deadline: record.deadline,
+          policyVersion: policy.version,
+          status: record.status,
+        },
+      });
+    }
+    return record;
   });
 }
 
-export async function listObjectives(db: Database, userId: string, workspaceId: string): Promise<ObjectiveRecord[]> {
+export async function listObjectives(
+  db: Database,
+  userId: string,
+  workspaceId: string,
+  opts?: { status?: string; limit?: number; offset?: number }
+): Promise<ObjectiveRecord[]> {
+  const statusFilter = opts?.status && opts.status !== "all" ? opts.status : null;
   const rows = await read(
     db,
     userId,
     `select o.* from objectives o join workspace_members m on m.workspace_id = o.workspace_id and m.user_id = $2
-     where o.workspace_id = $1 order by o.deadline`,
-    [workspaceId, userId]
+     where o.workspace_id = $1 and ($3::text is null or o.status = $3) order by o.deadline limit $4 offset $5`,
+    [workspaceId, userId, statusFilter, opts?.limit ?? 100, opts?.offset ?? 0]
   );
   return rows.map((r) => toRecord(r));
+}
+
+export async function getObjective(db: Database, userId: string, workspaceId: string, objectiveId: string): Promise<ObjectiveRecord> {
+  const id = requireUuid(objectiveId, "objective");
+  return transaction(db, userId, async (tx) => {
+    await requireRole(tx, userId, workspaceId, ALL_MEMBERS);
+    const { rows } = await tx.query<Row>("select * from objectives where workspace_id = $1 and id = $2", [workspaceId, id]);
+    if (!rows[0]) throw new StoreError("not_found", "Objective not found in this workspace.");
+    return toRecord<ObjectiveRecord>(rows[0]);
+  });
+}
+
+export function updateObjective(
+  db: Database,
+  userId: string,
+  workspaceId: string,
+  objectiveId: string,
+  patch: Omit<Partial<ObjectiveInput>, "status"> & { status?: ObjectiveStatus },
+  options?: { recordAudit?: boolean }
+): Promise<ObjectiveRecord> {
+  const id = requireUuid(objectiveId, "objective");
+  return transaction(db, userId, async (tx) => {
+    const ws = await requireRole(tx, userId, workspaceId, WRITERS);
+    const current = (await tx.query<Row>(
+      "select * from objectives where workspace_id = $1 and id = $2 for update",
+      [workspaceId, id]
+    )).rows[0];
+    if (!current) throw new StoreError("not_found", "Objective not found in this workspace.");
+
+    const currStatus = current.status as ObjectiveStatus;
+    const hasTermEdits =
+      patch.name !== undefined ||
+      patch.description !== undefined ||
+      patch.destinationAccountId !== undefined ||
+      patch.asset !== undefined ||
+      patch.targetAmount !== undefined ||
+      patch.deadline !== undefined ||
+      patch.constraints !== undefined ||
+      patch.amountInterpretation !== undefined ||
+      patch.associatedObligationIds !== undefined;
+
+    if (!hasTermEdits && patch.status && patch.status !== currStatus) {
+      const allowedFrom = (Object.keys(OBJECTIVE_FLOW) as ObjectiveStatus[]).filter((s) => OBJECTIVE_FLOW[s].includes(patch.status!));
+      const { rows } = await tx.query<Row>(
+        "update objectives set status = $3, updated_at = now() where workspace_id = $1 and id = $2 and status = any($4) returning *",
+        [workspaceId, id, patch.status, allowedFrom]
+      );
+      if (!rows[0]) throw new StoreError("conflict", `Objective cannot move to ${patch.status} from ${currStatus}.`);
+      const updated = toRecord<ObjectiveRecord>(rows[0]);
+      if (options?.recordAudit) {
+        await recordAgentEvent(tx, workspaceId, {
+          objectiveId: id,
+          stage: "anticipate",
+          eventType: `objective_${patch.status}`,
+          entityType: "objective",
+          entityId: id,
+          detail: { previousStatus: currStatus, nextStatus: patch.status },
+        });
+      }
+      return updated;
+    }
+
+    if (["executing", "recovering", "completed", "failed", "cancelled"].includes(currStatus)) {
+      throw new StoreError("conflict", `Cannot modify objective terms when status is ${currStatus}.`);
+    }
+
+    const currConstraints = (current.constraints as Record<string, unknown>) ?? {};
+    const currAsset: SettlementAsset = current.asset_id === "HBAR" ? "HBAR" : "USDC";
+    const mergedInput: ObjectiveInput = {
+      name: patch.name ?? (current.name as string),
+      description: patch.description ?? (current.description as string),
+      destinationAccountId: patch.destinationAccountId ?? (current.destination_account_id as string),
+      asset: patch.asset ?? currAsset,
+      targetAmount: patch.targetAmount ?? (current.target_amount as string),
+      amountInterpretation: patch.amountInterpretation ?? ((currConstraints.amountInterpretation as "target_total_balance" | "additional_amount") ?? "target_total_balance"),
+      associatedObligationIds: patch.associatedObligationIds ?? ((currConstraints.associatedObligationIds as string[]) ?? []),
+      deadline: patch.deadline ?? (current.deadline as Date).toISOString(),
+      constraints: patch.constraints ?? {
+        maxExecutionCostUsdc: Number(current.max_execution_cost_usdc) / 1e6,
+        maxIntelligenceBudgetUsdc: Number(current.max_intelligence_budget_usdc) / 1e6,
+        maxCapitalExpenditureUsdc: Number(current.max_capital_expenditure_usdc) / 1e6,
+        minTreasuryReserveUsdc: Number(current.min_treasury_reserve_usdc) / 1e6,
+        maxSlippageBps: current.max_slippage_bps as number,
+        allowCrossChainFunding: Boolean(currConstraints.allowCrossChainFunding),
+        requireHumanApproval: Boolean(currConstraints.requireHumanApproval ?? true),
+        allowedFundingSources: (currConstraints.allowedFundingSources as ObjectiveConstraints["allowedFundingSources"]) ?? ["hedera_local"],
+        allowedFundingNetworks: (currConstraints.allowedFundingNetworks as ObjectiveConstraints["allowedFundingNetworks"]) ?? ["hedera"],
+        allowedFundingAssets: (currConstraints.allowedFundingAssets as ObjectiveConstraints["allowedFundingAssets"]) ?? ["USDC"],
+        executionRestrictions: String(currConstraints.executionRestrictions ?? ""),
+      },
+    };
+
+    const nextStatus: ObjectiveStatus =
+      currStatus === "draft" ? (patch.status === "created" ? "created" : "draft") : "created";
+    const policy = await validateObjectiveAgainstPolicy(tx, workspaceId, mergedInput, nextStatus);
+
+    // Modifying terms invalidates prior authorizations & verified strategies so stale approvals cannot execute.
+    await tx.query(
+      "update authorizations set revoked_at = now() where workspace_id = $1 and objective_id = $2 and revoked_at is null",
+      [workspaceId, id]
+    );
+    await tx.query(
+      "update strategies set verification = 'failed', verified_at = null where workspace_id = $1 and objective_id = $2 and verification = 'passed'",
+      [workspaceId, id]
+    );
+
+    const { maxExecutionCostUsdc, maxIntelligenceBudgetUsdc, maxCapitalExpenditureUsdc, minTreasuryReserveUsdc, maxSlippageBps, ...rest } = mergedInput.constraints;
+    const enriched = {
+      ...rest,
+      amountInterpretation: mergedInput.amountInterpretation,
+      associatedObligationIds: mergedInput.associatedObligationIds,
+      policyId: policy.id,
+      policyVersion: policy.version,
+    };
+
+    const { rows } = await tx.query<Row>(
+      `update objectives set name = $2, description = $3, destination_account_id = $4, asset_id = $5, target_amount = $6,
+         deadline = $7, max_execution_cost_usdc = $8, max_intelligence_budget_usdc = $9, max_capital_expenditure_usdc = $10,
+         min_treasury_reserve_usdc = $11, max_slippage_bps = $12, constraints = $13, status = $14, updated_at = now()
+       where id = $1 returning *`,
+      [id, mergedInput.name.trim(), mergedInput.description ?? "", mergedInput.destinationAccountId.trim(),
+        assetId(ws.settlement_network, mergedInput.asset), units(mergedInput.targetAmount), mergedInput.deadline,
+        usdc(maxExecutionCostUsdc), usdc(maxIntelligenceBudgetUsdc), usdc(maxCapitalExpenditureUsdc),
+        usdc(minTreasuryReserveUsdc), maxSlippageBps, JSON.stringify(enriched), nextStatus]
+    );
+    const updated = toRecord<ObjectiveRecord>(rows[0]);
+    if (options?.recordAudit) {
+      await recordAgentEvent(tx, workspaceId, {
+        objectiveId: id,
+        stage: "anticipate",
+        eventType: "objective_updated",
+        entityType: "objective",
+        entityId: id,
+        detail: { previousStatus: currStatus, nextStatus, invalidatedStrategiesAndApprovals: currStatus !== "draft" && currStatus !== "created", policyVersion: policy.version },
+      });
+      await appendAuditInTx(tx, workspaceId, {
+        recordType: "objective_definition",
+        objectiveId: id,
+        payload: { objectiveId: id, name: updated.name, targetAmount: updated.targetAmount, deadline: updated.deadline, status: updated.status, policyVersion: policy.version },
+      });
+    }
+    return updated;
+  });
 }
 
 const OBJECTIVE_FLOW: Record<ObjectiveStatus, ObjectiveStatus[]> = {
@@ -367,7 +1093,7 @@ export interface ReservationInput {
 export function reserveCapital(db: Database, userId: string, workspaceId: string, r: ReservationInput) {
   return transaction(db, userId, async (tx) => {
     await requireRole(tx, userId, workspaceId, WRITERS);
-    const wallet = await tx.query("select 1 from wallets where workspace_id = $1 and id = $2 for update", [workspaceId, r.walletId]);
+    const wallet = await tx.query("select 1 from wallets where workspace_id = $1 and id = $2 and disabled_at is null and role in ('settlement', 'funding') for update", [workspaceId, r.walletId]);
     if (!wallet.rows[0]) throw new StoreError("not_found", "Wallet not found in this workspace.");
     const snap = await tx.query<{ fresh: boolean }>(
       `select observed_at > now() - $3::interval as fresh from asset_snapshots
@@ -451,26 +1177,7 @@ export function appendAuditRecord(db: Database, userId: string, workspaceId: str
   input: { recordType: AuditRecordType; payload: unknown; objectiveId?: string }) {
   return transaction(db, userId, async (tx) => {
     await requireRole(tx, userId, workspaceId, WRITERS);
-    await tx.query("select 1 from workspaces where id = $1 for update", [workspaceId]);
-    const last = (await tx.query<Row>(
-      "select sequence, record_hash from audit_records where workspace_id = $1 order by sequence desc limit 1", [workspaceId]
-    )).rows[0];
-    const fields: HashedFields = {
-      workspaceId,
-      sequence: (BigInt((last?.sequence as string | undefined) ?? 0) + BigInt(1)).toString(),
-      objectiveId: input.objectiveId ?? null,
-      recordType: input.recordType,
-      payload: input.payload,
-      previousHash: (last?.record_hash as string | undefined) ?? null,
-      createdAt: new Date().toISOString(),
-    };
-    const { rows } = await tx.query<Row>(
-      `insert into audit_records (workspace_id, sequence, objective_id, record_type, payload, previous_hash, record_hash, created_at)
-       values ($1, $2, $3, $4, $5, $6, $7, $8) returning *`,
-      [workspaceId, fields.sequence, fields.objectiveId, fields.recordType, JSON.stringify(fields.payload),
-        fields.previousHash, auditRecordHash(fields), fields.createdAt]
-    );
-    return toRecord<AuditRecord>(rows[0]);
+    return appendAuditInTx(tx, workspaceId, input);
   });
 }
 

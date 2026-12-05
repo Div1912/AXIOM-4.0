@@ -158,6 +158,22 @@ export function cancelStoredObligation(id: string): void {
   notifyObligationsChange();
 }
 
+export function clearWalletObligationsStorage(workspaceId?: string): void {
+  if (typeof window === "undefined") return;
+  const current = getAllStoredObligationsSnapshot();
+  const next = current.filter((item) =>
+    workspaceId ? !(item.workspaceId === workspaceId && item.mode === "wallet") : item.mode !== "wallet"
+  );
+  if (next.length === current.length) return;
+  try {
+    window.localStorage.setItem(OBLIGATIONS_STORAGE_KEY, JSON.stringify(next));
+    cachedOblRaw = undefined;
+    notifyObligationsChange();
+  } catch {
+    // Ignore storage error
+  }
+}
+
 export function generateObligationId(): string {
   if (
     typeof crypto !== "undefined" &&

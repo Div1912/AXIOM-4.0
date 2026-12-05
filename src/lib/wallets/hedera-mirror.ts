@@ -43,7 +43,8 @@ function formatTokenUnits(rawBalance: number, decimals: number): string {
 
 export async function inspectHederaAccount(
   accountId: string,
-  network: HederaEnvironment
+  network: HederaEnvironment,
+  mirrorUrlOverride?: string
 ): Promise<HederaAccountInspection> {
   const trimmed = accountId.trim();
   const netConfig = HEDERA_NETWORKS[network];
@@ -69,7 +70,7 @@ export async function inspectHederaAccount(
   const timeout = setTimeout(() => controller.abort(), 8500);
 
   try {
-    const base = netConfig.rpcOrMirrorUrl.replace(/\/$/, "");
+    const base = (mirrorUrlOverride ?? netConfig.rpcOrMirrorUrl).replace(/\/$/, "");
     const [accountRes, tokensRes] = await Promise.all([
       fetch(`${base}/api/v1/accounts/${encodeURIComponent(trimmed)}`, {
         headers: { Accept: "application/json" },
@@ -241,7 +242,8 @@ function mirrorTsToIso(ts?: string): string {
 export async function fetchHederaAccountTransactions(
   accountId: string,
   network: HederaEnvironment,
-  limit = 10
+  limit = 10,
+  mirrorUrlOverride?: string
 ): Promise<HederaTransactionFeed> {
   const trimmed = accountId.trim();
   const netConfig = HEDERA_NETWORKS[network];
@@ -252,7 +254,7 @@ export async function fetchHederaAccountTransactions(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8500);
   try {
-    const base = netConfig.rpcOrMirrorUrl.replace(/\/$/, "");
+    const base = (mirrorUrlOverride ?? netConfig.rpcOrMirrorUrl).replace(/\/$/, "");
     const res = await fetch(
       `${base}/api/v1/transactions?account.id=${encodeURIComponent(
         trimmed

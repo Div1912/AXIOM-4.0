@@ -34,6 +34,8 @@ import {
   verifyHederaOwnershipSignature,
   type DetectedHederaExtension,
 } from "@/lib/wallets/hedera-wallet";
+import { clearServerWorkspaceIdCache } from "@/lib/workspace-api";
+import { purgeAuthenticatedLocalSessionData } from "@/lib/workspace-storage";
 import type { VerifiedWalletRecord } from "@/types/finance";
 import type {
   ConnectedWallet,
@@ -92,18 +94,33 @@ function useAuth() {
       ? { status: "loading", session: null, message: null }
       : { status: "unavailable", session: null, message: "Sign-in is not configured." }
   );
+  const lastAuthedUserRef = useRef<string | null>(null);
 
   const refresh = useCallback(async () => {
     const res = await apiRequest<SessionData>("/api/auth/session");
-    setAuth((prev) =>
-      "data" in res
-        ? { status: "authenticated", session: res.data, message: null }
-        : res.error.code === "unauthorized"
-          ? prev.status === "authenticated"
-            ? { status: "expired", session: null, message: "Session expired." }
-            : { status: "signed_out", session: null, message: prev.message }
-          : { status: "unavailable", session: null, message: res.error.message }
-    );
+    if ("data" in res) {
+      const nextUid = res.data.user.userId;
+      if (lastAuthedUserRef.current && lastAuthedUserRef.current !== nextUid) {
+        clearServerWorkspaceIdCache();
+        purgeAuthenticatedLocalSessionData();
+      }
+      lastAuthedUserRef.current = nextUid;
+      setAuth({ status: "authenticated", session: res.data, message: null });
+      return;
+    }
+    setAuth((prev) => {
+      if (res.error.code === "unauthorized") {
+        if (prev.status === "authenticated" || lastAuthedUserRef.current) {
+          lastAuthedUserRef.current = null;
+          clearServerWorkspaceIdCache();
+          purgeAuthenticatedLocalSessionData();
+        }
+        return prev.status === "authenticated"
+          ? { status: "expired", session: null, message: "Session expired." }
+          : { status: "signed_out", session: null, message: prev.message };
+      }
+      return { status: "unavailable", session: null, message: res.error.message };
+    });
   }, []);
 
   // INITIAL_SESSION fires on subscribe, so the first server check needs no separate call.
@@ -144,8 +161,11 @@ function useAuth() {
           statement: "Sign in to AXIOM. This authorizes no transaction.",
         })
       ),
-    // Local scope revokes this device's refresh token; other devices stay signed in.
+    // Local scope revokes this device's refresh token and clears cached authenticated wallet data locally.
     signOut: async () => {
+      lastAuthedUserRef.current = null;
+      clearServerWorkspaceIdCache();
+      purgeAuthenticatedLocalSessionData();
       setAuth({ status: "signed_out", session: null, message: null });
       await getSupabase()?.auth.signOut({ scope: "local" });
     },

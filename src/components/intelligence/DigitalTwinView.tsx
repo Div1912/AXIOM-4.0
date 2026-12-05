@@ -50,17 +50,12 @@ import {
   formatObjectiveAmount,
   formatObjectiveDeadline,
 } from "@/lib/treasury-overview";
-import { inspectHederaAccount } from "@/lib/wallets/hedera-mirror";
-import { inspectUnichainAccount } from "@/lib/wallets/unichain-rpc";
+import { useServerTreasury } from "@/lib/use-server-treasury";
 import {
   getActiveWorkspaceSnapshot,
   subscribeWorkspaceStore,
 } from "@/lib/workspace-storage";
-import type {
-  HederaAccountInspection,
-  TreasuryWorkspace,
-  UnichainAccountInspection,
-} from "@/types/onboarding";
+import type { TreasuryWorkspace } from "@/types/onboarding";
 
 const EMPTY_OBJECTIVES: StoredFinancialObjective[] = [];
 
@@ -110,42 +105,12 @@ export function DigitalTwinView() {
 
   const [failureOpen, setFailureOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
-
-  const [liveInspect, setLiveInspect] = useState<{
-    key: string;
-    hedera: HederaAccountInspection | null;
-    unichain: UnichainAccountInspection | null;
-  } | null>(null);
-  const [isRetryingLive, setIsRetryingLive] = useState(false);
-
-  const liveInspectKey =
-    workspace && workspace.mode !== "demo"
-      ? `${workspace.settlementAccountId}:${workspace.environment}:${
-          workspace.externalFundingAccountAddress ?? ""
-        }:${workspace.externalFundingEnvironment ?? "unichain-sepolia"}`
-      : null;
+  const server = useServerTreasury(workspace);
 
   const refreshLive = useCallback(async () => {
-    if (!workspace || workspace.mode === "demo" || !liveInspectKey) return;
-    setIsRetryingLive(true);
-    try {
-      const unichainAddress = workspace.externalFundingAccountAddress;
-      const unichainEnv =
-        workspace.externalFundingEnvironment ?? "unichain-sepolia";
-      const [hRes, uRes] = await Promise.all([
-        inspectHederaAccount(
-          workspace.settlementAccountId,
-          workspace.environment
-        ),
-        unichainAddress
-          ? inspectUnichainAccount(unichainAddress, unichainEnv)
-          : Promise.resolve(null),
-      ]);
-      setLiveInspect({ key: liveInspectKey, hedera: hRes, unichain: uRes });
-    } finally {
-      setIsRetryingLive(false);
-    }
-  }, [liveInspectKey, workspace]);
+    if (!server.isGenuine) return;
+    await server.refreshBalances();
+  }, [server]);
 
   useEffect(() => {
     let cancelled = false;
@@ -157,53 +122,23 @@ export function DigitalTwinView() {
     };
   }, []);
 
-  useEffect(() => {
-    if (!workspace || workspace.mode === "demo" || !liveInspectKey) return;
-    let cancelled = false;
-    const unichainAddress = workspace.externalFundingAccountAddress;
-    const unichainEnv =
-      workspace.externalFundingEnvironment ?? "unichain-sepolia";
-
-    Promise.all([
-      inspectHederaAccount(workspace.settlementAccountId, workspace.environment),
-      unichainAddress
-        ? inspectUnichainAccount(unichainAddress, unichainEnv)
-        : Promise.resolve(null),
-    ]).then(([hRes, uRes]) => {
-      if (cancelled) return;
-      setLiveInspect({
-        key: liveInspectKey,
-        hedera: hRes,
-        unichain: uRes,
-      });
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [liveInspectKey, workspace]);
-
-  const activeHedera =
-    liveInspectKey && liveInspect?.key === liveInspectKey
-      ? liveInspect.hedera
-      : null;
-  const activeUnichain =
-    liveInspectKey && liveInspect?.key === liveInspectKey
-      ? liveInspect.unichain
-      : null;
-  const liveLoading =
-    liveInspectKey !== null && liveInspect?.key !== liveInspectKey;
+  const effectiveWorkspace = server.isGenuine ? (server.workspace ?? workspace) : workspace;
+  const activeHedera = server.isGenuine ? server.hederaInspection : null;
+  const activeUnichain = server.isGenuine ? server.unichainInspection : null;
+  const effectiveObjectives = server.isGenuine ? server.objectives : storedObjectives;
+  const liveLoading = server.isGenuine && (server.status === "loading" || server.isRefreshing);
+  const isRetryingLive = server.isRefreshing;
 
   const model = useMemo(() => {
-    if (!workspace) return null;
+    if (!effectiveWorkspace) return null;
     return buildDigitalTwinModel({
-      workspace,
+      workspace: effectiveWorkspace,
       wallets,
       hederaInspection: activeHedera,
       unichainInspection: activeUnichain,
       selectedObjectiveId: overrideObjectiveId ?? urlObjectiveId,
       selectedStrategyId: overrideStrategyId ?? urlStrategyId,
-      storedObjectives,
+      storedObjectives: effectiveObjectives,
       conditions,
       referenceNowMs,
     });
@@ -211,14 +146,14 @@ export function DigitalTwinView() {
     activeHedera,
     activeUnichain,
     conditions,
+    effectiveObjectives,
+    effectiveWorkspace,
     overrideObjectiveId,
     overrideStrategyId,
     referenceNowMs,
-    storedObjectives,
     urlObjectiveId,
     urlStrategyId,
     wallets,
-    workspace,
   ]);
 
   if (workspace === undefined) {
@@ -406,8 +341,24 @@ export function DigitalTwinView() {
           </nav>
         </div>
 
+        {server.isGenuine &&
+          (server.status === "unauthorized" || server.status === "error") && (
+            <CompactErrorBanner
+              title={
+                server.status === "unauthorized"
+                  ? "Workspace authentication required"
+                  : "Unable to load persisted workspace"
+              }
+              message={server.error ?? "Server check failed."}
+              onRetry={() => void server.reload()}
+              actionLabel={server.status === "unauthorized" ? "Sign in / Import" : undefined}
+              actionHref={server.status === "unauthorized" ? "/onboarding" : undefined}
+            />
+          )}
+
         {/* Live Network Failure Banner */}
         {!model.isDemo &&
+          server.status === "ready" &&
           (activeHedera?.status === "error" ||
             activeUnichain?.status === "error") && (
             <CompactErrorBanner

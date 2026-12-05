@@ -298,6 +298,22 @@ export function deleteStoredObjective(id: string): void {
   }
 }
 
+export function clearWalletObjectivesStorage(workspaceId?: string): void {
+  if (typeof window === "undefined") return;
+  const current = getAllObjectivesSnapshot();
+  const next = current.filter((x) =>
+    workspaceId ? !(x.workspaceId === workspaceId && x.mode === "wallet") : x.mode !== "wallet"
+  );
+  if (next.length === current.length) return;
+  try {
+    window.localStorage.setItem(OBJECTIVES_STORAGE_KEY, JSON.stringify(next));
+    cachedRaw = undefined;
+    notifyObjectivesChange();
+  } catch {
+    // Ignore storage error
+  }
+}
+
 export function validateObjectiveSubmission(params: {
   workspace: TreasuryWorkspace;
   name: string;

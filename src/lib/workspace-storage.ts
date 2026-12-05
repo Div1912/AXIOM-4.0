@@ -1,6 +1,6 @@
-import { getAllObjectivesSnapshot } from "@/lib/objectives";
+import { clearWalletObjectivesStorage, getAllObjectivesSnapshot } from "@/lib/objectives";
 import { apiRequest } from "@/lib/supabase";
-import { getAllStoredObligationsSnapshot } from "@/lib/treasury-management";
+import { clearWalletObligationsStorage, getAllStoredObligationsSnapshot } from "@/lib/treasury-management";
 import { getAllStoredProvidersSnapshot } from "@/lib/trust-center";
 import type {
   FinancialPolicy,
@@ -408,11 +408,33 @@ export function clearActiveWorkspace(): void {
   notifyWorkspaceStoreChange();
 }
 
-/** Creates or retrieves the genuine workspace server-side; the server imports only this workspace's wallet-mode records. */
-export const importWorkspace = (workspace: TreasuryWorkspace) =>
-  apiRequest("/api/workspaces", {
+/** Creates or retrieves the genuine workspace server-side; clears migrated local objectives/obligations cleanly. */
+export async function importWorkspace(workspace: TreasuryWorkspace) {
+  const res = await apiRequest<{ workspace: { id: string } }>("/api/workspaces", {
     workspace,
     objectives: getAllObjectivesSnapshot(),
     obligations: getAllStoredObligationsSnapshot(),
     providers: getAllStoredProvidersSnapshot(),
   });
+  if ("data" in res) {
+    clearWalletObjectivesStorage(workspace.id);
+    clearWalletObligationsStorage(workspace.id);
+  }
+  return res;
+}
+
+/** Purges genuine wallet workspaces & financial records from local storage on sign-out or user switch (keeps demo data). */
+export function purgeAuthenticatedLocalSessionData(): void {
+  if (typeof window === "undefined") return;
+  const current = localWorkspaceStorage.load();
+  const demoOnly = current.workspaces.filter((w) => w.mode === "demo");
+  const nextActive = demoOnly.some((w) => w.id === current.activeWorkspaceId)
+    ? current.activeWorkspaceId
+    : (demoOnly[0]?.id ?? null);
+  localWorkspaceStorage.save({ version: 1, activeWorkspaceId: nextActive, workspaces: demoOnly });
+  cachedRawSnapshot = undefined;
+  cachedListRawSnapshot = undefined;
+  clearWalletObjectivesStorage();
+  clearWalletObligationsStorage();
+  notifyWorkspaceStoreChange();
+}

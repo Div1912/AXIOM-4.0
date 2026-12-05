@@ -16,11 +16,22 @@ export const getSupabase = () =>
     : null;
 
 /** Same-origin JSON call to an AXIOM API route; network failures resolve to an error envelope. */
-export async function apiRequest<T>(path: string, body?: unknown): Promise<ApiResponse<T>> {
+export async function apiRequest<T>(
+  path: string,
+  body?: unknown,
+  method: "POST" | "PATCH" | "DELETE" = "POST"
+): Promise<ApiResponse<T>> {
   try {
-    const res = await fetch(path, body === undefined ? { cache: "no-store" } : {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-    });
+    const res = await fetch(
+      path,
+      body === undefined
+        ? { cache: "no-store" }
+        : {
+            method,
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          }
+    );
     return (await res.json()) as ApiResponse<T>;
   } catch {
     return { error: { code: "unavailable", message: "AXIOM server is unreachable." } };

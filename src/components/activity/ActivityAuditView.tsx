@@ -3,7 +3,6 @@
 import {
   Fragment,
   useCallback,
-  useEffect,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -33,8 +32,12 @@ import { SECTION_TABS } from "@/lib/app-navigation";
 import {
   buildActivityAuditModel,
   serializeActivityCsv,
+  type ActivityEventRow,
+  type ActivityEventType,
   type ActivityStatusLabel,
   type ActivityTabKey,
+  type HcsAuditRecordRow,
+  type HcsRecordType,
 } from "@/lib/activity-audit";
 import { HEDERA_NETWORKS } from "@/lib/networks";
 import {
@@ -58,21 +61,12 @@ import {
   subscribeTrustStore,
   type StoredTrustProvider,
 } from "@/lib/trust-center";
-import {
-  fetchHederaAccountTransactions,
-  inspectHederaAccount,
-  type HederaTransactionFeed,
-} from "@/lib/wallets/hedera-mirror";
-import { inspectUnichainAccount } from "@/lib/wallets/unichain-rpc";
+import { useServerTreasury } from "@/lib/use-server-treasury";
 import {
   getActiveWorkspaceSnapshot,
   subscribeWorkspaceStore,
 } from "@/lib/workspace-storage";
-import type {
-  HederaAccountInspection,
-  TreasuryWorkspace,
-  UnichainAccountInspection,
-} from "@/types/onboarding";
+import type { TreasuryWorkspace } from "@/types/onboarding";
 
 const EMPTY_OBJECTIVES: StoredFinancialObjective[] = [];
 const EMPTY_OBLIGATIONS: StoredTreasuryObligation[] = [];
@@ -156,115 +150,125 @@ export function ActivityAuditView({
   const [expandedAuditId, setExpandedAuditId] = useState<string | null>(null);
   const [evalExpanded, setEvalExpanded] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [isRefreshing, setIsRefreshing] = useState(false);
-
-  const [liveData, setLiveData] = useState<{
-    key: string;
-    hedera: HederaAccountInspection | null;
-    unichain: UnichainAccountInspection | null;
-    txFeed: HederaTransactionFeed | null;
-  } | null>(null);
-
-  const liveKey =
-    workspace && workspace.mode !== "demo"
-      ? `${workspace.settlementAccountId}:${workspace.environment}:${
-          workspace.externalFundingAccountAddress ?? ""
-        }:${workspace.externalFundingEnvironment ?? "unichain-sepolia"}`
-      : null;
+  const [actionError, setActionError] = useState<string | null>(null);
+  const server = useServerTreasury(workspace, { includeActivity: true });
 
   const refreshLiveActivity = useCallback(async () => {
-    if (!workspace || workspace.mode === "demo" || !liveKey) return;
-    setIsRefreshing(true);
-    try {
-      const unichainAddr = workspace.externalFundingAccountAddress;
-      const unichainEnv =
-        workspace.externalFundingEnvironment ?? "unichain-sepolia";
-      const [hRes, uRes, txRes] = await Promise.all([
-        inspectHederaAccount(workspace.settlementAccountId, workspace.environment),
-        unichainAddr
-          ? inspectUnichainAccount(unichainAddr, unichainEnv)
-          : Promise.resolve(null),
-        fetchHederaAccountTransactions(
-          workspace.settlementAccountId,
-          workspace.environment,
-          12
-        ),
-      ]);
-      setLiveData({
-        key: liveKey,
-        hedera: hRes,
-        unichain: uRes,
-        txFeed: txRes,
-      });
-      setNowMs(Date.now());
-    } finally {
-      setIsRefreshing(false);
-    }
-  }, [liveKey, workspace]);
+    if (!server.isGenuine) return;
+    setActionError(null);
+    const err = await server.refreshBalances();
+    if (err) setActionError(err);
+    setNowMs(Date.now());
+  }, [server]);
 
-  useEffect(() => {
-    if (!workspace || workspace.mode === "demo" || !liveKey) return;
-    let cancelled = false;
-    const unichainAddr = workspace.externalFundingAccountAddress;
-    const unichainEnv =
-      workspace.externalFundingEnvironment ?? "unichain-sepolia";
-
-    Promise.all([
-      inspectHederaAccount(workspace.settlementAccountId, workspace.environment),
-      unichainAddr
-        ? inspectUnichainAccount(unichainAddr, unichainEnv)
-        : Promise.resolve(null),
-      fetchHederaAccountTransactions(
-        workspace.settlementAccountId,
-        workspace.environment,
-        12
-      ),
-    ]).then(([hRes, uRes, txRes]) => {
-      if (cancelled) return;
-      setLiveData({
-        key: liveKey,
-        hedera: hRes,
-        unichain: uRes,
-        txFeed: txRes,
-      });
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [liveKey, workspace]);
-
-  const activeHedera =
-    liveKey && liveData?.key === liveKey ? liveData.hedera : null;
-  const activeUnichain =
-    liveKey && liveData?.key === liveKey ? liveData.unichain : null;
-  const activeTxFeed =
-    liveKey && liveData?.key === liveKey ? liveData.txFeed : null;
-  const liveLoading = liveKey !== null && liveData?.key !== liveKey;
+  const effectiveWorkspace = server.isGenuine ? (server.workspace ?? workspace) : workspace;
+  const activeHedera = server.isGenuine ? server.hederaInspection : null;
+  const activeUnichain = server.isGenuine ? server.unichainInspection : null;
+  const activeTxFeed = server.isGenuine ? (server.activity?.transactions ?? null) : null;
+  const effectiveObjectives = server.isGenuine ? server.objectives : storedObjectives;
+  const effectiveObligations = server.isGenuine ? server.obligations : storedObligations;
+  const effectivePolicyHistory = server.isGenuine ? server.policyHistory : storedPolicyHistory;
+  const liveLoading = server.isGenuine && (server.status === "loading" || server.isRefreshing);
+  const isRefreshing = server.isRefreshing;
 
   const model = useMemo(() => {
-    if (!workspace) return null;
-    return buildActivityAuditModel({
-      workspace,
+    if (!effectiveWorkspace) return null;
+    const base = buildActivityAuditModel({
+      workspace: effectiveWorkspace,
       wallets,
       hederaInspection: activeHedera,
       unichainInspection: activeUnichain,
       hederaTxFeed: activeTxFeed,
-      storedObjectives,
-      storedObligations,
+      storedObjectives: effectiveObjectives,
+      storedObligations: effectiveObligations,
       storedProviders,
-      storedPolicyHistory,
+      storedPolicyHistory: effectivePolicyHistory,
     });
+    if (!server.isGenuine || !server.activity) return base;
+
+    const netName = HEDERA_NETWORKS[effectiveWorkspace.environment].name;
+    const objNameById = new Map(effectiveObjectives.map((o) => [o.id, o.name]));
+    const eventTypeLabel = (raw: string): ActivityEventType => {
+      if (raw === "objective_created" || raw === "objective_updated") return "Financial objective created";
+      if (raw === "wallet_associated" || raw === "wallet_updated") return "Provider authorization changed";
+      if (raw === "policy_updated") return "Financial authorization requested";
+      return "Financial evidence acquired";
+    };
+    const recordTypeLabel = (raw: string): HcsRecordType => {
+      if (raw === "objective_definition") return "Objective definition";
+      if (raw === "financial_state_snapshot") return "Financial state snapshot";
+      return "Independent verification";
+    };
+
+    const persistedEvents: ActivityEventRow[] = server.activity.events.map((ev) => ({
+      id: `srv-ev-${ev.id}`,
+      eventType: eventTypeLabel(ev.eventType),
+      description: `${ev.eventType.replace(/_/g, " ")} (${ev.stage})`,
+      objectiveId: ev.objectiveId,
+      objectiveName: (ev.objectiveId && objNameById.get(ev.objectiveId)) || effectiveWorkspace.name,
+      networkName: netName,
+      timestampIso: ev.occurredAt,
+      status: "Recorded",
+      isSimulated: false,
+      details: {
+        sourceModule: "PostgreSQL Agent Event Log",
+        policyContext: JSON.stringify(ev.detail),
+        evidenceRef: ev.entityId,
+        txIdentifier: null,
+        explorerUrl: null,
+      },
+    }));
+
+    const persistedAudits: HcsAuditRecordRow[] = server.activity.auditRecords.map((rec) => ({
+      id: `srv-aud-${rec.id}`,
+      recordType: recordTypeLabel(rec.recordType),
+      objectiveId: rec.objectiveId,
+      objectiveName: (rec.objectiveId && objNameById.get(rec.objectiveId)) || effectiveWorkspace.name,
+      hcsTopicId: rec.hcsTopicId,
+      sequenceNumber: Number(rec.sequence),
+      consensusTimestamp: rec.hcsConsensusTimestamp,
+      localRecordHash: rec.recordHash,
+      hcsAnchoredHash: rec.verifiedAt ? rec.recordHash : null,
+      verificationStatus: rec.verifiedAt ? "Verified Anchored" : "Pending HCS Anchor",
+      timestampIso: rec.createdAt,
+      isSimulated: false,
+      details: {
+        recordedDecision: JSON.stringify(rec.payload),
+        supportingEvidenceRefs: [],
+        applicablePolicy: "Workspace Policy",
+        strategyId: null,
+        txReferences: [],
+        integrityNote: rec.previousHash
+          ? `Linked to prior hash ${rec.previousHash.slice(0, 14)}...`
+          : "Genesis audit chain record",
+      },
+    }));
+
+    const mergedEvents = [...persistedEvents, ...base.events];
+    const mergedAudits = [...persistedAudits, ...base.auditRecords];
+    return {
+      ...base,
+      events: mergedEvents,
+      auditRecords: mergedAudits,
+      metrics: {
+        ...base.metrics,
+        totalEvents: mergedEvents.length,
+        verifiedRecords: mergedAudits.filter((r) => r.verificationStatus === "Verified Anchored").length,
+        pendingAnchors: mergedAudits.filter((r) => r.verificationStatus === "Pending HCS Anchor").length,
+      },
+    };
   }, [
     activeHedera,
     activeTxFeed,
     activeUnichain,
-    storedObligations,
-    storedObjectives,
-    storedPolicyHistory,
+    effectiveObligations,
+    effectiveObjectives,
+    effectivePolicyHistory,
+    effectiveWorkspace,
+    server.activity,
+    server.isGenuine,
     storedProviders,
     wallets,
-    workspace,
   ]);
 
   if (workspace === undefined) {
@@ -275,9 +279,9 @@ export function ActivityAuditView({
     );
   }
 
-  if (!workspace || !model) return null;
+  if (!effectiveWorkspace || !model) return null;
 
-  const hederaNet = HEDERA_NETWORKS[workspace.environment];
+  const hederaNet = HEDERA_NETWORKS[effectiveWorkspace.environment];
 
   const withinDateRange = (iso: string) => {
     if (dateRange === "all") return true;
@@ -355,7 +359,7 @@ export function ActivityAuditView({
   const handleExportCsv = () => {
     const csv = serializeActivityCsv(model);
     downloadBlob(
-      `axiom-${workspace.id}-activity.csv`,
+      `axiom-${effectiveWorkspace.id}-activity.csv`,
       "text/csv;charset=utf-8",
       csv
     );
@@ -363,10 +367,10 @@ export function ActivityAuditView({
 
   const handleExportJson = () => {
     const safePayload = {
-      workspaceId: workspace.id,
-      workspaceName: workspace.name,
-      environment: workspace.environment,
-      mode: workspace.mode,
+      workspaceId: effectiveWorkspace.id,
+      workspaceName: effectiveWorkspace.name,
+      environment: effectiveWorkspace.environment,
+      mode: effectiveWorkspace.mode,
       exportedAt: new Date(nowMs).toISOString(),
       events: model.events,
       transactions: model.transactions,
@@ -374,7 +378,7 @@ export function ActivityAuditView({
       evaluations: model.evaluations,
     };
     downloadBlob(
-      `axiom-${workspace.id}-audit.json`,
+      `axiom-${effectiveWorkspace.id}-audit.json`,
       "application/json",
       JSON.stringify(safePayload, null, 2)
     );
@@ -394,7 +398,7 @@ export function ActivityAuditView({
                   [ ACTIVITY // AUDIT TRAIL ]
                 </span>
                 <span className="text-white/30">·</span>
-                <span className="font-medium text-white">{workspace.name}</span>
+                <span className="font-medium text-white">{effectiveWorkspace.name}</span>
                 <span
                   className={`rounded-[3px] border px-1.5 py-0.5 text-[10px] ${
                     model.isDemo
@@ -481,8 +485,32 @@ export function ActivityAuditView({
           </nav>
         </div>
 
+        {server.isGenuine &&
+          (server.status === "unauthorized" || server.status === "error") && (
+            <CompactErrorBanner
+              title={
+                server.status === "unauthorized"
+                  ? "Workspace authentication required"
+                  : "Unable to load persisted activity"
+              }
+              message={server.error ?? "Server activity lookup failed."}
+              onRetry={() => void server.reload()}
+              actionLabel={server.status === "unauthorized" ? "Sign in / Import" : undefined}
+              actionHref={server.status === "unauthorized" ? "/onboarding" : undefined}
+            />
+          )}
+
+        {actionError && (
+          <CompactErrorBanner
+            title="Balance refresh failed"
+            message={actionError}
+            onRetry={() => void refreshLiveActivity()}
+          />
+        )}
+
         {/* Live Mirror / RPC Failure Banner */}
         {!model.isDemo &&
+          server.status === "ready" &&
           (activeHedera?.status === "error" ||
             activeUnichain?.status === "error" ||
             model.txFeedStatus === "error") && (
@@ -670,7 +698,7 @@ export function ActivityAuditView({
             {filteredEvents.length === 0 ? (
               <CompactEmptyState
                 icon={<Activity className="h-4 w-4 text-[#AFDDFF]" />}
-                message={`No activity events match current filters for ${workspace.name}.`}
+                message={`No activity events match current filters for ${effectiveWorkspace.name}.`}
                 actionLabel={
                   searchQuery ||
                   objectiveFilter !== "all" ||
@@ -1023,7 +1051,7 @@ export function ActivityAuditView({
               {filteredAuditRecords.length === 0 ? (
                 <CompactEmptyState
                   icon={<ShieldCheck className="h-4 w-4 text-[#AFDDFF]" />}
-                  message={`No local audit decision records exist yet for ${workspace.name}.`}
+                  message={`No local audit decision records exist yet for ${effectiveWorkspace.name}.`}
                   actionLabel="Create Objective"
                   actionHref="/app/intelligence/objectives/new"
                 />

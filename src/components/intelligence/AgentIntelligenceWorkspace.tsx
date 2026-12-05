@@ -59,17 +59,13 @@ import {
   subscribeTrustStore,
   type StoredTrustProvider,
 } from "@/lib/trust-center";
-import { inspectHederaAccount } from "@/lib/wallets/hedera-mirror";
-import { inspectUnichainAccount } from "@/lib/wallets/unichain-rpc";
+import { CompactErrorBanner, CompactLoadingSkeleton } from "@/components/ui/StatePanels";
+import { useServerTreasury } from "@/lib/use-server-treasury";
 import {
   getActiveWorkspaceSnapshot,
   subscribeWorkspaceStore,
 } from "@/lib/workspace-storage";
-import type {
-  HederaAccountInspection,
-  TreasuryWorkspace,
-  UnichainAccountInspection,
-} from "@/types/onboarding";
+import type { TreasuryWorkspace } from "@/types/onboarding";
 
 const ZERO = BigInt(0);
 const EMPTY_OBJECTIVES: StoredFinancialObjective[] = [];
@@ -114,10 +110,7 @@ export function AgentIntelligenceWorkspace() {
     () => EMPTY_PROVIDERS
   );
 
-  const [hederaInspection, setHederaInspection] =
-    useState<HederaAccountInspection | null>(null);
-  const [unichainInspection, setUnichainInspection] =
-    useState<UnichainAccountInspection | null>(null);
+  const server = useServerTreasury(workspace);
   const [selectedObjectiveId, setSelectedObjectiveId] = useState<string | null>(
     null
   );
@@ -139,29 +132,6 @@ export function AgentIntelligenceWorkspace() {
   const pendingTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!workspace || workspace.mode === "demo") return;
-    let cancelled = false;
-    const unichainAddress = workspace.externalFundingAccountAddress;
-    const unichainEnv =
-      workspace.externalFundingEnvironment ?? "unichain-sepolia";
-
-    Promise.all([
-      inspectHederaAccount(workspace.settlementAccountId, workspace.environment),
-      unichainAddress
-        ? inspectUnichainAccount(unichainAddress, unichainEnv)
-        : Promise.resolve(null),
-    ]).then(([hRes, uRes]) => {
-      if (cancelled) return;
-      setHederaInspection(hRes);
-      setUnichainInspection(uRes);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [workspace]);
-
-  useEffect(() => {
     return () => {
       if (pendingTimerRef.current !== null) {
         window.clearTimeout(pendingTimerRef.current);
@@ -169,55 +139,34 @@ export function AgentIntelligenceWorkspace() {
     };
   }, []);
 
-  const activeHederaInspection = useMemo(() => {
-    if (!workspace || !hederaInspection) return null;
-    if (
-      hederaInspection.accountId !== workspace.settlementAccountId ||
-      hederaInspection.network !== workspace.environment
-    ) {
-      return null;
-    }
-    return hederaInspection;
-  }, [hederaInspection, workspace]);
-
-  const activeUnichainInspection = useMemo(() => {
-    if (!workspace?.externalFundingAccountAddress || !unichainInspection) {
-      return null;
-    }
-    const env = workspace.externalFundingEnvironment ?? "unichain-sepolia";
-    if (
-      unichainInspection.address.toLowerCase() !==
-        workspace.externalFundingAccountAddress.toLowerCase() ||
-      unichainInspection.network !== env
-    ) {
-      return null;
-    }
-    return unichainInspection;
-  }, [unichainInspection, workspace]);
+  const effectiveWorkspace = server.isGenuine ? (server.workspace ?? workspace) : workspace;
+  const activeHederaInspection = server.isGenuine ? server.hederaInspection : null;
+  const activeUnichainInspection = server.isGenuine ? server.unichainInspection : null;
+  const effectiveObjectives = server.isGenuine ? server.objectives : storedObjectives;
 
   const model = useMemo(() => {
-    if (!workspace) return null;
+    if (!effectiveWorkspace) return null;
     return buildIntelligenceWorkspaceModel({
-      workspace,
+      workspace: effectiveWorkspace,
       wallets,
       hederaInspection: activeHederaInspection,
       unichainInspection: activeUnichainInspection,
       selectedObjectiveId: selectedObjectiveId ?? urlObjectiveId,
-      storedObjectives,
+      storedObjectives: effectiveObjectives,
       trustRevokedIdentities: getRevokedProviderIdentities(
-        workspace,
+        effectiveWorkspace,
         storedProviders
       ),
     });
   }, [
     activeHederaInspection,
     activeUnichainInspection,
+    effectiveObjectives,
+    effectiveWorkspace,
     selectedObjectiveId,
-    storedObjectives,
     storedProviders,
     urlObjectiveId,
     wallets,
-    workspace,
   ]);
 
   const cancelPendingReply = useCallback(() => {
@@ -433,6 +382,24 @@ export function AgentIntelligenceWorkspace() {
             })}
           </nav>
         </div>
+
+        {server.isGenuine && server.status === "loading" && (
+          <CompactLoadingSkeleton rows={3} label="Loading persisted objectives and treasury state..." />
+        )}
+
+        {server.isGenuine && (server.status === "unauthorized" || server.status === "error") && (
+          <CompactErrorBanner
+            title={
+              server.status === "unauthorized"
+                ? "Workspace authentication required"
+                : "Unable to load persisted workspace data"
+            }
+            message={server.error ?? "Server request failed."}
+            onRetry={() => void server.reload()}
+            actionLabel={server.status === "unauthorized" ? "Sign in / Import" : undefined}
+            actionHref={server.status === "unauthorized" ? "/onboarding" : undefined}
+          />
+        )}
 
         {/* 2. Persistent Objective Context Panel */}
         <section

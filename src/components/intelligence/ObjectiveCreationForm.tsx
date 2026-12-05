@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -17,6 +17,10 @@ import {
   Trash2,
 } from "lucide-react";
 import { PageContainer } from "@/components/app-shell/PageScaffold";
+import {
+  CompactErrorBanner,
+  CompactLoadingSkeleton,
+} from "@/components/ui/StatePanels";
 import { SECTION_TABS } from "@/lib/app-navigation";
 import { HEDERA_NETWORKS } from "@/lib/networks";
 import {
@@ -46,14 +50,18 @@ import {
   OBJECTIVE_STATUS_LABELS,
   parseBaseUnits,
 } from "@/lib/treasury-overview";
-import { inspectHederaAccount } from "@/lib/wallets/hedera-mirror";
+import type { StoredTreasuryObligation } from "@/lib/treasury-management";
+import { useServerTreasury } from "@/lib/use-server-treasury";
+import {
+  createWorkspaceObjective,
+  updateWorkspaceObjective,
+} from "@/lib/workspace-api";
 import {
   getActiveWorkspaceSnapshot,
   subscribeWorkspaceStore,
 } from "@/lib/workspace-storage";
 import type {
   AllowedExecutionNetwork,
-  HederaAccountInspection,
   SettlementAsset,
   TreasuryWorkspace,
 } from "@/types/onboarding";
@@ -80,11 +88,41 @@ export function ObjectivesDirectoryView() {
     getAllObjectivesSnapshot,
     () => EMPTY_OBJECTIVES
   );
+  const server = useServerTreasury(workspace);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
 
-  if (!workspace) return null;
+  const effectiveWorkspace = server.isGenuine ? (server.workspace ?? workspace) : workspace;
+  if (!effectiveWorkspace) return null;
 
-  const list = getObjectivesForWorkspace(workspace, allObjectives, true);
-  const hederaNet = HEDERA_NETWORKS[workspace.environment];
+  const sourceObjectives = server.isGenuine ? server.objectives : allObjectives;
+  const list = getObjectivesForWorkspace(effectiveWorkspace, sourceObjectives, true);
+  const hederaNet = HEDERA_NETWORKS[effectiveWorkspace.environment];
+
+  const handleRemoveObjective = async (item: StoredFinancialObjective) => {
+    setActionError(null);
+    if (server.isGenuine) {
+      if (!server.serverId) {
+        setActionError(server.error ?? "Workspace session not authenticated.");
+        return;
+      }
+      setCancellingId(item.id);
+      try {
+        const res = await updateWorkspaceObjective(server.serverId, item.id, {
+          status: "cancelled",
+        });
+        if ("error" in res) {
+          setActionError(res.error.message);
+          return;
+        }
+        await server.reload();
+      } finally {
+        setCancellingId(null);
+      }
+      return;
+    }
+    deleteStoredObjective(item.id);
+  };
 
   return (
     <PageContainer layout="intelligence">
@@ -98,9 +136,9 @@ export function ObjectivesDirectoryView() {
               <h1 className="mt-1.5 font-graphik text-2xl tracking-tight text-white sm:text-[28px]">
                 Financial Objectives
               </h1>
-              <p className="mt-1 text-sm text-[var(--axiom-ink-secondary)]">
-                Configured settlement goals and drafts for {workspace.name} (
-                {workspace.mode === "demo" ? "Simulation" : hederaNet.name}).
+              <p className="mt-1 text-xs text-[var(--axiom-ink-secondary)]">
+                Configured settlement goals and drafts for {effectiveWorkspace.name} (
+                {effectiveWorkspace.mode === "demo" ? "Simulation" : hederaNet.name}).
               </p>
             </div>
             <Link
@@ -135,6 +173,32 @@ export function ObjectivesDirectoryView() {
             })}
           </nav>
         </div>
+
+        {server.isGenuine && server.status === "loading" && (
+          <CompactLoadingSkeleton rows={3} label="Loading persisted objectives..." />
+        )}
+
+        {server.isGenuine &&
+          (server.status === "unauthorized" || server.status === "error") && (
+            <CompactErrorBanner
+              title={
+                server.status === "unauthorized"
+                  ? "Workspace authentication required"
+                  : "Unable to load objectives"
+              }
+              message={server.error ?? "Server authentication check failed."}
+              onRetry={() => void server.reload()}
+              actionLabel={server.status === "unauthorized" ? "Sign in / Import" : undefined}
+              actionHref={server.status === "unauthorized" ? "/onboarding" : undefined}
+            />
+          )}
+
+        {actionError && (
+          <CompactErrorBanner
+            title="Unable to cancel objective"
+            message={actionError}
+          />
+        )}
 
         {list.length === 0 ? (
           <div className="flex flex-col items-start justify-between gap-4 rounded-[6px] border border-dashed border-white/15 bg-[#0B0E11]/72 p-6 backdrop-blur-md sm:flex-row sm:items-center">
@@ -196,9 +260,10 @@ export function ObjectivesDirectoryView() {
                     </Link>
                     <button
                       type="button"
-                      onClick={() => deleteStoredObjective(item.id)}
-                      aria-label={`Remove ${item.name}`}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-[4px] border border-white/12 bg-black/50 text-white/55 hover:border-[var(--axiom-danger)]/50 hover:text-[var(--axiom-danger)]"
+                      disabled={cancellingId === item.id}
+                      onClick={() => void handleRemoveObjective(item)}
+                      aria-label={server.isGenuine ? `Cancel ${item.name}` : `Remove ${item.name}`}
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-[4px] border border-white/12 bg-black/50 text-white/55 hover:border-[var(--axiom-danger)]/50 hover:text-[var(--axiom-danger)] disabled:opacity-45"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -229,17 +294,15 @@ function isoToLocalInput(iso: string): string {
   )}:${pad(dt.getMinutes())}`;
 }
 
-export function ObjectiveCreationForm() {
-  const workspace = useSyncExternalStore<TreasuryWorkspace | null | undefined>(
-    subscribeWorkspaceStore,
-    getActiveWorkspaceSnapshot,
-    () => undefined
-  );
-  const allObjectives = useSyncExternalStore<StoredFinancialObjective[]>(
-    subscribeObjectivesStore,
-    getAllObjectivesSnapshot,
-    () => EMPTY_OBJECTIVES
-  );
+function ObjectiveFormBody({
+  workspace,
+  allObjectives,
+  server,
+}: {
+  workspace: TreasuryWorkspace;
+  allObjectives: StoredFinancialObjective[];
+  server: ReturnType<typeof useServerTreasury>;
+}) {
   const searchParams = useSearchParams();
   const draftId = searchParams.get("draft");
   const prefillName = searchParams.get("name");
@@ -247,12 +310,20 @@ export function ObjectiveCreationForm() {
   const prefillAsset = searchParams.get("asset");
   const prefillDeadline = searchParams.get("deadline");
 
-  if (!workspace) return null;
+  const effectiveWorkspace = server.isGenuine ? (server.workspace ?? workspace) : workspace;
+  const sourceObjectives = server.isGenuine ? server.objectives : allObjectives;
+  const activeObligations = useMemo(
+    () =>
+      server.isGenuine
+        ? server.obligations.filter((o) => o.status === "active")
+        : [],
+    [server.isGenuine, server.obligations]
+  );
 
   const existingDraft =
     draftId
-      ? allObjectives.find(
-          (o) => o.id === draftId && o.workspaceId === workspace.id
+      ? sourceObjectives.find(
+          (o) => o.id === draftId && o.workspaceId === effectiveWorkspace.id
         ) ?? null
       : null;
 
@@ -268,10 +339,12 @@ export function ObjectiveCreationForm() {
 
   return (
     <ObjectiveCreationInner
-      key={`${workspace.id}:${existingDraft?.id ?? initialPrefill?.name ?? "new"}`}
-      workspace={workspace}
+      key={`${effectiveWorkspace.id}:${existingDraft?.id ?? initialPrefill?.name ?? "new"}`}
+      workspace={effectiveWorkspace}
       existingDraft={existingDraft}
       initialPrefill={initialPrefill}
+      server={server}
+      activeObligations={activeObligations}
     />
   );
 }
@@ -280,11 +353,16 @@ function ObjectiveCreationInner({
   workspace,
   existingDraft,
   initialPrefill,
+  server,
+  activeObligations,
 }: {
   workspace: TreasuryWorkspace;
   existingDraft: StoredFinancialObjective | null;
   initialPrefill: ObligationPrefill | null;
+  server: ReturnType<typeof useServerTreasury>;
+  activeObligations: StoredTreasuryObligation[];
 }) {
+  const effectiveWorkspace = workspace;
   const router = useRouter();
   const hederaNet = HEDERA_NETWORKS[workspace.environment];
   const hasUnichain = Boolean(workspace.externalFundingAccountAddress);
@@ -385,21 +463,14 @@ function ObjectiveCreationInner({
   const [errors, setErrors] = useState<string[]>([]);
   const [draftSavedNotice, setDraftSavedNotice] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [hederaInspection, setHederaInspection] =
-    useState<HederaAccountInspection | null>(null);
+  const [amountInterpretation, setAmountInterpretation] = useState<
+    "target_total_balance" | "additional_amount"
+  >("target_total_balance");
+  const [associatedObligationIds, setAssociatedObligationIds] = useState<
+    string[]
+  >([]);
 
-  useEffect(() => {
-    if (workspace.mode === "demo") return;
-    let cancelled = false;
-    inspectHederaAccount(workspace.settlementAccountId, workspace.environment).then(
-      (res) => {
-        if (!cancelled) setHederaInspection(res);
-      }
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [workspace.environment, workspace.mode, workspace.settlementAccountId]);
+  const hederaInspection = server.isGenuine ? server.hederaInspection : null;
 
   const previewDeadlineIso = useMemo(
     () => computeDeadlineIsoFromPreset(deadlinePreset, customDeadline, referenceNowMs),
@@ -413,23 +484,33 @@ function ObjectiveCreationInner({
 
   // Eligible finalized Hedera balance matching selected settlement asset
   const eligibleHederaBaseUnits = useMemo<bigint | null>(() => {
-    if (workspace.mode === "demo") {
+    if (effectiveWorkspace.mode === "demo") {
       return asset === "HBAR" ? BigInt(142_050_000_000) : BigInt(20_000_000);
     }
     if (hederaInspection?.status !== "ready") return null;
     return asset === "HBAR"
       ? parseBaseUnits(hederaInspection.hbarTinybars)
       : parseBaseUnits(hederaInspection.usdcBaseUnits);
-  }, [asset, hederaInspection, workspace.mode]);
+  }, [asset, effectiveWorkspace.mode, hederaInspection]);
+
+  const effectiveTargetBaseUnits = useMemo<bigint | null>(() => {
+    if (targetBaseUnits === null) return null;
+    if (amountInterpretation === "additional_amount") {
+      return eligibleHederaBaseUnits !== null
+        ? eligibleHederaBaseUnits + targetBaseUnits
+        : targetBaseUnits;
+    }
+    return targetBaseUnits;
+  }, [amountInterpretation, eligibleHederaBaseUnits, targetBaseUnits]);
 
   const fundingGapBaseUnits = useMemo(
     () =>
       computeLiquidityShortfallMicro({
         availableMicro: eligibleHederaBaseUnits,
         reservedMicro: ZERO,
-        obligationsMicro: targetBaseUnits,
+        obligationsMicro: effectiveTargetBaseUnits,
       }),
-    [eligibleHederaBaseUnits, targetBaseUnits]
+    [effectiveTargetBaseUnits, eligibleHederaBaseUnits]
   );
 
   function handleExtract() {
@@ -462,7 +543,7 @@ function ObjectiveCreationInner({
       maxSlippageBps: Math.max(0, Number(maxSlippageBps) || 50),
       minTreasuryReserveUsdc: Math.max(0, Number(minReserveUsdc) || 0),
       allowCrossChainFunding: allowCrossChain && workspaceAllowsCrossChain,
-      requireHumanApproval: workspace.policy.requireHumanApproval
+      requireHumanApproval: effectiveWorkspace.policy.requireHumanApproval
         ? true
         : requireApproval,
       allowedFundingSources:
@@ -474,7 +555,7 @@ function ObjectiveCreationInner({
     };
   }
 
-  function handleSave(isDraft: boolean) {
+  async function handleSave(isDraft: boolean) {
     if (isSubmitting) return;
     if (!isDraft && !extractionConfirmed) {
       setErrors(["Please confirm extracted parameters before creating the objective."]);
@@ -493,7 +574,7 @@ function ObjectiveCreationInner({
       (isDraft ? `Draft ${targetAmount || "0"} ${asset}` : "");
 
     const validationErrors = validateObjectiveSubmission({
-      workspace,
+      workspace: effectiveWorkspace,
       name: resolvedName,
       targetAmount,
       asset,
@@ -515,15 +596,70 @@ function ObjectiveCreationInner({
     setErrors([]);
     setDraftSavedNotice(null);
 
+    if (server.isGenuine) {
+      if (!server.serverId) {
+        setIsSubmitting(false);
+        setErrors([server.error ?? "Workspace session not authenticated."]);
+        return;
+      }
+      try {
+        const res = existingDraft
+          ? await updateWorkspaceObjective(server.serverId, existingDraft.id, {
+              name: resolvedName,
+              description: promptText.trim(),
+              destinationAccountId: effectiveWorkspace.settlementAccountId,
+              asset,
+              targetAmount: baseUnits.toString(),
+              amountInterpretation,
+              deadlinePreset,
+              deadline: deadlineIso,
+              constraints,
+              status: isDraft ? "draft" : "created",
+            })
+          : await createWorkspaceObjective(server.serverId, {
+              prompt: promptText.trim() || undefined,
+              name: resolvedName,
+              description: promptText.trim(),
+              destinationAccountId: effectiveWorkspace.settlementAccountId,
+              asset,
+              targetAmount: baseUnits.toString(),
+              amountInterpretation,
+              associatedObligationIds:
+                associatedObligationIds.length > 0
+                  ? associatedObligationIds
+                  : undefined,
+              deadlinePreset,
+              deadline: deadlineIso,
+              constraints,
+              status: isDraft ? "draft" : "created",
+            });
+        if ("error" in res) {
+          setErrors([res.error.message]);
+          return;
+        }
+        if (isDraft) {
+          await server.reload();
+          setDraftSavedNotice("Draft saved to workspace.");
+          return;
+        }
+        router.push(
+          `/app/intelligence?objective=${encodeURIComponent(res.data.id)}`
+        );
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
+
     const nowIso = new Date(nowMs).toISOString();
     const record: StoredFinancialObjective = {
       id: existingDraft?.id ?? generateObjectiveId(),
-      workspaceId: workspace.id,
+      workspaceId: effectiveWorkspace.id,
       name: resolvedName,
       description: promptText.trim(),
       objectiveType: "target_settlement_balance",
-      settlementNetwork: workspace.environment,
-      settlementAccountId: workspace.settlementAccountId,
+      settlementNetwork: effectiveWorkspace.environment,
+      settlementAccountId: effectiveWorkspace.settlementAccountId,
       asset,
       targetAmountBaseUnits: baseUnits.toString(),
       targetAmountFormatted: targetAmount.trim(),
@@ -531,8 +667,8 @@ function ObjectiveCreationInner({
       deadlineIso,
       constraints,
       status: isDraft ? "draft" : "created",
-      mode: workspace.mode,
-      environment: workspace.environment,
+      mode: effectiveWorkspace.mode,
+      environment: effectiveWorkspace.environment,
       createdAt: existingDraft?.createdAt ?? nowIso,
       updatedAt: nowIso,
     };
@@ -559,7 +695,7 @@ function ObjectiveCreationInner({
 
   function formatAssetValue(units: bigint | null): string {
     if (units === null) {
-      return workspace.mode !== "demo" && !hederaInspection
+      return effectiveWorkspace.mode !== "demo" && !hederaInspection
         ? "Querying..."
         : "Unavailable";
     }
@@ -724,6 +860,71 @@ function ObjectiveCreationInner({
                     <option value="HBAR">HBAR (Native Hedera)</option>
                   </select>
                 </div>
+
+                <div className="sm:col-span-2">
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="font-manrope text-xs text-white/80">
+                      Amount Interpretation
+                    </span>
+                    <div className="inline-flex rounded-[4px] border border-white/12 bg-black/55 p-0.5 font-mono-tabular text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => setAmountInterpretation("target_total_balance")}
+                        className={`rounded-[3px] px-2 py-0.5 ${
+                          amountInterpretation === "target_total_balance"
+                            ? "bg-[#AFDDFF] text-black font-medium"
+                            : "text-white/70 hover:text-white"
+                        }`}
+                      >
+                        Target total balance
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAmountInterpretation("additional_amount")}
+                        className={`rounded-[3px] px-2 py-0.5 ${
+                          amountInterpretation === "additional_amount"
+                            ? "bg-[#AFDDFF] text-black font-medium"
+                            : "text-white/70 hover:text-white"
+                        }`}
+                      >
+                        Additional amount
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {activeObligations.length > 0 && (
+                  <div className="sm:col-span-2">
+                    <div className="mb-1 font-manrope text-xs text-white/80">
+                      Associate Active Obligations (Optional)
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {activeObligations.map((obl) => {
+                        const selected = associatedObligationIds.includes(obl.id);
+                        return (
+                          <button
+                            key={obl.id}
+                            type="button"
+                            onClick={() =>
+                              setAssociatedObligationIds((prev) =>
+                                prev.includes(obl.id)
+                                  ? prev.filter((id) => id !== obl.id)
+                                  : [...prev, obl.id]
+                              )
+                            }
+                            className={`rounded-[3px] border px-2 py-1 font-mono-tabular text-[10px] ${
+                              selected
+                                ? "border-[#AFDDFF] bg-[#AFDDFF]/15 text-[#AFDDFF]"
+                                : "border-white/12 bg-black/45 text-white/70 hover:text-white"
+                            }`}
+                          >
+                            {obl.name} ({obl.amountFormatted} {obl.asset})
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 <div>
                   <div className="mb-1 font-manrope text-xs text-white/80">
@@ -1040,7 +1241,7 @@ function ObjectiveCreationInner({
                     Target Settlement Balance
                   </dt>
                   <dd className="font-mono-tabular font-semibold text-white">
-                    {formatAssetValue(targetBaseUnits)}
+                    {formatAssetValue(effectiveTargetBaseUnits)}
                   </dd>
                 </div>
                 <div className="flex items-center justify-between gap-2">
@@ -1135,7 +1336,7 @@ function ObjectiveCreationInner({
                 <button
                   type="button"
                   disabled={isSubmitting}
-                  onClick={() => handleSave(true)}
+                  onClick={() => void handleSave(true)}
                   className="inline-flex min-h-[40px] flex-1 items-center justify-center rounded-[4px] border border-white/15 bg-black/55 px-4 font-manrope text-xs font-medium text-white hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF] disabled:opacity-50"
                 >
                   Save Draft
@@ -1143,7 +1344,7 @@ function ObjectiveCreationInner({
                 <button
                   type="button"
                   disabled={isSubmitting}
-                  onClick={() => handleSave(false)}
+                  onClick={() => void handleSave(false)}
                   className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-[4px] bg-[#AFDDFF] px-4 font-manrope text-xs font-medium text-black hover:bg-[#c8e8ff] disabled:opacity-50"
                 >
                   <ShieldCheck className="h-3.5 w-3.5" />
@@ -1155,5 +1356,55 @@ function ObjectiveCreationInner({
         </div>
       </div>
     </PageContainer>
+  );
+}
+
+export function ObjectiveCreationForm() {
+  const workspace = useSyncExternalStore<TreasuryWorkspace | null | undefined>(
+    subscribeWorkspaceStore,
+    getActiveWorkspaceSnapshot,
+    () => undefined
+  );
+  const allObjectives = useSyncExternalStore<StoredFinancialObjective[]>(
+    subscribeObjectivesStore,
+    getAllObjectivesSnapshot,
+    () => EMPTY_OBJECTIVES
+  );
+  const server = useServerTreasury(workspace);
+
+  if (workspace === undefined || (server.isGenuine && server.status === "loading")) {
+    return (
+      <PageContainer layout="intelligence">
+        <CompactLoadingSkeleton rows={4} label="Loading objective configuration..." />
+      </PageContainer>
+    );
+  }
+
+  if (!workspace) return null;
+
+  if (server.isGenuine && (server.status === "unauthorized" || server.status === "error")) {
+    return (
+      <PageContainer layout="intelligence">
+        <CompactErrorBanner
+          title={
+            server.status === "unauthorized"
+              ? "Workspace authentication required"
+              : "Unable to load workspace policy"
+          }
+          message={server.error ?? "Server authentication check failed."}
+          onRetry={() => void server.reload()}
+          actionLabel={server.status === "unauthorized" ? "Sign in / Import" : undefined}
+          actionHref={server.status === "unauthorized" ? "/onboarding" : undefined}
+        />
+      </PageContainer>
+    );
+  }
+
+  return (
+    <ObjectiveFormBody
+      workspace={workspace}
+      allObjectives={allObjectives}
+      server={server}
+    />
   );
 }

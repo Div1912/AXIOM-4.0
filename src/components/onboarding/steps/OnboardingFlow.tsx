@@ -15,6 +15,7 @@ import { WelcomeStep } from "@/components/onboarding/steps/WelcomeStep";
 import { apiRequest } from "@/lib/supabase";
 import { inspectHederaAccount } from "@/lib/wallets/hedera-mirror";
 import { inspectUnichainAccount } from "@/lib/wallets/unichain-rpc";
+import { rememberServerWorkspaceId } from "@/lib/workspace-api";
 import {
   DEFAULT_FINANCIAL_POLICY,
   generateWorkspaceId,
@@ -97,6 +98,7 @@ function OnboardingWizard({
   const router = useRouter();
   const {
     wallets,
+    auth,
     accountChangeNotice,
     dismissAccountChangeNotice,
     clearEvmError,
@@ -525,6 +527,9 @@ function OnboardingWizard({
       setCompleteError(null);
       const res = await importWorkspace(workspace);
       if ("error" in res) return setCompleteError(res.error.message);
+      if (auth.session?.user.userId) {
+        rememberServerWorkspaceId(auth.session.user.userId, workspace.id, res.data.workspace.id);
+      }
     }
     upsertWorkspace(workspace);
     router.push("/app/overview");

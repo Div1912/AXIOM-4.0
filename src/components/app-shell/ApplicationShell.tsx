@@ -16,6 +16,7 @@ import { OnboardingSnowBackdrop } from "@/components/onboarding/OnboardingSnowBa
 import { WalletConnectionDialog } from "@/components/onboarding/WalletConnectionDialog";
 import { useWallets } from "@/components/providers/WalletProvider";
 import { apiRequest } from "@/lib/supabase";
+import { rememberServerWorkspaceId, type ServerWorkspaceEntry } from "@/lib/workspace-api";
 import {
   getActiveWorkspaceSnapshot,
   getWorkspacesSnapshot,
@@ -95,9 +96,22 @@ export function ApplicationShell({ children }: { children: ReactNode }) {
   const authorizedIds = sessionUserId && authorizedState?.userId === sessionUserId ? authorizedState.ids : null;
   useEffect(() => {
     if (!sessionUserId) return;
-    void apiRequest<TreasuryWorkspace[]>("/api/workspaces").then((res) =>
-      setAuthorizedState("data" in res ? { userId: sessionUserId, ids: res.data.map((w) => w.id) } : null)
-    );
+    void apiRequest<ServerWorkspaceEntry[]>("/api/workspaces?view=records").then((res) => {
+      if (!("data" in res)) {
+        setAuthorizedState(null);
+        return;
+      }
+      const ids: string[] = [];
+      for (const w of res.data) {
+        rememberServerWorkspaceId(sessionUserId, w.id, w.id);
+        ids.push(w.id);
+        if (w.importRef) {
+          rememberServerWorkspaceId(sessionUserId, w.importRef, w.id);
+          ids.push(w.importRef);
+        }
+      }
+      setAuthorizedState({ userId: sessionUserId, ids });
+    });
   }, [sessionUserId]);
 
   if (workspace === undefined || workspace === null) {
@@ -181,9 +195,10 @@ export function ApplicationShell({ children }: { children: ReactNode }) {
                     const res = await importWorkspace(workspace);
                     setImportError("error" in res ? res.error.message : null);
                     if (!("error" in res) && sessionUserId) {
+                      rememberServerWorkspaceId(sessionUserId, workspace.id, res.data.workspace.id);
                       setAuthorizedState((prev) => ({
                         userId: sessionUserId,
-                        ids: [...(prev?.userId === sessionUserId ? prev.ids : []), workspace.id],
+                        ids: [...(prev?.userId === sessionUserId ? prev.ids : []), workspace.id, res.data.workspace.id],
                       }));
                     }
                   }}

@@ -70,7 +70,9 @@ export interface WalletRecord extends Owned {
   network: NetworkId;
   address: string;
   role: "settlement" | "funding" | "read_only";
+  label?: string | null;
   ownershipVerifiedAt: IsoTimestamp | null;
+  disabledAt?: IsoTimestamp | null;
 }
 
 export interface AssetSnapshotRecord extends Owned {
@@ -91,7 +93,63 @@ export interface ObligationRecord extends Owned {
   destinationAccountId: string;
   deadline: IsoTimestamp;
   status: "active" | "settled" | "cancelled";
+  objectiveId?: string | null;
   updatedAt: IsoTimestamp;
+}
+
+export interface TreasuryAssetObservation {
+  walletId: string;
+  walletAddress: string;
+  walletRole: "settlement" | "funding" | "read_only";
+  network: NetworkId;
+  assetId: string;
+  symbol: string;
+  decimals: number;
+  amount: BaseUnits | null;
+  valuationUsd: string | null;
+  valuationBasis: "usdc_par" | "unpriced";
+  source: "mirror_node" | "rpc" | null;
+  observedAt: IsoTimestamp | null;
+  stale: boolean;
+  availability: "ready" | "stale" | "unavailable";
+  reservedAmount: BaseUnits;
+  committedAmount: BaseUnits;
+  inFlightAmount: BaseUnits;
+  finalizedAfterObservationAmount: BaseUnits;
+  availableAmount: BaseUnits | null;
+}
+
+export interface TreasurySummary {
+  workspace: WorkspaceRecord;
+  policy: FinancialPolicyRecord;
+  wallets: WalletRecord[];
+  assets: TreasuryAssetObservation[];
+  obligations: ObligationRecord[];
+  objectives: ObjectiveRecord[];
+  allocations: CapitalAllocationRecord[];
+  calculationInputs: {
+    snapshotMaxAgeMinutes: number;
+    evaluatedAt: IsoTimestamp;
+    policyVersion: number;
+    settlementAssetId: string;
+    settlementDecimals: number;
+    observationStatus: "ready" | "stale" | "partial" | "unavailable";
+    observationErrors: string[];
+  };
+  metrics: {
+    totalValuationUsd: string | null;
+    valuationPartial: boolean;
+    observedSettlementBalance: BaseUnits | null;
+    settlementBalanceStale: boolean;
+    reservedCapital: BaseUnits;
+    committedCapital: BaseUnits;
+    inFlightCapital: BaseUnits;
+    availableSettlementLiquidity: BaseUnits | null;
+    outstandingObligationsTotal: BaseUnits;
+    projectedShortfall: BaseUnits | null;
+    externalLiquidityUsd: string;
+    objectiveShortfalls: Record<string, BaseUnits | null>;
+  };
 }
 
 /** USDC limits in base units (6 decimals). */

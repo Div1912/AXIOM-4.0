@@ -21,6 +21,10 @@ import {
 import { PageContainer } from "@/components/app-shell/PageScaffold";
 import { WalletConnectionDialog } from "@/components/onboarding/WalletConnectionDialog";
 import { useWallets } from "@/components/providers/WalletProvider";
+import {
+  CompactErrorBanner,
+  CompactLoadingSkeleton,
+} from "@/components/ui/StatePanels";
 import { HEDERA_NETWORKS } from "@/lib/networks";
 import {
   appendPolicyHistoryRecords,
@@ -42,6 +46,12 @@ import {
   type SettingsTabKey,
 } from "@/lib/settings-model";
 import { formatObjectiveDeadline } from "@/lib/treasury-overview";
+import { useServerTreasury } from "@/lib/use-server-treasury";
+import {
+  addWorkspaceWallet,
+  createWorkspacePolicy,
+  updateWorkspaceMetadata,
+} from "@/lib/workspace-api";
 import {
   getActiveWorkspaceSnapshot,
   subscribeWorkspaceStore,
@@ -97,17 +107,49 @@ export function SettingsView() {
     getAllPolicyHistorySnapshot,
     () => EMPTY_HISTORY
   );
+  const server = useServerTreasury(workspace, { includePolicies: true });
+
+  if (workspace === undefined || (server.isGenuine && server.status === "loading")) {
+    return (
+      <PageContainer layout="management">
+        <CompactLoadingSkeleton rows={4} label="Loading workspace policy settings..." />
+      </PageContainer>
+    );
+  }
 
   if (!workspace) return null;
 
+  if (server.isGenuine && (server.status === "unauthorized" || server.status === "error")) {
+    return (
+      <PageContainer layout="management">
+        <CompactErrorBanner
+          title={
+            server.status === "unauthorized"
+              ? "Workspace authentication required"
+              : "Unable to load persisted settings"
+          }
+          message={server.error ?? "Server authentication check failed."}
+          onRetry={() => void server.reload()}
+          actionLabel={server.status === "unauthorized" ? "Sign in / Import" : undefined}
+          actionHref={server.status === "unauthorized" ? "/onboarding" : undefined}
+        />
+      </PageContainer>
+    );
+  }
+
+  const effectiveWorkspace = server.isGenuine ? (server.workspace ?? workspace) : workspace;
+  const effectiveHistory = server.isGenuine ? server.policyHistory : history;
+  const activePolicyVersion = server.policyVersions[0]?.version ?? 0;
+
   return (
     <SettingsInner
-      key={`${workspace.id}:${workspace.updatedAt}`}
-      workspace={workspace}
+      key={`${effectiveWorkspace.id}:${activePolicyVersion}:${effectiveWorkspace.updatedAt}`}
+      workspace={effectiveWorkspace}
       prefs={prefs}
       sidebarCollapsed={sidebarCollapsed}
-      history={history}
+      history={effectiveHistory}
       wallets={wallets}
+      server={server}
     />
   );
 }
@@ -118,12 +160,14 @@ function SettingsInner({
   sidebarCollapsed,
   history,
   wallets,
+  server,
 }: {
   workspace: TreasuryWorkspace;
   prefs: AppPreferences;
   sidebarCollapsed: boolean;
   history: PolicyChangeRecord[];
   wallets: ReturnType<typeof useWallets>["wallets"];
+  server: ReturnType<typeof useServerTreasury>;
 }) {
   const [activeTab, setActiveTab] = useState<SettingsTabKey>("policies");
   const [draft, setDraft] = useState<SettingsDraft>(() =>
@@ -134,6 +178,7 @@ function SettingsInner({
   const [confirmSensitive, setConfirmSensitive] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [walletDialogOpen, setWalletDialogOpen] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
 
   const baselineDraft = useMemo(
     () => createSettingsDraft(workspace, prefs, sidebarCollapsed),
@@ -166,7 +211,8 @@ function SettingsInner({
     [history, workspace.environment, workspace.id, workspace.mode]
   );
 
-  const commitSave = (bypassConfirm = false) => {
+  const commitSave = async (bypassConfirm = false) => {
+    if (isSaving) return;
     setStatusNotice(null);
     const validationErrs = validateSettingsDraft(draft);
     if (validationErrs.length > 0) {
@@ -184,13 +230,81 @@ function SettingsInner({
 
     if (!bypassConfirm && weakenedGuard) {
       setConfirmSensitive(
-        "You modified security boundaries (human approval, cross-chain access, x402 billing, or settlement account/environment). Changes save locally and require independent backend enforcement before execution."
+        server.isGenuine
+          ? "You modified security boundaries (human approval, cross-chain access, or x402 billing). A new immutable policy version will be persisted and enforced prior to any execution."
+          : "You modified security boundaries (human approval, cross-chain access, x402 billing, or settlement account/environment). Changes save locally and require independent backend enforcement before execution."
       );
       return;
     }
 
     const { nextWorkspace, nextPrefs, changes, envOrAccountChanged } =
       buildNextWorkspaceFromDraft(workspace, draft);
+
+    if (server.isGenuine) {
+      if (!server.serverId) {
+        setErrors([server.error ?? "Workspace session not authenticated."]);
+        return;
+      }
+      setIsSaving(true);
+      try {
+        const metadataChanged =
+          nextWorkspace.name !== workspace.name ||
+          nextWorkspace.defaultSettlementAsset !== workspace.defaultSettlementAsset ||
+          nextWorkspace.displayCurrency !== workspace.displayCurrency;
+        if (metadataChanged) {
+          const metaRes = await updateWorkspaceMetadata(server.serverId, {
+            name: nextWorkspace.name,
+            settlementAsset: nextWorkspace.defaultSettlementAsset,
+            displayCurrency: nextWorkspace.displayCurrency,
+          });
+          if ("error" in metaRes) {
+            setErrors([metaRes.error.message]);
+            return;
+          }
+        }
+
+        const safePolicy = {
+          ...nextWorkspace.policy,
+          delegatedExecutionRequested: false,
+        };
+        const policyChanged =
+          JSON.stringify(safePolicy) !== JSON.stringify(workspace.policy);
+        if (policyChanged) {
+          const polRes = await createWorkspacePolicy(server.serverId, safePolicy);
+          if ("error" in polRes) {
+            setErrors([polRes.error.message]);
+            return;
+          }
+        }
+
+        const nextExt = (nextWorkspace.externalFundingAccountAddress ?? "").trim();
+        const prevExt = (workspace.externalFundingAccountAddress ?? "").trim();
+        if (nextExt && nextExt.toLowerCase() !== prevExt.toLowerCase()) {
+          const walRes = await addWorkspaceWallet(server.serverId, {
+            network: nextWorkspace.externalFundingEnvironment ?? "unichain-sepolia",
+            address: nextExt,
+            role: "read_only",
+          });
+          if ("error" in walRes) {
+            setErrors([walRes.error.message]);
+            return;
+          }
+        }
+
+        saveAppPreferences(nextPrefs);
+        if (draft.sidebarCollapsed !== sidebarCollapsed) {
+          setSidebarCollapsedPref(draft.sidebarCollapsed);
+        }
+        setConfirmSensitive(null);
+        await server.reload();
+        setStatusNotice(
+          "Saved persisted policy and workspace settings — backend enforcement applies prior to any execution."
+        );
+      } finally {
+        setIsSaving(false);
+      }
+      return;
+    }
 
     upsertWorkspace(nextWorkspace);
     saveAppPreferences(nextPrefs);
@@ -264,7 +378,7 @@ function SettingsInner({
             <div className="flex shrink-0 flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={!isDirty}
+                disabled={!isDirty || isSaving}
                 onClick={handleDiscard}
                 className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[4px] border border-white/15 bg-black/55 px-3 font-manrope text-xs font-medium text-white hover:border-white/35 disabled:opacity-45"
               >
@@ -273,12 +387,12 @@ function SettingsInner({
               </button>
               <button
                 type="button"
-                disabled={!isDirty}
-                onClick={() => commitSave(false)}
+                disabled={!isDirty || isSaving}
+                onClick={() => void commitSave(false)}
                 className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[4px] bg-[#AFDDFF] px-3.5 font-manrope text-xs font-medium text-black hover:bg-[#c8e8ff] disabled:opacity-45"
               >
                 <Save className="h-3.5 w-3.5" />
-                Save Changes
+                {isSaving ? "Saving..." : "Save Changes"}
               </button>
             </div>
           </div>
@@ -356,8 +470,9 @@ function SettingsInner({
               </button>
               <button
                 type="button"
-                onClick={() => commitSave(true)}
-                className="rounded-[4px] bg-[#AFDDFF] px-3 py-1.5 font-medium text-black"
+                disabled={isSaving}
+                onClick={() => void commitSave(true)}
+                className="rounded-[4px] bg-[#AFDDFF] px-3 py-1.5 font-medium text-black disabled:opacity-50"
               >
                 Confirm &amp; Save
               </button>
@@ -882,10 +997,11 @@ function SettingsInner({
 
               <div>
                 <label className="mb-1 block font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
-                  Primary Hedera Settlement Account
+                  Primary Hedera Settlement Account{server.isGenuine ? " (Bound)" : ""}
                 </label>
                 <input
                   type="text"
+                  disabled={server.isGenuine}
                   value={draft.settlementAccountId}
                   onChange={(e) =>
                     setDraft((d) => ({
@@ -893,7 +1009,7 @@ function SettingsInner({
                       settlementAccountId: e.target.value,
                     }))
                   }
-                  className="w-full rounded-[4px] border border-white/15 bg-black/60 px-3 py-2 font-mono-tabular text-white focus:border-[#AFDDFF] focus:outline-none"
+                  className="w-full rounded-[4px] border border-white/15 bg-black/60 px-3 py-2 font-mono-tabular text-white focus:border-[#AFDDFF] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
                 />
               </div>
 
@@ -917,9 +1033,10 @@ function SettingsInner({
 
               <div>
                 <label className="mb-1 block font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
-                  Hedera Environment
+                  Hedera Environment{server.isGenuine ? " (Immutable)" : ""}
                 </label>
                 <select
+                  disabled={server.isGenuine}
                   value={draft.environment}
                   onChange={(e) =>
                     setDraft((d) => ({
@@ -927,7 +1044,7 @@ function SettingsInner({
                       environment: e.target.value as HederaEnvironment,
                     }))
                   }
-                  className="w-full rounded-[4px] border border-white/15 bg-black/60 px-3 py-2 text-white"
+                  className="w-full rounded-[4px] border border-white/15 bg-black/60 px-3 py-2 text-white disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   <option value="testnet">Hedera Testnet</option>
                   <option value="mainnet">Hedera Mainnet</option>

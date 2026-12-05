@@ -1,0 +1,361 @@
+import { HEDERA_NETWORKS } from "@/lib/networks";
+import { assetDecimals, type ObjectiveConstraints, type StoredFinancialObjective } from "@/lib/objectives";
+import type { PolicyChangeRecord } from "@/lib/settings-model";
+import { apiRequest } from "@/lib/supabase";
+import type { StoredTreasuryObligation } from "@/lib/treasury-management";
+import { formatIntegerTokenUnits } from "@/lib/treasury-overview";
+import type { HederaTransactionFeed } from "@/lib/wallets/hedera-mirror";
+import type {
+  AgentEventRecord,
+  AuditRecord,
+  FinancialPolicyRecord,
+  NetworkId,
+  ObjectiveRecord,
+  ObligationRecord,
+  TreasurySummary,
+  WalletRecord,
+  WorkspaceRecord,
+} from "@/types/finance";
+import type {
+  DisplayCurrency,
+  FinancialPolicy,
+  HederaAccountInspection,
+  SettlementAsset,
+  TreasuryWorkspace,
+  UnichainAccountInspection,
+} from "@/types/onboarding";
+
+export interface ServerWorkspaceEntry extends WorkspaceRecord {
+  role: string;
+  importRef?: string | null;
+}
+
+export interface WorkspaceActivityResponse {
+  events: AgentEventRecord[];
+  auditRecords: AuditRecord[];
+  policyHistory: FinancialPolicyRecord[];
+  transactions: HederaTransactionFeed | null;
+}
+
+const serverIdCache = new Map<string, string>();
+let cacheOwnerUserId: string | null = null;
+
+export function clearServerWorkspaceIdCache(): void {
+  serverIdCache.clear();
+  cacheOwnerUserId = null;
+}
+
+export function rememberServerWorkspaceId(userId: string, localOrServerId: string, serverId: string): void {
+  if (cacheOwnerUserId && cacheOwnerUserId !== userId) {
+    serverIdCache.clear();
+  }
+  cacheOwnerUserId = userId;
+  serverIdCache.set(localOrServerId, serverId);
+  serverIdCache.set(serverId, serverId);
+}
+
+export async function resolveServerWorkspaceId(
+  workspace: TreasuryWorkspace,
+  userId: string
+): Promise<string | null> {
+  if (workspace.mode === "demo") return null;
+  if (cacheOwnerUserId !== userId) {
+    serverIdCache.clear();
+    cacheOwnerUserId = userId;
+  }
+  const cached = serverIdCache.get(workspace.id);
+  if (cached) return cached;
+
+  const res = await apiRequest<ServerWorkspaceEntry[]>("/api/workspaces?view=records");
+  if (!("data" in res)) return null;
+  for (const row of res.data) {
+    rememberServerWorkspaceId(userId, row.id, row.id);
+    if (row.importRef) rememberServerWorkspaceId(userId, row.importRef, row.id);
+  }
+  return serverIdCache.get(workspace.id) ?? null;
+}
+
+export const fetchTreasurySummary = (serverId: string, refresh = false) =>
+  apiRequest<TreasurySummary>(`/api/workspaces/${serverId}/treasury${refresh ? "?refresh=1" : ""}`);
+
+export const refreshTreasuryBalances = (serverId: string) =>
+  apiRequest<{ summary: TreasurySummary; snapshotsRecorded: number; observationErrors: string[] }>(
+    `/api/workspaces/${serverId}/treasury`,
+    {},
+    "POST"
+  );
+
+export const fetchWorkspaceWallets = (serverId: string) =>
+  apiRequest<WalletRecord[]>(`/api/workspaces/${serverId}/wallets`);
+
+export const addWorkspaceWallet = (
+  serverId: string,
+  body: { network: NetworkId; address: string; role: WalletRecord["role"]; label?: string }
+) => apiRequest<WalletRecord>(`/api/workspaces/${serverId}/wallets`, body, "POST");
+
+export const updateWorkspaceWallet = (
+  serverId: string,
+  body: { walletId: string; role?: WalletRecord["role"]; label?: string | null; disabled?: boolean }
+) => apiRequest<WalletRecord>(`/api/workspaces/${serverId}/wallets`, body, "PATCH");
+
+export const createWorkspaceObligation = (
+  serverId: string,
+  body: { name: string; asset: SettlementAsset; amount: string; destinationAccountId: string; deadline: string; objectiveId?: string | null }
+) => apiRequest<ObligationRecord>(`/api/workspaces/${serverId}/obligations`, body, "POST");
+
+export const updateWorkspaceObligation = (
+  serverId: string,
+  obligationId: string,
+  body: {
+    name?: string;
+    asset?: SettlementAsset;
+    amount?: string;
+    destinationAccountId?: string;
+    deadline?: string;
+    objectiveId?: string | null;
+    status?: "active" | "settled" | "cancelled";
+  }
+) => apiRequest<ObligationRecord>(`/api/workspaces/${serverId}/obligations/${obligationId}`, body, "PATCH");
+
+export const createWorkspaceObjective = (
+  serverId: string,
+  body: {
+    prompt?: string;
+    name?: string;
+    description?: string;
+    destinationAccountId: string;
+    asset: SettlementAsset;
+    targetAmount: string;
+    amountInterpretation?: "target_total_balance" | "additional_amount";
+    associatedObligationIds?: string[];
+    deadlinePreset?: string;
+    deadline: string;
+    constraints: ObjectiveConstraints;
+    status?: "draft" | "created";
+  }
+) => apiRequest<ObjectiveRecord>(`/api/workspaces/${serverId}/objectives`, body, "POST");
+
+export const updateWorkspaceObjective = (
+  serverId: string,
+  objectiveId: string,
+  body: Record<string, unknown>
+) => apiRequest<ObjectiveRecord>(`/api/workspaces/${serverId}/objectives/${objectiveId}`, body, "PATCH");
+
+export const createWorkspacePolicy = (serverId: string, policy: FinancialPolicy) =>
+  apiRequest<FinancialPolicyRecord>(`/api/workspaces/${serverId}/policies`, { policy }, "POST");
+
+export const updateWorkspaceMetadata = (
+  serverId: string,
+  patch: { name?: string; settlementAsset?: SettlementAsset; displayCurrency?: DisplayCurrency }
+) => apiRequest<WorkspaceRecord>(`/api/workspaces/${serverId}`, patch, "PATCH");
+
+export const fetchWorkspaceActivity = (serverId: string) =>
+  apiRequest<WorkspaceActivityResponse>(`/api/workspaces/${serverId}/activity`);
+
+// Adapters converting authoritative Postgres records into existing frontend view-model inputs ----------
+
+export function toStoredObjective(workspace: TreasuryWorkspace, rec: ObjectiveRecord): StoredFinancialObjective {
+  const asset: SettlementAsset = rec.assetId === "HBAR" ? "HBAR" : "USDC";
+  const dec = assetDecimals(asset);
+  const c = (rec.constraints ?? {}) as Record<string, unknown>;
+  const policyMicro = (v: string | null) => (v ? Number(BigInt(v)) / 1e6 : 0);
+  return {
+    id: rec.id,
+    workspaceId: workspace.id,
+    name: rec.name,
+    description: rec.description,
+    objectiveType: "target_settlement_balance",
+    settlementNetwork: workspace.environment,
+    settlementAccountId: rec.destinationAccountId,
+    asset,
+    targetAmountBaseUnits: rec.targetAmount,
+    targetAmountFormatted: formatIntegerTokenUnits(BigInt(rec.targetAmount), dec, dec).replace(/,/g, ""),
+    deadlinePreset: (c.deadlinePreset as StoredFinancialObjective["deadlinePreset"]) ?? "custom",
+    deadlineIso: rec.deadline,
+    constraints: {
+      maxExecutionCostUsdc: policyMicro(rec.maxExecutionCostUsdc),
+      maxIntelligenceBudgetUsdc: policyMicro(rec.maxIntelligenceBudgetUsdc),
+      maxCapitalExpenditureUsdc: policyMicro(rec.maxCapitalExpenditureUsdc),
+      maxSlippageBps: rec.maxSlippageBps,
+      minTreasuryReserveUsdc: policyMicro(rec.minTreasuryReserveUsdc),
+      allowCrossChainFunding: Boolean(c.allowCrossChainFunding),
+      requireHumanApproval: Boolean(c.requireHumanApproval ?? true),
+      allowedFundingSources: (c.allowedFundingSources as ObjectiveConstraints["allowedFundingSources"]) ?? ["hedera_local"],
+      allowedFundingNetworks: (c.allowedFundingNetworks as ObjectiveConstraints["allowedFundingNetworks"]) ?? ["hedera"],
+      allowedFundingAssets: (c.allowedFundingAssets as ObjectiveConstraints["allowedFundingAssets"]) ?? ["USDC"],
+      executionRestrictions: String(c.executionRestrictions ?? ""),
+    },
+    status: rec.status,
+    mode: "wallet",
+    environment: workspace.environment,
+    createdAt: rec.createdAt,
+    updatedAt: rec.updatedAt,
+  };
+}
+
+export function toStoredObligation(workspace: TreasuryWorkspace, rec: ObligationRecord): StoredTreasuryObligation {
+  const asset: SettlementAsset = rec.assetId === "HBAR" ? "HBAR" : "USDC";
+  const dec = assetDecimals(asset);
+  return {
+    id: rec.id,
+    workspaceId: workspace.id,
+    mode: "wallet",
+    environment: workspace.environment,
+    name: rec.name,
+    asset,
+    amountBaseUnits: rec.amount,
+    amountFormatted: formatIntegerTokenUnits(BigInt(rec.amount), dec, 2).replace(/,/g, ""),
+    settlementNetwork: "hedera",
+    destinationAccountId: rec.destinationAccountId,
+    deadlineIso: rec.deadline,
+    status: rec.status === "cancelled" ? "cancelled" : "active",
+    createdAt: rec.createdAt,
+    updatedAt: rec.updatedAt,
+  };
+}
+
+export function policyRecordToPolicy(p: FinancialPolicyRecord): FinancialPolicy {
+  const usdcVal = (v: string | null) => (v === null || v === undefined ? undefined : Number(BigInt(v)) / 1e6);
+  const perms = (p.permissions ?? {}) as Record<string, unknown>;
+  return {
+    maxPerOperationUsdc: Number(BigInt(p.maxPerOperationUsdc)) / 1e6,
+    maxDailySpendUsdc: Number(BigInt(p.maxDailySpendUsdc)) / 1e6,
+    maxCapitalExpenditureUsdc: usdcVal(p.maxCapitalExpenditureUsdc),
+    maxExecutionCostUsdc: usdcVal(p.maxExecutionCostUsdc),
+    maxIntelligenceBudgetUsdc: Number(BigInt(p.maxIntelligenceBudgetUsdc)) / 1e6,
+    minTreasuryReserveUsdc: usdcVal(p.minTreasuryReserveUsdc),
+    maxSlippageBps: p.maxSlippageBps ?? undefined,
+    requireHumanApproval: p.requireHumanApproval,
+    allowedExecutionNetworks: p.allowedNetworks,
+    allowedOperations: p.allowedOperations,
+    allowCrossChainFunding: Boolean(perms.allowCrossChainFunding),
+    allowMixedFunding: Boolean(perms.allowMixedFunding),
+    allowUniswapSourcing: Boolean(perms.allowUniswapSourcing),
+    allowX402Evidence: Boolean(perms.allowX402Evidence),
+    delegatedExecutionRequested: Boolean(perms.delegatedExecutionRequested),
+    executionPaused: Boolean(perms.executionPaused),
+    paidEvidencePaused: Boolean(perms.paidEvidencePaused),
+    boundAccountId: p.boundAccountId,
+  };
+}
+
+export function toWorkspaceFromSummary(prev: TreasuryWorkspace, summary: TreasurySummary): TreasuryWorkspace {
+  const unichainWallet = summary.wallets.find(
+    (w) => !w.disabledAt && w.network.startsWith("unichain-")
+  );
+  return {
+    ...prev,
+    name: summary.workspace.name,
+    environment: summary.workspace.environment === "mainnet" ? "mainnet" : "testnet",
+    settlementAccountId: summary.workspace.settlementAccountId ?? prev.settlementAccountId,
+    defaultSettlementAsset: summary.workspace.settlementAsset,
+    displayCurrency: summary.workspace.displayCurrency,
+    policy: policyRecordToPolicy(summary.policy),
+    externalFundingNetwork: unichainWallet ? "unichain" : prev.externalFundingNetwork,
+    externalFundingEnvironment: unichainWallet
+      ? (unichainWallet.network === "unichain-mainnet" ? "unichain-mainnet" : "unichain-sepolia")
+      : prev.externalFundingEnvironment,
+    externalFundingAccountAddress: unichainWallet?.address ?? prev.externalFundingAccountAddress,
+    updatedAt: summary.workspace.updatedAt,
+  };
+}
+
+export function toHederaInspectionFromSummary(summary: TreasurySummary): HederaAccountInspection | null {
+  const ws = summary.workspace;
+  if (!ws.settlementAccountId) return null;
+  const hEnv = ws.environment === "mainnet" ? "mainnet" : "testnet";
+  const net = HEDERA_NETWORKS[hEnv];
+  const hbarObs = summary.assets.find(
+    (a) => a.network === net.id && a.assetId === "HBAR" && a.walletAddress === ws.settlementAccountId
+  );
+  const usdcObs = summary.assets.find(
+    (a) => a.network === net.id && a.assetId === net.usdcAsset.identifier && a.walletAddress === ws.settlementAccountId
+  );
+  const ready = Boolean(hbarObs?.amount !== null || usdcObs?.amount !== null);
+  return {
+    accountId: ws.settlementAccountId,
+    network: hEnv,
+    status: ready ? "ready" : (summary.calculationInputs.observationErrors.length > 0 ? "error" : "unavailable"),
+    existsOnNetwork: ready ? true : null,
+    evmAddress: null,
+    hbarBalance: hbarObs?.amount ? formatIntegerTokenUnits(BigInt(hbarObs.amount), 8, 4) : null,
+    usdcBalance: usdcObs?.amount ? formatIntegerTokenUnits(BigInt(usdcObs.amount), 6, 2) : null,
+    hbarTinybars: hbarObs?.amount ?? null,
+    usdcBaseUnits: usdcObs?.amount ?? null,
+    usdcAssociated: usdcObs?.amount !== null ? true : null,
+    associatedTokenCount: null,
+    otherTokens: [],
+    fetchedAt: usdcObs?.observedAt ?? hbarObs?.observedAt ?? null,
+    error: !ready && summary.calculationInputs.observationErrors.length > 0
+      ? summary.calculationInputs.observationErrors.join(" · ")
+      : null,
+  };
+}
+
+export function toUnichainInspectionFromSummary(summary: TreasurySummary): UnichainAccountInspection | null {
+  const uniEth = summary.assets.find((a) => a.network.startsWith("unichain-") && a.assetId === "ETH");
+  const uniUsdc = summary.assets.find((a) => a.network.startsWith("unichain-") && a.symbol === "USDC");
+  const ref = uniUsdc ?? uniEth;
+  if (!ref) return null;
+  const ready = ref.amount !== null;
+  return {
+    address: ref.walletAddress,
+    network: ref.network === "unichain-mainnet" ? "unichain-mainnet" : "unichain-sepolia",
+    status: ready ? "ready" : (summary.calculationInputs.observationErrors.length > 0 ? "error" : "unavailable"),
+    nativeEthBalance: uniEth?.amount ? formatIntegerTokenUnits(BigInt(uniEth.amount), 18, 4) : null,
+    usdcBalance: uniUsdc?.amount ? formatIntegerTokenUnits(BigInt(uniUsdc.amount), 6, 2) : null,
+    nativeWei: uniEth?.amount ?? undefined,
+    usdcBaseUnits: uniUsdc?.amount ?? undefined,
+    fetchedAt: ref.observedAt,
+    error: !ready && summary.calculationInputs.observationErrors.length > 0
+      ? summary.calculationInputs.observationErrors.join(" · ")
+      : null,
+  };
+}
+
+export function toPolicyHistoryFromVersions(
+  workspace: TreasuryWorkspace,
+  versions: FinancialPolicyRecord[]
+): PolicyChangeRecord[] {
+  const sorted = [...versions].sort((a, b) => b.version - a.version);
+  const out: PolicyChangeRecord[] = [];
+  for (let i = 0; i < sorted.length; i++) {
+    const curr = sorted[i];
+    const prev = sorted[i + 1];
+    if (!prev) {
+      out.push({
+        id: curr.id,
+        workspaceId: workspace.id,
+        mode: "wallet",
+        environment: workspace.environment,
+        fieldLabel: `Policy v${curr.version} initialized`,
+        previousValue: "None",
+        updatedValue: `Max Op ${formatIntegerTokenUnits(BigInt(curr.maxPerOperationUsdc), 6, 2)} USDC`,
+        timestampIso: curr.createdAt,
+        authorizationRef: null,
+      });
+      continue;
+    }
+    const pushIf = (label: string, oldV: string, newV: string) => {
+      if (oldV !== newV) {
+        out.push({
+          id: `${curr.id}:${label}`,
+          workspaceId: workspace.id,
+          mode: "wallet",
+          environment: workspace.environment,
+          fieldLabel: `${label} (v${curr.version})`,
+          previousValue: oldV,
+          updatedValue: newV,
+          timestampIso: curr.createdAt,
+          authorizationRef: null,
+        });
+      }
+    };
+    pushIf("Max Spend / Op", `${formatIntegerTokenUnits(BigInt(prev.maxPerOperationUsdc), 6, 2)} USDC`, `${formatIntegerTokenUnits(BigInt(curr.maxPerOperationUsdc), 6, 2)} USDC`);
+    pushIf("Max Daily Spend", `${formatIntegerTokenUnits(BigInt(prev.maxDailySpendUsdc), 6, 2)} USDC`, `${formatIntegerTokenUnits(BigInt(curr.maxDailySpendUsdc), 6, 2)} USDC`);
+    pushIf("Human Approval", String(prev.requireHumanApproval), String(curr.requireHumanApproval));
+    pushIf("Execution Paused", String(Boolean(prev.permissions.executionPaused)), String(Boolean(curr.permissions.executionPaused)));
+    pushIf("Cross-Chain Funding", String(Boolean(prev.permissions.allowCrossChainFunding)), String(Boolean(curr.permissions.allowCrossChainFunding)));
+  }
+  return out;
+}

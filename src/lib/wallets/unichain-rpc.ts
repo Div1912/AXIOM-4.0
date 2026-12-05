@@ -16,7 +16,8 @@ function formatDecimalString(value: string, maxDecimals: number): string {
 
 export async function inspectUnichainAccount(
   address: string,
-  network: UnichainEnvironment
+  network: UnichainEnvironment,
+  rpcUrlOverride?: string
 ): Promise<UnichainAccountInspection> {
   const net = UNICHAIN_NETWORKS[network];
   if (!isAddress(address)) {
@@ -33,7 +34,7 @@ export async function inspectUnichainAccount(
 
   try {
     const client = createPublicClient({
-      transport: http(net.rpcOrMirrorUrl, {
+      transport: http(rpcUrlOverride ?? net.rpcOrMirrorUrl, {
         timeout: 8000,
       }),
     });
