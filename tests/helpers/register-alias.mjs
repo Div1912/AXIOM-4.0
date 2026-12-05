@@ -28,6 +28,12 @@ registerHooks({
       const target = path.join(srcRoot, specifier.slice(2));
       return nextResolve(resolveTsTarget(target), context);
     }
+    if (specifier === "server-only") {
+      return { url: "data:text/javascript,", shortCircuit: true };
+    }
+    if (/^next\/[\w-]+$/.test(specifier)) {
+      return nextResolve(`${specifier}.js`, context);
+    }
     if (specifier === "viem") {
       return nextResolve(
         pathToFileURL(

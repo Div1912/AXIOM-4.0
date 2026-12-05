@@ -1,0 +1,81 @@
+import { connection } from "next/server";
+import { createPublicClient, http } from "viem";
+import { ok, route } from "@/lib/server/api";
+import { readServerConfig, type IntegrationCheck } from "@/lib/server/config";
+
+const TIMEOUT_MS = 3000;
+const check = (status: IntegrationCheck["status"], detail: string): IntegrationCheck => ({ status, detail });
+const missing = (name: string) => check("unavailable", `${name} is not configured.`);
+
+async function probe(label: string, fn: () => Promise<string | null>): Promise<IntegrationCheck> {
+  try {
+    const problem = await fn();
+    return problem ? check("unavailable", `${label}: ${problem}`) : check("available", `${label} responded.`);
+  } catch {
+    return check("unavailable", `${label} is unreachable.`);
+  }
+}
+
+const evmChain = (label: string, rpcUrl: string, expected: number) =>
+  probe(label, async () => {
+    const client = createPublicClient({ transport: http(rpcUrl, { timeout: TIMEOUT_MS, retryCount: 0 }) });
+    const chainId = await client.getChainId();
+    return chainId === expected ? null : `unexpected chain ID ${chainId}`;
+  });
+
+const mirror = (label: string, url: string) =>
+  probe(label, async () => {
+    const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS), cache: "no-store" });
+    return res.ok ? null : `HTTP ${res.status}`;
+  });
+
+export const GET = route(async () => {
+  await connection();
+  const config = readServerConfig();
+  const { hedera, unichain } = config;
+  const live = config.environment !== "demo";
+  const demo = check("unverified", "Demo environment: live integrations are not queried.");
+
+  const [hederaMirror, hederaRpc, unichainRpc, ens, hcs] = await Promise.all([
+    live ? mirror(`Hedera ${hedera.network} Mirror Node`, `${hedera.mirrorUrl}/api/v1/network/nodes?limit=1`) : demo,
+    live ? evmChain(`Hedera ${hedera.network} JSON-RPC`, hedera.jsonRpcUrl, hedera.evmChainId) : demo,
+    live ? evmChain(`${unichain.network} RPC`, unichain.rpcUrl, unichain.chainId) : demo,
+    !config.ens.rpcUrl ? missing("ENS_RPC_URL") : live ? evmChain("ENS Ethereum RPC", config.ens.rpcUrl, 1) : demo,
+    !hedera.hcsTopicId
+      ? missing("HCS_TOPIC_ID")
+      : !live
+        ? demo
+        : mirror(`HCS topic ${hedera.hcsTopicId}`, `${hedera.mirrorUrl}/api/v1/topics/${hedera.hcsTopicId}`).then((c) =>
+            c.status === "available" && !(hedera.operatorId && hedera.operatorKey)
+              ? check("configured", "Topic exists; publishing requires HEDERA_OPERATOR_ID and HEDERA_OPERATOR_KEY.")
+              : c
+          ),
+  ]);
+
+  return ok({
+    status: "ok",
+    environment: config.environment,
+    checkedAt: new Date().toISOString(),
+    integrations: {
+      database: config.database.url
+        ? check("unverified", "DATABASE_URL is set; no database driver until Phase 04.02.")
+        : missing("DATABASE_URL"),
+      authentication: config.auth.secret
+        ? check("unverified", "AUTH_SECRET is set; protected APIs stay disabled until authorization is implemented.")
+        : missing("AUTH_SECRET"),
+      agentProvider: config.agent.apiKey
+        ? check("configured", `Anthropic (${config.agent.model}); credentials not exercised.`)
+        : missing("ANTHROPIC_API_KEY"),
+      hederaMirror,
+      hederaRpc,
+      unichainRpc,
+      uniswap: config.uniswap.apiKey ? check("configured", "Uniswap API key set; not exercised.") : missing("UNISWAP_API_KEY"),
+      ens,
+      x402: config.x402.facilitatorUrl
+        ? check("configured", "Facilitator URL set; payments are not enabled.")
+        : missing("X402_FACILITATOR_URL"),
+      hcs,
+    },
+    configIssues: config.issues,
+  });
+});

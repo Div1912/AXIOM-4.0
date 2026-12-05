@@ -80,7 +80,16 @@ try {
     }
     console.log(`200 ${route} (${html.length} bytes)`);
   }
-  console.log(`SMOKE_OK: ${ROUTES.length} routes returned HTTP 200.`);
+  const health = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(15000) });
+  const body = await health.json();
+  if (health.status !== 200 || body.data?.status !== "ok" || !body.data.integrations) {
+    throw new Error(`/api/health returned HTTP ${health.status}`);
+  }
+  if (!health.headers.get("cache-control")?.includes("no-store")) {
+    throw new Error("/api/health must not be cached");
+  }
+  console.log(`200 /api/health ${JSON.stringify(body.data.integrations)}`);
+  console.log(`SMOKE_OK: ${ROUTES.length} routes and /api/health returned HTTP 200.`);
 } catch (err) {
   console.error(logs);
   throw err;

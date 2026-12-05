@@ -1,0 +1,78 @@
+import "server-only";
+import { HEDERA_NETWORKS, UNICHAIN_NETWORKS, isValidHederaAccountId } from "@/lib/networks";
+import type { FinancialEnvironment } from "@/types/finance";
+
+export type IntegrationStatus = "configured" | "available" | "unavailable" | "unverified";
+export interface IntegrationCheck {
+  status: IntegrationStatus;
+  detail: string;
+}
+
+type Env = Record<string, string | undefined>;
+
+const ENVIRONMENTS: FinancialEnvironment[] = ["demo", "testnet", "mainnet"];
+const HEDERA_JSON_RPC = { testnet: "https://testnet.hashio.io/api", mainnet: "https://mainnet.hashio.io/api" };
+const HEDERA_EVM_CHAIN_ID = { testnet: 296, mainnet: 295 };
+
+const isHttpUrl = (v: string) => /^https?:\/\//.test(v) && URL.canParse(v);
+
+/** Reads server configuration without throwing; invalid values are reported by variable name only. */
+export function readServerConfig(env: Env = process.env) {
+  const issues: string[] = [];
+  const get = (name: string) => env[name]?.trim() || undefined;
+  const url = (name: string, valid = isHttpUrl, rule = "an http(s) URL") => {
+    const v = get(name);
+    if (v && !valid(v)) issues.push(`${name} must be ${rule}`);
+    return v && valid(v) ? v : undefined;
+  };
+  const entityId = (name: string) => {
+    const v = get(name);
+    if (v && !isValidHederaAccountId(v)) issues.push(`${name} must use shard.realm.num format`);
+    return v && isValidHederaAccountId(v) ? v : undefined;
+  };
+
+  const rawEnv = get("AXIOM_ENVIRONMENT");
+  if (rawEnv && !ENVIRONMENTS.includes(rawEnv as FinancialEnvironment)) {
+    issues.push("AXIOM_ENVIRONMENT must be demo, testnet or mainnet");
+  }
+  // Invalid or missing values fall back to testnet, never to mainnet.
+  const environment = ENVIRONMENTS.includes(rawEnv as FinancialEnvironment)
+    ? (rawEnv as FinancialEnvironment)
+    : "testnet";
+  const network = environment === "mainnet" ? "mainnet" : "testnet";
+  const unichain = UNICHAIN_NETWORKS[network === "mainnet" ? "unichain-mainnet" : "unichain-sepolia"];
+
+  const authSecret = get("AUTH_SECRET");
+  if (authSecret && authSecret.length < 32) issues.push("AUTH_SECRET must be at least 32 characters");
+
+  return {
+    environment,
+    database: { url: url("DATABASE_URL", URL.canParse, "a connection URL") },
+    auth: { secret: authSecret && authSecret.length >= 32 ? authSecret : undefined },
+    hedera: {
+      network,
+      mirrorUrl: HEDERA_NETWORKS[network].rpcOrMirrorUrl.replace(/\/$/, ""),
+      jsonRpcUrl: url("HEDERA_JSON_RPC_URL") ?? HEDERA_JSON_RPC[network],
+      evmChainId: HEDERA_EVM_CHAIN_ID[network],
+      operatorId: entityId("HEDERA_OPERATOR_ID"),
+      operatorKey: get("HEDERA_OPERATOR_KEY"),
+      hcsTopicId: entityId("HCS_TOPIC_ID"),
+    },
+    unichain: {
+      network: unichain.id,
+      rpcUrl: url("UNICHAIN_RPC_URL") ?? unichain.rpcOrMirrorUrl,
+      chainId: unichain.numericChainId as number,
+    },
+    uniswap: { apiKey: get("UNISWAP_API_KEY") },
+    ens: { rpcUrl: url("ENS_RPC_URL") },
+    x402: { facilitatorUrl: url("X402_FACILITATOR_URL") },
+    agent: {
+      provider: "anthropic" as const,
+      apiKey: get("ANTHROPIC_API_KEY"),
+      model: get("AXIOM_AGENT_MODEL") ?? "claude-opus-5-5",
+    },
+    issues,
+  };
+}
+
+export type ServerConfig = ReturnType<typeof readServerConfig>;
