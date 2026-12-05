@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PGlite } from "@electric-sql/pglite";
+import { asApp as runAsApp, sqlState, testDb } from "./helpers/pglite.mjs";
 import { migrate } from "../db/migrate.mjs";
 import { loadSource } from "./helpers/test-env.mjs";
 
@@ -8,34 +8,12 @@ const store = await loadSource("src/lib/server/store.ts");
 const { HEDERA_NETWORKS, UNICHAIN_NETWORKS } = await loadSource("src/lib/networks.ts");
 const { DEFAULT_FINANCIAL_POLICY } = await loadSource("src/lib/workspace-storage.ts");
 
-// PGlite is a single in-process Postgres connection. connect() hands out exclusive access like a pool client and
-// runs as the restricted axiom_app role, so store calls are subject to grants and RLS. sql() is the schema owner.
-async function testDb() {
-  const pg = new PGlite();
-  const run = (text, params) => (params ? pg.query(text, params) : pg.exec(text).then((r) => r.at(-1) ?? { rows: [] }));
-  let queue = Promise.resolve();
-  const db = {
-    query: run,
-    connect: async () => {
-      let unlock;
-      const previous = queue;
-      queue = new Promise((resolve) => (unlock = resolve));
-      await previous;
-      await pg.exec("set role axiom_app");
-      return { query: run, release: () => pg.exec("reset role").then(unlock) };
-    },
-  };
-  assert.deepEqual(await migrate(db), ["0001_core_schema.sql", "0002_runtime_security.sql", "0003_pin_search_path.sql"]);
-  return { db, sql: run };
-}
-
 const { db, sql } = await testDb();
 const owner = await store.ensureUser(db, "hedera:testnet:0.0.1001");
 const outsider = await store.ensureUser(db, "hedera:testnet:0.0.2002");
 const viewer = await store.ensureUser(db, "hedera:testnet:0.0.3003");
 const USDC = HEDERA_NETWORKS.testnet.usdcAsset.identifier;
 const future = (minutes) => new Date(Date.now() + minutes * 60_000).toISOString();
-const sqlState = (code) => (err) => err.code === code;
 
 const ws = await store.createWorkspace(db, owner, {
   name: "Treasury A",
@@ -295,6 +273,8 @@ test("local storage import is idempotent and never imports demo or foreign recor
     providers: [{ id: "prov_1", workspaceId: "axiom_ws_local", mode: "wallet", environment: "testnet", ensName: "Oracle.Axiom.eth", resolvedAddress: "0xABCDEF0123456789ABCDEF0123456789ABCDEF01", serviceCategory: "Slippage Oracle", supportedEndpoint: "https://oracle.example", maxPurchasePriceUsdc: 0.05, authorizationScope: "quotes", authorizationStatus: "Authorized", ensResolutionStatus: "Resolved (Standard ENS)", ensStandardNote: "", lastVerifiedAt: now, createdAt: now, updatedAt: now }],
   };
 
+  await assert.rejects(store.importLocalWorkspace(db, owner, local), { code: "forbidden" }, "unverified settlement wallet");
+  await sql("insert into verified_wallets (network, account_id, user_id, key_type, public_key) values ('hedera-testnet', '0.0.8008', $1, 'ED25519', $2)", [owner, "ab".repeat(32)]);
   const first = await store.importLocalWorkspace(db, owner, local);
   assert.deepEqual([first.imported, first.existing, first.skipped], [3, 0, 1]);
   const again = await store.importLocalWorkspace(db, owner, local);
@@ -311,18 +291,7 @@ test("local storage import is idempotent and never imports demo or foreign recor
 
 const { SCHEMA_VERSION } = await loadSource("src/lib/server/db.ts");
 
-// Runs one statement as the restricted runtime role for userId, then rolls back.
-async function asApp(userId, text, params = []) {
-  const client = await db.connect();
-  try {
-    await client.query("begin");
-    await client.query("select set_config('axiom.user_id', $1, true)", [userId ?? ""]);
-    return (await client.query(text, params)).rows;
-  } finally {
-    await client.query("rollback");
-    await client.release();
-  }
-}
+const asApp = (userId, text, params) => runAsApp(db, userId, text, params);
 
 test("the runtime role is confined by row level security and least-privilege grants", async () => {
   assert.ok((await asApp(owner, "select id from objectives where workspace_id = $1", [ws.id])).length > 0);

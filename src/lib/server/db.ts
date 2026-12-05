@@ -7,7 +7,7 @@ export type Database = Pick<Pool, "connect" | "query">;
 export type Tx = Pick<PoolClient, "query">;
 
 export class StoreError extends Error {
-  code: "forbidden" | "not_found" | "conflict" | "invalid";
+  code: "unauthorized" | "forbidden" | "not_found" | "conflict" | "invalid" | "rate_limited" | "unavailable";
   constructor(code: StoreError["code"], message: string) {
     super(message);
     this.name = "StoreError";
@@ -27,7 +27,7 @@ const PG_ERRORS: Record<string, [StoreError["code"], string]> = {
 };
 
 /** Latest migration the application requires; a test keeps it equal to the newest file in db/migrations. */
-export const SCHEMA_VERSION = "0003_pin_search_path.sql";
+export const SCHEMA_VERSION = "0004_auth_identity.sql";
 
 /** TLS always verifies chain and hostname; Supabase needs its private root CA in DATABASE_CA_CERT. */
 export function createPool(connectionString: string, ca: string | undefined, max: number) {

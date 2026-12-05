@@ -165,7 +165,8 @@ The diagram below depicts the intended logical architecture of AXIOM 4.0, includ
 ### Architecture Responsibilities
 
 - **Application Layer *(Implemented)*:** Wallet connection & inspection, onboarding, treasury management, objective creation, intelligence workspace, Strategy Lab, adversarial Digital Twin UI, execution tracking, Trust Center, activity/audit explorer, and permissions/settings.
-- **Backend Layer *(Partially Implemented — Phase 04)*:** Validated server configuration, `/api/health` integration checks, and Supabase PostgreSQL persistence with row-level security are implemented. Authentication, protected APIs, server-side orchestration, event streaming, and job monitoring are planned.
+- **Backend Layer *(Partially Implemented — Phase 04)*:** Validated server configuration, `/api/health` integration checks, Supabase PostgreSQL persistence with row-level security, Supabase Auth sessions, Hedera wallet ownership verification, and workspace authorization are implemented. Treasury/objective/policy APIs (04.04), server-side orchestration, event streaming, and job monitoring are planned.
+- **Identity Layer *(Implemented — Phase 04.03)*:** Supabase Auth (Sign-In with Ethereum or an email link) with SSR cookie sessions refreshed by `src/proxy.ts`. Native Hedera accounts prove ownership by signing a single-use server challenge, verified against the account key on the Mirror Node. Wallet connection, sign-in, ownership proof, and execution authorization stay separate; none of them grants spending authority.
 - **Persistence Layer *(Implemented — Phase 04.02)*:** Supabase-managed PostgreSQL accessed only from the server through `pg`. Forward-only SQL migrations, exact base-unit amounts, append-only financial history, a per-workspace audit hash chain, and non-overlapping capital reservations enforced by the database.
 - **Financial World Model:** Timestamped balances, non-overlapping capital reservations, quotes, allowances, obligations, evidence state, and policy limits.
 - **Reasoning Layer:** An LLM interprets natural-language objectives and investigates evidence gaps; a symbolic planner composes typed operations while deterministic valuation compares economic cost. Models never hold unrestricted signing keys.
@@ -273,7 +274,8 @@ AXIOM-4.0/
 │
 ├── src/
 │   ├── app/                               Next.js App Router pages & layouts
-│   │   ├── api/health/                    Integration & schema health endpoint (/api/health)
+│   │   ├── api/                           health, auth/session, workspaces, wallets/challenge & wallets/verify routes
+│   │   ├── auth/callback/                 Email sign-in link target (PKCE code exchange)
 │   │   ├── app/
 │   │   │   ├── (shell)/                   Authenticated workspace shell routes (/app/*)
 │   │   │   │   ├── activity/              All activity, transactions, execution & HCS audit
@@ -306,7 +308,8 @@ AXIOM-4.0/
 │   │   └── ui/                            StatePanels (loading/empty/error) & primitives
 │   │
 │   ├── lib/                               Financial math, state stores, navigation & adapters
-│   │   ├── server/                        Server-only config, API helpers, pg pool & transactional store
+│   │   ├── server/                        Server-only config, API helpers, auth guard, pg pool & transactional store
+│   │   ├── supabase.ts                    Browser Supabase client, cookie options & same-origin API helper
 │   │   ├── wallets/                       evm-wallet.ts, hedera-mirror.ts, hedera-wallet.ts, unichain-rpc.ts
 │   │   ├── activity-audit.ts              Unified timeline builder & CSV/JSON serializer
 │   │   ├── app-navigation.ts              Sidebar metadata & contextual section tabs
@@ -325,15 +328,16 @@ AXIOM-4.0/
 │   │   ├── trust-center.ts                ENS resolution preview & revocation propagation
 │   │   └── workspace-storage.ts           Workspace persistence with secret-field stripping
 │   │
+│   ├── proxy.ts                           Supabase session refresh before /app, /api and /auth requests
 │   └── types/
 │       ├── finance.ts                     Persisted financial record contracts (mirror the schema)
 │       └── onboarding.ts                  Shared TypeScript contracts for wallets & workspaces
 │
 ├── tests/                                 Deterministic Node test suite & HTTP route checks
 │   ├── helpers/                           register-alias.mjs & test-env.mjs (storage mocks)
-│   ├── integration/                       Real Supabase PostgreSQL concurrency & security tests (npm run test:db)
+│   ├── integration/                       Real Supabase Auth, PostgreSQL concurrency & security tests (npm run test:db)
 │   ├── phase-0302.test.mjs .. 0313.test.mjs Module regression tests across Phases 03.02–03.13
-│   ├── phase-0401.test.mjs, 0402.test.mjs Server config, health & PGlite schema/persistence tests
+│   ├── phase-0401.test.mjs .. 0403.test.mjs Server config, PGlite persistence, wallet verification & authorization tests
 │   ├── unit-core.test.mjs                 Network constants, storage secret stripping & RPC mocks
 │   └── smoke-routes.mjs                   Production next start HTTP 200 verification (21 routes)
 │
@@ -383,7 +387,7 @@ Configured via [.env.example](.env.example) (all variables have safe client fall
 | `DATABASE_URL` | Backend | Server-only runtime connection as the restricted `axiom_app` role (no `ssl*` URL parameters) |
 | `DATABASE_MIGRATION_URL` | Migrations | Server-only schema-owner connection used by `npm run db:migrate` and `npm run test:db` |
 | `DATABASE_CA_CERT` | Backend | Supabase root CA PEM (single line with `\n` escapes); TLS certificate and hostname are always verified |
-| `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Phase 04.03 | Public project URL and publishable key reserved for Supabase Auth |
+| `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Auth | Public project URL and publishable key used by Supabase Auth (never the secret or service role key) |
 
 Server variables (`AXIOM_ENVIRONMENT`, `AUTH_SECRET`, Hedera operator, Uniswap, ENS, x402, Anthropic) are documented inline in [.env.example](.env.example). Never commit `.env.local`, database passwords, the Supabase service role key, or private keys; none of them may use a `NEXT_PUBLIC_` prefix.
 
@@ -393,9 +397,10 @@ Server variables (`AXIOM_ENVIRONMENT`, `AUTH_SECRET`, Hedera operator, Uniswap, 
 2. **Migrate:** `npm run db:migrate` applies pending files in `db/migrations/` under an advisory lock, each in its own transaction. Reruns are no-ops; migrations are forward-only.
 3. **Enable the runtime role (one time, as an admin in the SQL editor):** `alter role axiom_app with login password '<generated secret>';` — then use that role in `DATABASE_URL`.
 4. **Connection mode:** Use the direct connection locally (IPv6). On Vercel or other serverless hosts, use the **transaction pooler** (`axiom_app.<project-ref>@<pooler-host>:6543`); every request runs inside a transaction with transaction-local settings, so pooling is safe.
-5. **Verify:** `npm run test:db` runs the real-Postgres concurrency and security suite, then `GET /api/health` reports `database: available` with the current schema version.
+5. **Configure Auth (Dashboard → Authentication):** enable **Email** (with **Confirm email** on) and **Web3 Wallet → Ethereum**; set the Site URL and add `<origin>/auth/callback` for every environment (local, preview, production) to the redirect allow list.
+6. **Verify:** `npm run build && npm run test:db` runs the real Auth, Postgres concurrency and security suites, then `GET /api/health` reports `database` and `authentication` as `available`.
 
-Security model: `axiom_app` cannot bypass RLS, create objects, or delete rows. Every table has row-level security keyed to the workspace membership of the current user, and Supabase Data API access (`anon` / `authenticated`) is revoked, so the publishable key cannot read or write financial data.
+Security model: every protected API verifies the Supabase session server-side (`getClaims`; writes also `getUser`, so signed-out or revoked sessions cannot change state), derives the user from it, and checks workspace membership in the same transaction. `axiom_app` cannot bypass RLS, create objects, delete rows, or change workspace ownership or roles. Every table has row-level security keyed to the workspace membership of the current user, and Supabase Data API access (`anon` / `authenticated`) is revoked, so the publishable key cannot read or write financial data.
 
 ### Verification Commands
 
@@ -404,7 +409,7 @@ npm run lint         # ESLint checks across src/ and tests/
 npm run typecheck    # next typegen && tsc --noEmit
 npm test             # Deterministic offline unit & phase regression suite, incl. PGlite schema tests (tests/*.test.mjs)
 npm run db:migrate   # Apply pending SQL migrations (requires DATABASE_MIGRATION_URL)
-npm run test:db      # Real PostgreSQL concurrency & security suite (skipped without database variables)
+npm run test:db      # Real Supabase Auth + PostgreSQL suites (needs npm run build; skipped without Supabase variables)
 npm run build        # Production Next.js Turbopack build
 npm run test:smoke   # Boots next start and verifies HTTP 200 across all 21 routes
 ```
@@ -430,6 +435,7 @@ npm run test:smoke   # Boots next start and verifies HTTP 200 across all 21 rout
 8. **HCS integrity boundary:** Local record hashing prepares payloads cleanly for HCS anchoring, which establishes ordering and tamper-evidence—not proof of external market truth.
 9. **Database-enforced financial integrity:** Amounts are exact integer base units; financial history is append-only; audit records form a per-workspace SHA-256 hash chain; capital reservations are serialized per wallet and rejected when the latest balance observation is older than 5 minutes.
 10. **Least-privilege persistence:** The runtime role is restricted by row-level security on every table, connections verify TLS against the Supabase root CA, and the Supabase Data API exposes no application tables.
+11. **Authenticated, origin-bound APIs:** Identity comes only from the verified session, never from request bodies; state-changing requests must be same-origin; API responses are `private, no-store`; wallet challenges are random, single-use, five-minute, domain/account/network-bound, and rate limited.
 
 AXIOM is designed to abstain whenever constraints cannot be proven feasible. This repository is under active development and makes no claim of completed external smart-contract security audits or production fund custody readiness.
 
@@ -446,8 +452,8 @@ AXIOM 4.0 benchmarks will compare matched objectives, budgets, permissions, and 
 | Status | Area |
 | :--- | :--- |
 | **Complete (Frontend + CI/CD)** | Onboarding flow, Overview dashboard, Intelligence Workspace, Objective Creation, Strategy Lab UI, Adversarial Digital Twin UI, Treasury Management, Execution UI, ENS Trust Center UI, Activity & Audit UI, Financial Settings, shared loading/empty/error states, streamlined GitHub Actions CI ([ci.yml](.github/workflows/ci.yml)) alongside native Vercel CD |
-| **Complete (Backend Foundation)** | Server configuration & `/api/health` (04.01), PostgreSQL schema & transactional persistence (04.02), Supabase integration with runtime role, RLS, and Data API lockdown |
-| **In Progress / Planned (Phase 04+)** | Supabase Auth & protected APIs (04.03), Hedera/SaucerSwap live adapters, Uniswap cross-chain routing & USDT0 settlement reconciliation, live x402 payment settlement, HCS topic publishing, autonomous execution orchestration, and empirical comparative benchmarks |
+| **Complete (Backend Foundation)** | Server configuration & `/api/health` (04.01), PostgreSQL schema & transactional persistence (04.02), Supabase integration with runtime role, RLS, and Data API lockdown, Supabase Auth sessions, Hedera wallet ownership verification & workspace authorization (04.03) |
+| **In Progress / Planned (Phase 04+)** | Treasury, objective & policy APIs (04.04), Hedera/SaucerSwap live adapters, Uniswap cross-chain routing & USDT0 settlement reconciliation, live x402 payment settlement, HCS topic publishing, autonomous execution orchestration, and empirical comparative benchmarks |
 
 ---
 

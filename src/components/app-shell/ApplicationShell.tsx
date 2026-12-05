@@ -11,12 +11,15 @@ import {
   ApplicationSidebar,
   SidebarContent,
 } from "@/components/app-shell/ApplicationSidebar";
+import { AuthPanel } from "@/components/onboarding/AuthPanel";
 import { OnboardingSnowBackdrop } from "@/components/onboarding/OnboardingSnowBackdrop";
 import { WalletConnectionDialog } from "@/components/onboarding/WalletConnectionDialog";
 import { useWallets } from "@/components/providers/WalletProvider";
+import { apiRequest } from "@/lib/supabase";
 import {
   getActiveWorkspaceSnapshot,
   getWorkspacesSnapshot,
+  importWorkspace,
   subscribeWorkspaceStore,
 } from "@/lib/workspace-storage";
 import type { TreasuryWorkspace } from "@/types/onboarding";
@@ -53,7 +56,9 @@ function setSidebarPref(nextCollapsed: boolean) {
 
 export function ApplicationShell({ children }: { children: ReactNode }) {
   const router = useRouter();
-  const { accountChangeNotice, dismissAccountChangeNotice } = useWallets();
+  const { accountChangeNotice, dismissAccountChangeNotice, auth } = useWallets();
+  const [authorizedState, setAuthorizedState] = useState<{ userId: string; ids: string[] } | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
 
   const workspace = useSyncExternalStore<TreasuryWorkspace | null | undefined>(
     subscribeWorkspaceStore,
@@ -84,6 +89,16 @@ export function ApplicationShell({ children }: { children: ReactNode }) {
       router.replace("/app/onboarding");
     }
   }, [router, workspace]);
+
+  // Genuine workspaces are confirmed against the server membership list for the signed-in user.
+  const sessionUserId = workspace?.mode === "wallet" ? auth.session?.user.userId ?? null : null;
+  const authorizedIds = sessionUserId && authorizedState?.userId === sessionUserId ? authorizedState.ids : null;
+  useEffect(() => {
+    if (!sessionUserId) return;
+    void apiRequest<TreasuryWorkspace[]>("/api/workspaces").then((res) =>
+      setAuthorizedState("data" in res ? { userId: sessionUserId, ids: res.data.map((w) => w.id) } : null)
+    );
+  }, [sessionUserId]);
 
   if (workspace === undefined || workspace === null) {
     return (
@@ -140,6 +155,45 @@ export function ApplicationShell({ children }: { children: ReactNode }) {
               </Link>
             </div>
           </div>
+        )}
+
+        {/* Authentication & Workspace Authorization */}
+        {workspace.mode === "wallet" && auth.status !== "loading" && (
+          !auth.session ? (
+            <div className="border-b border-white/10 bg-black/60 px-4 py-1.5 backdrop-blur-md sm:px-6">
+              <AuthPanel
+                onConnectEvm={() => {
+                  setWalletDialogTab("evm");
+                  setWalletDialogOpen(true);
+                }}
+              />
+            </div>
+          ) : (
+            authorizedIds &&
+            !authorizedIds.includes(workspace.id) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--axiom-warn)]/40 bg-[#1B1810]/90 px-4 py-2 text-xs backdrop-blur-md sm:px-6">
+                <span className="text-[var(--axiom-warn)]" role="alert">
+                  {importError ?? "Access denied. This workspace is not in your account."}
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await importWorkspace(workspace);
+                    setImportError("error" in res ? res.error.message : null);
+                    if (!("error" in res) && sessionUserId) {
+                      setAuthorizedState((prev) => ({
+                        userId: sessionUserId,
+                        ids: [...(prev?.userId === sessionUserId ? prev.ids : []), workspace.id],
+                      }));
+                    }
+                  }}
+                  className="shrink-0 font-manrope text-[11px] text-[#AFDDFF] underline"
+                >
+                  Import to my account
+                </button>
+              </div>
+            )
+          )
         )}
 
         {/* Account Switch Alert Banner */}

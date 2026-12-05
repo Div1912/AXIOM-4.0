@@ -33,9 +33,9 @@ const evmChain = (label: string, rpcUrl: string, expected: number) =>
     return chainId === expected ? null : `unexpected chain ID ${chainId}`;
   });
 
-const mirror = (label: string, url: string) =>
+const mirror = (label: string, url: string, headers?: HeadersInit) =>
   probe(label, async () => {
-    const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS), cache: "no-store" });
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(TIMEOUT_MS), cache: "no-store" });
     return res.ok ? null : `HTTP ${res.status}`;
   });
 
@@ -47,7 +47,8 @@ export const GET = route(async () => {
   const demo = check("unverified", "Demo environment: live integrations are not queried.");
 
   const db = getDb();
-  const [database, hederaMirror, hederaRpc, unichainRpc, ens, hcs] = await Promise.all([
+  const { auth } = config;
+  const [database, authentication, hederaMirror, hederaRpc, unichainRpc, ens, hcs] = await Promise.all([
     db
       ? db
           .query<{ latest: string | null }>("select max(version) as latest from schema_migrations")
@@ -58,6 +59,9 @@ export const GET = route(async () => {
           )
           .catch((err) => check("unavailable", `PostgreSQL ${DB_FAILURES[err?.code] ?? "is unreachable"}.`))
       : missing("DATABASE_URL"),
+    auth.url && auth.publishableKey
+      ? mirror("Supabase Auth", `${auth.url}/auth/v1/health`, { apikey: auth.publishableKey })
+      : missing("NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY"),
     live ? mirror(`Hedera ${hedera.network} Mirror Node`, `${hedera.mirrorUrl}/api/v1/network/nodes?limit=1`) : demo,
     live ? evmChain(`Hedera ${hedera.network} JSON-RPC`, hedera.jsonRpcUrl, hedera.evmChainId) : demo,
     live ? evmChain(`${unichain.network} RPC`, unichain.rpcUrl, unichain.chainId) : demo,
@@ -79,9 +83,7 @@ export const GET = route(async () => {
     checkedAt: new Date().toISOString(),
     integrations: {
       database,
-      authentication: config.auth.secret
-        ? check("unverified", "AUTH_SECRET is set; protected APIs stay disabled until authorization is implemented.")
-        : missing("AUTH_SECRET"),
+      authentication,
       agentProvider: config.agent.apiKey
         ? check("configured", `Anthropic (${config.agent.model}); credentials not exercised.`)
         : missing("ANTHROPIC_API_KEY"),

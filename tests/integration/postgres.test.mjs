@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { MIGRATIONS } from "../helpers/pglite.mjs";
 import { loadSource } from "../helpers/test-env.mjs";
 
 const { DATABASE_URL, DATABASE_MIGRATION_URL, NEXT_PUBLIC_SUPABASE_URL, NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY } = process.env;
@@ -158,7 +159,7 @@ test("8. migration reruns are no-ops that preserve existing data", { skip }, asy
   try {
     assert.deepEqual(await migrate(admin), []);
     const [{ n }] = (await admin.query("select count(*)::int as n from schema_migrations")).rows;
-    assert.equal(n, 3);
+    assert.equal(n, MIGRATIONS.length);
     assert.equal((await admin.query("select count(*)::int as n from assets")).rows[0].n, 8);
   } finally {
     await admin.end();

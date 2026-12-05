@@ -47,16 +47,14 @@ export function readServerConfig(env: Env = process.env) {
   const caCert = get("DATABASE_CA_CERT")?.replace(/\\n/g, "\n");
   if (caCert && !caCert.includes("BEGIN CERTIFICATE")) issues.push("DATABASE_CA_CERT must be a PEM certificate");
 
-  const authSecret = get("AUTH_SECRET");
-  if (authSecret && authSecret.length < 32) issues.push("AUTH_SECRET must be at least 32 characters");
-
   return {
     environment,
     database: {
       url: url("DATABASE_URL", isDatabaseUrl, "a postgres:// URL without ssl parameters"),
       caCert: caCert?.includes("BEGIN CERTIFICATE") ? caCert : undefined,
     },
-    auth: { secret: authSecret && authSecret.length >= 32 ? authSecret : undefined },
+    // Supabase Auth: the project URL and publishable key are public by design; no privileged key is ever read.
+    auth: { url: url("NEXT_PUBLIC_SUPABASE_URL"), publishableKey: get("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY") },
     hedera: {
       network,
       mirrorUrl: HEDERA_NETWORKS[network].rpcOrMirrorUrl.replace(/\/$/, ""),

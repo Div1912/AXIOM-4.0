@@ -1,3 +1,7 @@
+import { getAllObjectivesSnapshot } from "@/lib/objectives";
+import { apiRequest } from "@/lib/supabase";
+import { getAllStoredObligationsSnapshot } from "@/lib/treasury-management";
+import { getAllStoredProvidersSnapshot } from "@/lib/trust-center";
 import type {
   FinancialPolicy,
   HederaEnvironment,
@@ -403,3 +407,12 @@ export function clearActiveWorkspace(): void {
   cachedListRawSnapshot = undefined;
   notifyWorkspaceStoreChange();
 }
+
+/** Creates or retrieves the genuine workspace server-side; the server imports only this workspace's wallet-mode records. */
+export const importWorkspace = (workspace: TreasuryWorkspace) =>
+  apiRequest("/api/workspaces", {
+    workspace,
+    objectives: getAllObjectivesSnapshot(),
+    obligations: getAllStoredObligationsSnapshot(),
+    providers: getAllStoredProvidersSnapshot(),
+  });

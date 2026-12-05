@@ -20,6 +20,7 @@ import {
   Wallet,
   X,
 } from "lucide-react";
+import { AuthPanel } from "@/components/onboarding/AuthPanel";
 import { ShellPopover } from "@/components/app-shell/ShellPopover";
 import { useWallets } from "@/components/providers/WalletProvider";
 import { getRouteMetadata } from "@/lib/app-navigation";
@@ -459,6 +460,8 @@ export function ApplicationHeader({
                     : "DISCONNECTED"}
               </span>
             </div>
+
+            {!isDemo && <AuthPanel onConnectEvm={() => onOpenWalletDialog("evm")} />}
 
             {/* Hedera Account Card */}
             <div className="rounded-[4px] border border-white/10 bg-black/50 p-2.5">

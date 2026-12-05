@@ -9,7 +9,9 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import type { EthereumWallet, SupabaseClient } from "@supabase/supabase-js";
 import { getEvmChainLabel } from "@/lib/networks";
+import { apiRequest, getSupabase } from "@/lib/supabase";
 import {
   connectEvmProvider,
   connectWalletConnectEvm,
@@ -32,6 +34,7 @@ import {
   verifyHederaOwnershipSignature,
   type DetectedHederaExtension,
 } from "@/lib/wallets/hedera-wallet";
+import type { VerifiedWalletRecord } from "@/types/finance";
 import type {
   ConnectedWallet,
   EvmWalletConnection,
@@ -40,7 +43,10 @@ import type {
   UnichainEnvironment,
 } from "@/types/onboarding";
 
-const INITIAL_HEDERA: HederaWalletConnection = {
+// Ownership is never client state: it is derived from wallets the server verified for the signed-in user.
+type HederaState = Omit<HederaWalletConnection, "verifiedOwnership">;
+
+const INITIAL_HEDERA: HederaState = {
   connected: false,
   status: "disconnected",
   walletId: null,
@@ -49,7 +55,6 @@ const INITIAL_HEDERA: HederaWalletConnection = {
   network: null,
   sessionTopic: null,
   extensionId: null,
-  verifiedOwnership: false,
   error: null,
 };
 
@@ -65,8 +70,91 @@ const INITIAL_EVM: EvmWalletConnection = {
   error: null,
 };
 
+export type AuthStatus = "loading" | "signed_out" | "authenticating" | "authenticated" | "expired" | "unavailable";
+interface SessionData {
+  user: { id: string; userId: string; email: string | null; provider: string | null };
+  wallets: VerifiedWalletRecord[];
+}
+interface AuthState {
+  status: AuthStatus;
+  session: SessionData | null;
+  message: string | null;
+}
+type AuthAction = (supabase: SupabaseClient) => Promise<{ error: { message: string } | null }>;
+
+/**
+ * Session state comes from the server (/api/auth/session verifies the JWT), not from the browser cookie, and is
+ * refreshed whenever Supabase reports a sign-in, sign-out or failed token refresh.
+ */
+function useAuth() {
+  const [auth, setAuth] = useState<AuthState>(() =>
+    getSupabase()
+      ? { status: "loading", session: null, message: null }
+      : { status: "unavailable", session: null, message: "Sign-in is not configured." }
+  );
+
+  const refresh = useCallback(async () => {
+    const res = await apiRequest<SessionData>("/api/auth/session");
+    setAuth((prev) =>
+      "data" in res
+        ? { status: "authenticated", session: res.data, message: null }
+        : res.error.code === "unauthorized"
+          ? prev.status === "authenticated"
+            ? { status: "expired", session: null, message: "Session expired." }
+            : { status: "signed_out", session: null, message: prev.message }
+          : { status: "unavailable", session: null, message: res.error.message }
+    );
+  }, []);
+
+  // INITIAL_SESSION fires on subscribe, so the first server check needs no separate call.
+  useEffect(() => {
+    const supabase = getSupabase();
+    if (!supabase) return;
+    const sub = supabase.auth.onAuthStateChange((event) => {
+      if (["INITIAL_SESSION", "SIGNED_IN", "SIGNED_OUT", "USER_UPDATED"].includes(event)) void refresh();
+    });
+    return () => sub.data.subscription.unsubscribe();
+  }, [refresh]);
+
+  const attempt = useCallback(async (action: AuthAction, success?: string) => {
+    const supabase = getSupabase();
+    if (!supabase) return setAuth((a) => ({ ...a, message: "Sign-in is not configured." }));
+    setAuth((a) => ({ ...a, status: "authenticating", message: null }));
+    const error = await action(supabase).then(
+      (r) => r.error?.message,
+      (e: unknown) => (e instanceof Error ? e.message : "Sign-in failed.")
+    );
+    if (error || success) setAuth((a) => ({ ...a, status: "signed_out", message: error ?? success ?? null }));
+  }, []);
+
+  return {
+    ...auth,
+    refresh,
+    signInWithEmail: (email: string) =>
+      attempt(
+        (s) => s.auth.signInWithOtp({ email, options: { emailRedirectTo: `${window.location.origin}/auth/callback` } }),
+        "Check your email for the sign-in link."
+      ),
+    // Supabase Web3 (SIWE) only calls request(); the connected provider is reused instead of a second connection.
+    signInWithEthereum: (wallet: EIP1193Provider) =>
+      attempt((s) =>
+        s.auth.signInWithWeb3({
+          chain: "ethereum",
+          wallet: wallet as unknown as EthereumWallet,
+          statement: "Sign in to AXIOM. This authorizes no transaction.",
+        })
+      ),
+    // Local scope revokes this device's refresh token; other devices stay signed in.
+    signOut: async () => {
+      setAuth({ status: "signed_out", session: null, message: null });
+      await getSupabase()?.auth.signOut({ scope: "local" });
+    },
+  };
+}
+
 interface WalletContextValue {
   wallets: ConnectedWallet;
+  auth: ReturnType<typeof useAuth> & { signInWithEvm: () => Promise<void> };
   hederaExtensions: DetectedHederaExtension[];
   evmProviders: DiscoveredEvmProvider[];
   walletConnectConfigured: boolean;
@@ -100,7 +188,9 @@ interface WalletContextValue {
 const WalletContext = createContext<WalletContextValue | null>(null);
 
 export function WalletProvider({ children }: { children: ReactNode }) {
-  const [hedera, setHedera] = useState<HederaWalletConnection>(INITIAL_HEDERA);
+  const [hedera, setHedera] = useState<HederaState>(INITIAL_HEDERA);
+  const auth = useAuth();
+  const refreshAuth = auth.refresh;
   const [evm, setEvm] = useState<EvmWalletConnection>(INITIAL_EVM);
   const [hederaExtensions, setHederaExtensions] = useState<
     DetectedHederaExtension[]
@@ -136,7 +226,6 @@ export function WalletProvider({ children }: { children: ReactNode }) {
         status: "connected",
         accountId: nextAccountId,
         network: nextNetwork ?? curr.network,
-        verifiedOwnership: prev === nextAccountId ? curr.verifiedOwnership : false,
         error: null,
       }));
     },
@@ -254,7 +343,6 @@ export function WalletProvider({ children }: { children: ReactNode }) {
           network: restoredHedera.network,
           sessionTopic: restoredHedera.sessionTopic,
           extensionId: restoredHedera.extensionId,
-          verifiedOwnership: false,
           error: null,
         });
       }
@@ -323,7 +411,6 @@ export function WalletProvider({ children }: { children: ReactNode }) {
           network: outcome.network,
           sessionTopic: outcome.sessionTopic,
           extensionId: outcome.extensionId,
-          verifiedOwnership: false,
           error: null,
         });
         return true;
@@ -373,7 +460,6 @@ export function WalletProvider({ children }: { children: ReactNode }) {
           network: outcome.network,
           sessionTopic: outcome.sessionTopic,
           extensionId: outcome.extensionId,
-          verifiedOwnership: false,
           error: null,
         });
         return true;
@@ -403,11 +489,9 @@ export function WalletProvider({ children }: { children: ReactNode }) {
       hedera.accountId,
       hedera.network
     );
-    if (res.verified) {
-      setHedera((curr) => ({ ...curr, verifiedOwnership: true, error: null }));
-    }
-    return { verified: res.verified, error: res.error };
-  }, [hedera.accountId, hedera.connected, hedera.network]);
+    if (res.verified) await refreshAuth();
+    return res;
+  }, [hedera.accountId, hedera.connected, hedera.network, refreshAuth]);
 
   const disconnectHedera = useCallback(async () => {
     await disconnectHederaSession();
@@ -557,7 +641,23 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   return (
     <WalletContext.Provider
       value={{
-        wallets: { hedera, evm },
+        wallets: {
+          hedera: {
+            ...hedera,
+            verifiedOwnership: Boolean(
+              auth.session?.wallets.some(
+                (w) => w.network === `hedera-${hedera.network}` && w.accountId === hedera.accountId
+              )
+            ),
+          },
+          evm,
+        },
+        auth: {
+          ...auth,
+          signInWithEvm: async () => {
+            if (activeEvmProviderRef.current) await auth.signInWithEthereum(activeEvmProviderRef.current);
+          },
+        },
         hederaExtensions,
         evmProviders,
         walletConnectConfigured,

@@ -23,12 +23,12 @@ test("invalid values are reported by name, never fall back to mainnet, and are n
     AXIOM_ENVIRONMENT: "mainet",
     DATABASE_URL: "not a url secret-value",
     HCS_TOPIC_ID: "topic-1",
-    AUTH_SECRET: "short",
+    NEXT_PUBLIC_SUPABASE_URL: "supabase-project",
   });
   assert.equal(config.environment, "testnet");
   assert.equal(config.database.url, undefined);
   assert.equal(config.hedera.hcsTopicId, undefined);
-  assert.equal(config.auth.secret, undefined);
+  assert.equal(config.auth.url, undefined);
   assert.equal(config.issues.length, 4);
   assert.equal(config.issues.join(" ").includes("secret-value"), false);
 });
@@ -50,7 +50,7 @@ test("mainnet selects mainnet networks only when explicit", () => {
 test("api helpers return consistent envelopes and sanitize unexpected errors", async () => {
   const okRes = api.ok({ value: 1 });
   assert.deepEqual(await okRes.json(), { data: { value: 1 } });
-  assert.equal(okRes.headers.get("cache-control"), "no-store");
+  assert.equal(okRes.headers.get("cache-control"), "private, no-store");
 
   const failRes = api.fail("unavailable", "Disabled.");
   assert.equal(failRes.status, 503);
@@ -71,7 +71,7 @@ test("api helpers return consistent envelopes and sanitize unexpected errors", a
 });
 
 test("server modules are server-only and secrets are never public env vars", () => {
-  for (const file of ["src/lib/server/config.ts", "src/lib/server/api.ts", "src/lib/server/db.ts", "src/lib/server/store.ts"]) {
+  for (const file of ["config", "api", "db", "store", "auth"].map((f) => `src/lib/server/${f}.ts`)) {
     assert.ok(fs.readFileSync(path.join(REPO_ROOT, file), "utf8").startsWith('import "server-only";'));
   }
   const example = fs.readFileSync(path.join(REPO_ROOT, ".env.example"), "utf8");

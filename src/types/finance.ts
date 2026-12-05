@@ -55,6 +55,16 @@ export interface WorkspaceRecord {
   updatedAt: IsoTimestamp;
 }
 
+/** Proven key ownership of a Hedera account by one user; never spending authority. */
+export interface VerifiedWalletRecord {
+  network: NetworkId;
+  accountId: string;
+  userId: string;
+  keyType: "ED25519" | "ECDSA_SECP256K1";
+  publicKey: string;
+  verifiedAt: IsoTimestamp;
+}
+
 export interface WalletRecord extends Owned {
   environment: FinancialEnvironment;
   network: NetworkId;

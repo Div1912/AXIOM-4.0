@@ -26,6 +26,7 @@ interface OnboardingLayoutProps {
   onOpenWalletDialog: () => void;
   onSwitchToWalletMode?: () => void;
   accountChangeNotice?: string | null;
+  authNotice?: string | null;
   onDismissAccountChangeNotice?: () => void;
   children: ReactNode;
 }
@@ -39,6 +40,7 @@ export function OnboardingLayout({
   onOpenWalletDialog,
   onSwitchToWalletMode,
   accountChangeNotice,
+  authNotice,
   onDismissAccountChangeNotice,
   children,
 }: OnboardingLayoutProps) {
@@ -136,7 +138,7 @@ export function OnboardingLayout({
         </div>
       )}
 
-      {/* Account Switch Protection Banner */}
+      {/* Account Switch & Callback Auth Notice */}
       {accountChangeNotice && (
         <div className="relative z-10 border-b border-[var(--axiom-warn)]/45 bg-[#1B1810]/90 backdrop-blur-md">
           <div className="axiom-container flex items-center justify-between gap-3 py-2 text-xs">
@@ -152,6 +154,13 @@ export function OnboardingLayout({
                 Dismiss
               </button>
             )}
+          </div>
+        </div>
+      )}
+      {authNotice && (
+        <div role="alert" className="relative z-10 border-b border-[var(--axiom-warn)]/45 bg-[#1B1810]/90 backdrop-blur-md">
+          <div className="axiom-container py-2 text-xs text-[var(--axiom-warn)]">
+            {authNotice}
           </div>
         </div>
       )}

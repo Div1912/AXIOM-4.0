@@ -12,12 +12,14 @@ import { HederaSetupStep } from "@/components/onboarding/steps/HederaSetupStep";
 import { UnichainSetupStep } from "@/components/onboarding/steps/UnichainSetupStep";
 import { WalletStep } from "@/components/onboarding/steps/WalletStep";
 import { WelcomeStep } from "@/components/onboarding/steps/WelcomeStep";
+import { apiRequest } from "@/lib/supabase";
 import { inspectHederaAccount } from "@/lib/wallets/hedera-mirror";
 import { inspectUnichainAccount } from "@/lib/wallets/unichain-rpc";
 import {
   DEFAULT_FINANCIAL_POLICY,
   generateWorkspaceId,
   getActiveWorkspaceSnapshot,
+  importWorkspace,
   subscribeWorkspaceStore,
   upsertWorkspace,
 } from "@/lib/workspace-storage";
@@ -48,6 +50,19 @@ export function OnboardingFlow() {
     getActiveWorkspaceSnapshot,
     () => undefined
   );
+  const { auth } = useWallets();
+  const authNotice =
+    !auth.session && searchParams.get("auth") === "failed"
+      ? "Sign-in link expired or invalid. Request a new email link or use your wallet."
+      : null;
+
+  // Returning users on a new browser get their authorized workspaces back instead of repeating onboarding.
+  useEffect(() => {
+    if (activeWorkspace !== null || bypassRedirect || !auth.session) return;
+    void apiRequest<TreasuryWorkspace[]>("/api/workspaces").then((res) => {
+      if ("data" in res) res.data.forEach(upsertWorkspace);
+    });
+  }, [activeWorkspace, auth.session, bypassRedirect]);
 
   useEffect(() => {
     if (activeWorkspace && !bypassRedirect) {
@@ -67,14 +82,17 @@ export function OnboardingFlow() {
     <OnboardingWizard
       key={isEditMode && activeWorkspace ? activeWorkspace.id : isNewMode ? "new" : "fresh"}
       initialWorkspace={isEditMode ? activeWorkspace : null}
+      authNotice={authNotice}
     />
   );
 }
 
 function OnboardingWizard({
   initialWorkspace,
+  authNotice,
 }: {
   initialWorkspace: TreasuryWorkspace | null;
+  authNotice: string | null;
 }) {
   const router = useRouter();
   const {
@@ -137,6 +155,7 @@ function OnboardingWizard({
       : { ...DEFAULT_FINANCIAL_POLICY }
   );
 
+  const [completeError, setCompleteError] = useState<string | null>(null);
   const [walletDialogOpen, setWalletDialogOpen] = useState(false);
   const [walletDialogTab, setWalletDialogTab] = useState<"hedera" | "evm">(
     "hedera"
@@ -473,7 +492,7 @@ function OnboardingWizard({
     setWalletDialogOpen(true);
   }
 
-  function handleCompleteOnboarding() {
+  async function handleCompleteOnboarding() {
     if (!effectiveSettlementAccountId) return;
     const now = new Date().toISOString();
     const workspace: TreasuryWorkspace = {
@@ -501,6 +520,12 @@ function OnboardingWizard({
       updatedAt: now,
     };
 
+    // Genuine workspaces are created server-side first (verified owner only); local records migrate with them.
+    if (mode === "wallet") {
+      setCompleteError(null);
+      const res = await importWorkspace(workspace);
+      if ("error" in res) return setCompleteError(res.error.message);
+    }
     upsertWorkspace(workspace);
     router.push("/app/overview");
   }
@@ -531,6 +556,7 @@ function OnboardingWizard({
         }
       }}
       accountChangeNotice={accountChangeNotice}
+      authNotice={authNotice}
       onDismissAccountChangeNotice={dismissAccountChangeNotice}
     >
       {effectiveCurrentStep === 1 && (
@@ -592,6 +618,7 @@ function OnboardingWizard({
           inspection={activeHederaInspection}
           onRefreshInspection={refreshHederaInspection}
           onOpenWalletDialog={() => openWalletModal("hedera")}
+          onConnectEvm={() => openWalletModal("evm")}
           onBack={() => goToStep(2)}
           onContinue={() => goToStep(4)}
         />
@@ -688,7 +715,8 @@ function OnboardingWizard({
           policy={effectivePolicy}
           onEditStep={(step) => goToStep(step)}
           onBack={() => goToStep(6)}
-          onComplete={handleCompleteOnboarding}
+          error={completeError}
+          onComplete={() => void handleCompleteOnboarding()}
         />
       )}
 

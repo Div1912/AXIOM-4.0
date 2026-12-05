@@ -1,6 +1,7 @@
 import "server-only";
-import { createHash } from "node:crypto";
-import { HEDERA_NETWORKS } from "@/lib/networks";
+import { createHash, randomBytes } from "node:crypto";
+import { PublicKey } from "@hiero-ledger/sdk";
+import { HEDERA_NETWORKS, isValidHederaAccountId } from "@/lib/networks";
 import { decimalToBaseUnits, type ObjectiveConstraints, type ObjectiveStatus, type StoredFinancialObjective } from "@/lib/objectives";
 import type { StoredTreasuryObligation } from "@/lib/treasury-management";
 import type { StoredTrustProvider } from "@/lib/trust-center";
@@ -24,6 +25,7 @@ import type {
   FinancialPolicyRecord,
   NetworkId,
   ObjectiveRecord,
+  VerifiedWalletRecord,
   WorkspaceRecord,
 } from "@/types/finance";
 import type { DisplayCurrency, FinancialPolicy, SettlementAsset, TreasuryWorkspace } from "@/types/onboarding";
@@ -58,7 +60,7 @@ const assetId = (network: NetworkId, asset: SettlementAsset) =>
 
 // Identity and workspaces --------------------------------------------------------------------------------------
 
-/** Phase 04.03 calls this after verifying a public identity (e.g. a signed wallet challenge). */
+/** Maps a verified identity (Supabase Auth user ID) to its single AXIOM user; repeated calls never duplicate it. */
 export async function ensureUser(db: Database, identityRef: string): Promise<string> {
   const rows = await read(db, null, "select axiom_private.ensure_user($1) as id", [identityRef]);
   return rows[0].id as string;
@@ -100,6 +102,141 @@ export async function listWorkspaces(db: Database, userId: string): Promise<(Wor
      where m.user_id = $1 order by w.created_at`,
     [userId]
   );
+  return rows.map((r) => toRecord(r));
+}
+
+/** Authorized workspace selection: non-members and unknown IDs get the same forbidden answer. */
+export function getWorkspace(db: Database, userId: string, workspaceId: string) {
+  return transaction(db, userId, async (tx) => {
+    const { role } = await requireRole(tx, userId, workspaceId, ["owner", "operator", "approver", "viewer"]);
+    const { rows } = await tx.query<Row>("select * from workspaces where id = $1", [workspaceId]);
+    return { ...toRecord<WorkspaceRecord>(rows[0]), role };
+  });
+}
+
+const usdcValue = (v: unknown) => (v === null || v === undefined ? undefined : Number(v) / 1e6);
+
+/** Genuine workspaces in the browser's shape with their latest policy, so returning users skip onboarding. */
+export async function restorableWorkspaces(db: Database, userId: string): Promise<TreasuryWorkspace[]> {
+  const rows = await read(
+    db,
+    userId,
+    `select w.*, to_jsonb(p) as policy from workspaces w join workspace_members m on m.workspace_id = w.id and m.user_id = $1
+     cross join lateral (select * from financial_policies where workspace_id = w.id order by version desc limit 1) p
+     where w.environment <> 'demo' order by w.created_at`,
+    [userId]
+  );
+  return rows.map((r) => {
+    const p = r.policy as Row;
+    return {
+      id: (r.import_ref ?? r.id) as string,
+      name: r.name as string,
+      environment: r.environment as TreasuryWorkspace["environment"],
+      settlementNetwork: "hedera",
+      settlementAccountId: r.settlement_account_id as string,
+      defaultSettlementAsset: r.settlement_asset as SettlementAsset,
+      displayCurrency: r.display_currency as DisplayCurrency,
+      mode: "wallet",
+      policy: {
+        ...(p.permissions as Partial<FinancialPolicy>),
+        maxPerOperationUsdc: Number(p.max_per_operation_usdc) / 1e6,
+        maxDailySpendUsdc: Number(p.max_daily_spend_usdc) / 1e6,
+        maxCapitalExpenditureUsdc: usdcValue(p.max_capital_expenditure_usdc),
+        maxExecutionCostUsdc: usdcValue(p.max_execution_cost_usdc),
+        maxIntelligenceBudgetUsdc: Number(p.max_intelligence_budget_usdc) / 1e6,
+        minTreasuryReserveUsdc: usdcValue(p.min_treasury_reserve_usdc),
+        maxSlippageBps: (p.max_slippage_bps as number | null) ?? undefined,
+        requireHumanApproval: p.require_human_approval as boolean,
+        allowedExecutionNetworks: p.allowed_networks as FinancialPolicy["allowedExecutionNetworks"],
+        allowedOperations: p.allowed_operations as FinancialPolicy["allowedOperations"],
+        allowCrossChainFunding: Boolean((p.permissions as Row).allowCrossChainFunding),
+        boundAccountId: p.bound_account_id as string | null,
+      },
+      completedOnboarding: true,
+      createdAt: (r.created_at as Date).toISOString(),
+      updatedAt: (r.updated_at as Date).toISOString(),
+    };
+  });
+}
+
+// Wallet ownership ---------------------------------------------------------------------------------------------
+
+const CHALLENGE_TTL_MS = 5 * 60_000;
+const SUPPORTED_KEYS = ["ED25519", "ECDSA_SECP256K1"];
+export type AccountKey = { _type: string; key: string } | null;
+
+/** Current account key from the Mirror Node for the challenge's own network; never a client-supplied key. */
+export async function mirrorAccountKey(network: NetworkId, accountId: string): Promise<AccountKey> {
+  const base = HEDERA_NETWORKS[network === "hedera-mainnet" ? "mainnet" : "testnet"].rpcOrMirrorUrl.replace(/\/$/, "");
+  const res = await fetch(`${base}/api/v1/accounts/${accountId}`, { signal: AbortSignal.timeout(5000), cache: "no-store" });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new StoreError("unavailable", "Hedera Mirror Node could not confirm the account key.");
+  const account = (await res.json()) as { deleted?: boolean; key?: AccountKey };
+  return account.deleted ? null : (account.key ?? null);
+}
+
+/** Issues a random, single-use challenge bound to this user, network, account and domain (max 5 per 10 minutes). */
+export async function createWalletChallenge(db: Database, userId: string, input: { network: string; accountId: string; domain: string }) {
+  if (!["hedera-testnet", "hedera-mainnet"].includes(input.network) || !isValidHederaAccountId(input.accountId)) {
+    throw new StoreError("invalid", "A Hedera network and account ID (0.0.x) are required.");
+  }
+  const issued = new Date();
+  const expires = new Date(issued.getTime() + CHALLENGE_TTL_MS);
+  const message = [
+    `${input.domain} asks you to prove ownership of Hedera account ${input.accountId} on ${input.network}.`,
+    "Signing authorizes no transaction and grants no spending permission.",
+    `Nonce: ${randomBytes(16).toString("hex")}`,
+    `Issued At: ${issued.toISOString()}`,
+    `Expiration Time: ${expires.toISOString()}`,
+  ].join("\n");
+  const rows = await transaction(db, userId, async (tx) => {
+    await tx.query("select pg_advisory_xact_lock(hashtext($1))", [userId]);
+    return (await tx.query<Row>(
+      `insert into wallet_challenges (user_id, network, account_id, message, expires_at)
+       select $1, $2, $3, $4, $5 where (select count(*) from wallet_challenges where user_id = $1 and created_at > now() - interval '10 minutes') < 5
+       returning id, message, expires_at`,
+      [userId, input.network, input.accountId.trim(), message, expires]
+    )).rows;
+  });
+  if (!rows[0]) throw new StoreError("rate_limited", "Too many verification requests; try again in a few minutes.");
+  return toRecord<{ id: string; message: string; expiresAt: string }>(rows[0]);
+}
+
+/**
+ * Consumes the challenge atomically before checking the signature (so it is single-use either way), then verifies
+ * it against the account's current single ED25519 or ECDSA key. Key lists and threshold keys are rejected.
+ */
+export async function verifyWalletChallenge(db: Database, userId: string, input: { challengeId: string; signature: string },
+  accountKey: (network: NetworkId, accountId: string) => Promise<AccountKey> = mirrorAccountKey) {
+  if (!/^[0-9a-f]{128}$/i.test(input.signature)) throw new StoreError("invalid", "Signature must be 64 bytes of hex.");
+  const [challenge] = await read(db, userId,
+    `update wallet_challenges set consumed_at = now()
+     where id = $1 and user_id = $2 and consumed_at is null and expires_at > now() returning network, account_id, message`,
+    [input.challengeId, userId]);
+  if (!challenge) throw new StoreError("invalid", "Challenge expired or already used; request a new one.");
+  const { network, account_id: accountId, message } = challenge as { network: NetworkId; account_id: string; message: string };
+
+  const key = await accountKey(network, accountId);
+  if (!key || !SUPPORTED_KEYS.includes(key._type)) throw new StoreError("invalid", "Account not found, or not a single ED25519 or ECDSA key account.");
+  const publicKey = key._type === "ED25519" ? PublicKey.fromStringED25519(key.key) : PublicKey.fromStringECDSA(key.key);
+  const signed = Buffer.from(`\x19Hedera Signed Message:\n${message.length}${message}`);
+  if (!publicKey.verify(signed, Buffer.from(input.signature, "hex"))) throw new StoreError("invalid", "Signature does not match the account key.");
+
+  return transaction(db, userId, async (tx) => {
+    const params = [network, accountId, userId, key._type, key.key.toLowerCase()];
+    const row = (await tx.query<Row>(
+      `update verified_wallets set key_type = $4, public_key = $5, verified_at = now()
+       where network = $1 and account_id = $2 and user_id = $3 returning *`, params)).rows[0] ??
+      (await tx.query<Row>(
+        `insert into verified_wallets (network, account_id, user_id, key_type, public_key) values ($1, $2, $3, $4, $5)
+         on conflict do nothing returning *`, params)).rows[0];
+    if (!row) throw new StoreError("conflict", "This wallet is already verified by another account.");
+    return toRecord<VerifiedWalletRecord>(row);
+  });
+}
+
+export async function listVerifiedWallets(db: Database, userId: string): Promise<VerifiedWalletRecord[]> {
+  const rows = await read(db, userId, "select * from verified_wallets where user_id = $1 order by verified_at", [userId]);
   return rows.map((r) => toRecord(r));
 }
 
@@ -380,15 +517,25 @@ const PROVIDER_AUTH = { Authorized: "authorized", Restricted: "restricted", Revo
 export function importLocalWorkspace(db: Database, userId: string, local: LocalWorkspaceExport) {
   const { workspace: w } = local;
   if (w?.mode !== "wallet") return Promise.reject(new StoreError("invalid", "Demo workspaces are simulations and are not imported."));
+  if (typeof w.policy !== "object" || !w.policy) return Promise.reject(new StoreError("invalid", "A financial policy is required."));
   const mine = <T extends { workspaceId: string; mode: string; environment: string }>(items: T[] = []) =>
     items.filter((i) => i.workspaceId === w.id && i.mode === "wallet" && i.environment === w.environment);
 
   return transaction(db, userId, async (tx) => {
+    // Only the verified owner of the settlement account can bring it into a genuine workspace.
+    const verified = (await tx.query<Row>("select verified_at from verified_wallets where network = $1 and account_id = $2",
+      [settlementNetwork(w.environment).id, w.settlementAccountId])).rows[0];
+    if (!verified) throw new StoreError("forbidden", "Verify wallet ownership before importing this workspace.");
     const ws = (await insertWorkspace(tx, userId, { name: w.name, environment: w.environment, settlementAccountId: w.settlementAccountId,
       settlementAsset: w.defaultSettlementAsset, displayCurrency: w.displayCurrency, policy: w.policy }, w.id)) ??
       (await tx.query<Row>("select * from workspaces where owner_id = $1 and import_ref = $2", [userId, w.id])).rows[0];
     const workspaceId = ws.id as string;
     const network = ws.settlement_network as NetworkId;
+    await tx.query(
+      `insert into wallets (workspace_id, environment, network, address, role, ownership_verified_at)
+       values ($1, $2, $3, $4, 'settlement', $5) on conflict do nothing`,
+      [workspaceId, ws.environment, network, ws.settlement_account_id, verified.verified_at]
+    );
     const counts = { imported: 0, existing: 0, skipped: 0 };
     const attempt = async (insert: () => Promise<unknown>) => {
       await tx.query("savepoint item");

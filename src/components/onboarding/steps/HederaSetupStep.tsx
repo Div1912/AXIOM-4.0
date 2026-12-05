@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -14,6 +14,7 @@ import { useWallets } from "@/components/providers/WalletProvider";
 import { HederaLogo, HederaMark } from "@/components/icons/BrandMarks";
 import { UsdcMark } from "@/components/icons/WalletMarks";
 import { AccountSummary } from "@/components/onboarding/AccountSummary";
+import { AuthPanel } from "@/components/onboarding/AuthPanel";
 import { NetworkSelector } from "@/components/onboarding/NetworkSelector";
 import { OnboardingErrorState } from "@/components/onboarding/OnboardingErrorState";
 import { HEDERA_NETWORKS } from "@/lib/networks";
@@ -30,6 +31,7 @@ interface HederaSetupStepProps {
   inspection: HederaAccountInspection | null;
   onRefreshInspection: (accountId: string, env: HederaEnvironment) => void;
   onOpenWalletDialog: () => void;
+  onConnectEvm: () => void;
   onBack: () => void;
   onContinue: () => void;
 }
@@ -41,10 +43,14 @@ export function HederaSetupStep({
   inspection,
   onRefreshInspection,
   onOpenWalletDialog,
+  onConnectEvm,
   onBack,
   onContinue,
 }: HederaSetupStepProps) {
+  const [verifying, setVerifying] = useState(false);
+  const [verifyError, setVerifyError] = useState<string | null>(null);
   const {
+    auth,
     wallets,
     verifyHederaOwnership,
     disconnectHedera,
@@ -80,13 +86,24 @@ export function HederaSetupStep({
       wallets.hedera.status === "rejected" ||
       Boolean(wallets.hedera.error));
 
+  // Genuine workspaces need an authenticated user who has proven ownership of the settlement account.
   const canContinue =
     mode === "demo" ||
     (wallets.hedera.connected &&
       wallets.hedera.status === "connected" &&
       Boolean(wallets.hedera.accountId) &&
       !walletNetworkMismatch &&
-      !hasHederaError);
+      !hasHederaError &&
+      Boolean(auth.session) &&
+      wallets.hedera.verifiedOwnership);
+
+  async function handleVerify() {
+    setVerifying(true);
+    setVerifyError(null);
+    const res = await verifyHederaOwnership();
+    setVerifyError(res.verified ? null : (res.error ?? "Verification failed."));
+    setVerifying(false);
+  }
 
   return (
     <div className="space-y-5">
@@ -241,6 +258,8 @@ export function HederaSetupStep({
             </div>
           </div>
 
+          {mode === "wallet" && <AuthPanel onConnectEvm={onConnectEvm} />}
+
           {/* Compact Action + Status Strip */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-[4px] border border-white/10 bg-black/45 px-3.5 py-2.5 text-xs">
             <div className="flex items-center gap-2 text-[var(--axiom-ink-secondary)]">
@@ -249,10 +268,12 @@ export function HederaSetupStep({
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-[#AFDDFF]" />
                   <span>Querying Mirror Node...</span>
                 </>
-              ) : inspection?.error ? (
+              ) : verifyError || inspection?.error ? (
                 <span className="text-[var(--axiom-warn)]">
-                  {inspection.error}
+                  {verifyError ?? inspection?.error}
                 </span>
+              ) : mode === "wallet" && auth.session && !wallets.hedera.verifiedOwnership ? (
+                <span>Verify wallet ownership.</span>
               ) : (
                 <span>
                   {hederaEnvironment === "testnet"
@@ -279,13 +300,14 @@ export function HederaSetupStep({
                 Refresh
               </button>
 
-              {mode === "wallet" && !wallets.hedera.verifiedOwnership && (
+              {mode === "wallet" && auth.session && !wallets.hedera.verifiedOwnership && (
                 <button
                   type="button"
-                  onClick={() => void verifyHederaOwnership()}
-                  className="inline-flex min-h-[32px] items-center gap-1.5 rounded-[3px] border border-[#AFDDFF]/45 bg-[#AFDDFF]/12 px-2.5 font-manrope text-[11px] font-medium text-[#AFDDFF] hover:bg-[#AFDDFF]/20"
+                  disabled={verifying}
+                  onClick={() => void handleVerify()}
+                  className="inline-flex min-h-[32px] items-center gap-1.5 rounded-[3px] border border-[#AFDDFF]/45 bg-[#AFDDFF]/12 px-2.5 font-manrope text-[11px] font-medium text-[#AFDDFF] hover:bg-[#AFDDFF]/20 disabled:opacity-50"
                 >
-                  <ShieldCheck className="h-3.5 w-3.5" />
+                  {verifying ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
                   Verify Ownership
                 </button>
               )}

@@ -38,6 +38,7 @@ interface OnboardingReviewProps {
   policy: FinancialPolicy;
   onEditStep: (step: OnboardingStep) => void;
   onBack: () => void;
+  error: string | null;
   onComplete: () => void;
 }
 
@@ -54,6 +55,7 @@ export function OnboardingReview({
   policy,
   onEditStep,
   onBack,
+  error,
   onComplete,
 }: OnboardingReviewProps) {
   const hederaNet = HEDERA_NETWORKS[hederaEnvironment];
@@ -194,10 +196,17 @@ export function OnboardingReview({
       <div className="flex items-center gap-2.5 rounded-[4px] border border-[var(--axiom-accent-border)] bg-[var(--axiom-accent-dim)] px-4 py-3 text-xs text-white">
         <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--axiom-accent)]" />
         <span>
-          Saves local non-sensitive config only · Zero keys or on-chain
-          transactions.
+          {mode === "demo"
+            ? "Saves local non-sensitive config only · Zero keys or on-chain transactions."
+            : "Saves to your verified account · Zero keys or on-chain transactions."}
         </span>
       </div>
+
+      {error && (
+        <p role="alert" className="text-xs text-[var(--axiom-warn)]">
+          {error}
+        </p>
+      )}
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-5">
         <button

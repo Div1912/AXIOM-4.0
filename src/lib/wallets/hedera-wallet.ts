@@ -1,5 +1,6 @@
 import type DAppConnectorType from "@hashgraph/hedera-wallet-connect/dist/lib/dapp";
 import type { SessionTypes } from "@walletconnect/types";
+import { apiRequest } from "@/lib/supabase";
 import type { HederaEnvironment, HederaWalletId } from "@/types/onboarding";
 
 export interface DetectedHederaExtension {
@@ -212,13 +213,16 @@ async function getOrInitConnector(
     const ledgerId =
       network === "mainnet" ? LedgerId.MAINNET : LedgerId.TESTNET;
 
+    const chainId =
+      network === "mainnet" ? HederaChainId.Mainnet : HederaChainId.Testnet;
+
     const connector = new DAppConnector(
       getDAppMetadata(),
       ledgerId,
       projectId,
-      Object.values(HederaJsonRpcMethod),
+      [HederaJsonRpcMethod.GetNodeAddresses, HederaJsonRpcMethod.SignMessage],
       [HederaSessionEvent.ChainChanged, HederaSessionEvent.AccountsChanged],
-      [HederaChainId.Testnet, HederaChainId.Mainnet],
+      [chainId],
       "error"
     );
 
@@ -355,10 +359,11 @@ export async function connectHederaWalletConnect(
   };
 }
 
+/** Signs a server-issued challenge; the server verifies it against the account key on the Mirror Node. */
 export async function verifyHederaOwnershipSignature(
   accountId: string,
   network: HederaEnvironment
-): Promise<{ verified: boolean; signatureMap?: string; error?: string }> {
+): Promise<{ verified: boolean; error?: string }> {
   if (!activeConnector || !activeConnector.walletConnectClient) {
     return {
       verified: false,
@@ -366,20 +371,24 @@ export async function verifyHederaOwnershipSignature(
     };
   }
   try {
-    const nonce =
-      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-        ? crypto.randomUUID()
-        : `${Date.now()}`;
-    const message = `AXIOM 4.0 Read-Only Treasury Verification\nAccount: hedera:${network}:${accountId}\nNonce: ${nonce}\nNote: This signature verifies account ownership only and authorizes zero transactions.`;
+    const challenge = await apiRequest<{ id: string; message: string }>("/api/wallets/challenge", {
+      network: `hedera-${network}`,
+      accountId,
+    });
+    if ("error" in challenge) return { verified: false, error: challenge.error.message };
     const res = await activeConnector.signMessage({
       signerAccountId: `hedera:${network}:${accountId}`,
-      message,
+      message: challenge.data.message,
     });
-    const signatureMap = res?.result?.signatureMap;
-    return {
-      verified: Boolean(signatureMap),
-      signatureMap,
-    };
+    const { base64StringToSignatureMap } = await import("@hashgraph/hedera-wallet-connect");
+    const pair = base64StringToSignatureMap(res.result.signatureMap).sigPair[0];
+    const signature = pair?.ed25519 ?? pair?.ECDSASecp256k1;
+    if (!signature) return { verified: false, error: "Wallet returned no supported signature." };
+    const verified = await apiRequest("/api/wallets/verify", {
+      challengeId: challenge.data.id,
+      signature: Array.from(signature, (b) => b.toString(16).padStart(2, "0")).join(""),
+    });
+    return "error" in verified ? { verified: false, error: verified.error.message } : { verified: true };
   } catch (err) {
     return {
       verified: false,
