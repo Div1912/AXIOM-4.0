@@ -202,3 +202,96 @@ export async function inspectHederaAccount(
     clearTimeout(timeout);
   }
 }
+
+export interface MirrorTransactionSummary {
+  transactionId: string;
+  name: string;
+  result: string;
+  consensusTimestamp: string;
+  timestampIso: string;
+  chargedFeeHbar: string;
+  entityId: string | null;
+  explorerUrl: string;
+}
+
+export interface HederaTransactionFeed {
+  status: "ready" | "unavailable" | "error";
+  transactions: MirrorTransactionSummary[];
+  error: string | null;
+}
+
+interface MirrorTxResponse {
+  transactions?: Array<{
+    transaction_id?: string;
+    name?: string;
+    result?: string;
+    consensus_timestamp?: string;
+    charged_tx_fee?: number;
+    entity_id?: string | null;
+  }>;
+}
+
+function mirrorTsToIso(ts?: string): string {
+  if (!ts) return new Date(0).toISOString();
+  const sec = Number.parseFloat(ts);
+  if (!Number.isFinite(sec) || sec <= 0) return new Date(0).toISOString();
+  return new Date(Math.floor(sec * 1000)).toISOString();
+}
+
+export async function fetchHederaAccountTransactions(
+  accountId: string,
+  network: HederaEnvironment,
+  limit = 10
+): Promise<HederaTransactionFeed> {
+  const trimmed = accountId.trim();
+  const netConfig = HEDERA_NETWORKS[network];
+  if (!isValidHederaAccountId(trimmed)) {
+    return { status: "error", transactions: [], error: "Invalid Hedera Account ID." };
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8500);
+  try {
+    const base = netConfig.rpcOrMirrorUrl.replace(/\/$/, "");
+    const res = await fetch(
+      `${base}/api/v1/transactions?account.id=${encodeURIComponent(
+        trimmed
+      )}&limit=${limit}&order=desc`,
+      { headers: { Accept: "application/json" }, signal: controller.signal }
+    );
+    if (!res.ok) {
+      return {
+        status: res.status === 404 ? "unavailable" : "error",
+        transactions: [],
+        error: `Mirror Node returned HTTP ${res.status}`,
+      };
+    }
+    const json = (await res.json()) as MirrorTxResponse;
+    const txs: MirrorTransactionSummary[] = (json.transactions ?? [])
+      .filter((t) => Boolean(t.transaction_id))
+      .map((t) => {
+        const txId = t.transaction_id ?? "";
+        const feeTiny = typeof t.charged_tx_fee === "number" ? t.charged_tx_fee : 0;
+        return {
+          transactionId: txId,
+          name: t.name ?? "TRANSACTION",
+          result: t.result ?? "UNKNOWN",
+          consensusTimestamp: t.consensus_timestamp ?? "",
+          timestampIso: mirrorTsToIso(t.consensus_timestamp),
+          chargedFeeHbar: `${formatTinybarsToHbar(feeTiny)} HBAR`,
+          entityId: t.entity_id ?? null,
+          explorerUrl: `${netConfig.explorerUrl}/transaction/${encodeURIComponent(txId)}`,
+        };
+      });
+    return { status: "ready", transactions: txs, error: null };
+  } catch (err) {
+    return {
+      status: "error",
+      transactions: [],
+      error:
+        err instanceof Error ? err.message : "Failed to load Hedera transactions.",
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}

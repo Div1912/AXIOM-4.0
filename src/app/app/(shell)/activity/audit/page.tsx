@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import { ApplicationSectionView } from "@/components/app-shell/PageScaffold";
+import { ActivityAuditView } from "@/components/activity/ActivityAuditView";
 
-export const metadata: Metadata = { title: "HCS Audit Trail" };
+export const metadata: Metadata = { title: "Audit Trail" };
 
 export default function ActivityAuditPage() {
-  return <ApplicationSectionView route="/app/activity/audit" />;
+  return <ActivityAuditView activeTab="audit" />;
 }

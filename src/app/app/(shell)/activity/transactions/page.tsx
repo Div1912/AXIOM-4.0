@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import { ApplicationSectionView } from "@/components/app-shell/PageScaffold";
+import { ActivityAuditView } from "@/components/activity/ActivityAuditView";
 
-export const metadata: Metadata = { title: "Transaction History" };
+export const metadata: Metadata = { title: "Transactions" };
 
 export default function ActivityTransactionsPage() {
-  return <ApplicationSectionView route="/app/activity/transactions" />;
+  return <ActivityAuditView activeTab="transactions" />;
 }

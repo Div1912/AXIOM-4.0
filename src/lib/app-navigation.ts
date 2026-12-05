@@ -81,7 +81,7 @@ export const SECTION_TABS: Record<AppSectionKey, ContextualTab[]> = {
     { label: "Allocation", href: "/app/treasury?tab=allocation" },
   ],
   activity: [
-    { label: "Overview", href: "/app/activity" },
+    { label: "All Activity", href: "/app/activity" },
     { label: "Transactions", href: "/app/activity/transactions" },
     { label: "Execution", href: "/app/activity/execution" },
     { label: "Audit Trail", href: "/app/activity/audit" },
@@ -217,24 +217,22 @@ export const APP_ROUTES = {
   },
   "/app/activity": {
     path: "/app/activity",
-    title: "Activity & Records",
+    title: "Activity",
     sectionTitle: "Activity",
     sectionHref: "/app/activity",
     sectionKey: "activity",
-    phaseTag: "Phase 05 — Execution & Verifiable Telemetry",
-    description:
-      "Unified operational history spanning wallet transactions, bounded execution runs, and HCS rationale proofs.",
+    phaseTag: "Phase 03.11 — Activity & HCS Audit Trail",
+    description: "Track every financial decision.",
     layout: "table",
   },
   "/app/activity/transactions": {
     path: "/app/activity/transactions",
-    title: "Transaction History",
+    title: "Transactions",
     sectionTitle: "Activity",
     sectionHref: "/app/activity",
     sectionKey: "activity",
-    phaseTag: "Phase 05.01 — Settled Transfers & Swaps",
-    description:
-      "Inspect executed Hedera and Unichain transactions linked to this treasury workspace.",
+    phaseTag: "Phase 03.11 — Ledger & Swap Transactions",
+    description: "Track every financial decision.",
     layout: "table",
   },
   "/app/activity/execution": {
@@ -249,13 +247,12 @@ export const APP_ROUTES = {
   },
   "/app/activity/audit": {
     path: "/app/activity/audit",
-    title: "HCS Audit Trail",
+    title: "Audit Trail",
     sectionTitle: "Activity",
     sectionHref: "/app/activity",
     sectionKey: "activity",
-    phaseTag: "Phase 05.03 — Verifiable Consensus Logs",
-    description:
-      "Immutable Hedera Consensus Service decision hashes, counterfactual comparisons, and safe-halt attestations.",
+    phaseTag: "Phase 03.11 — HCS Decision Audit Records",
+    description: "Track every financial decision.",
     layout: "table",
   },
   "/app/trust": {
