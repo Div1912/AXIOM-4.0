@@ -7,14 +7,22 @@ import { formatIntegerTokenUnits } from "@/lib/treasury-overview";
 import type { HederaTransactionFeed } from "@/lib/wallets/hedera-mirror";
 import type {
   AgentEventRecord,
+  AgentIdentityRecord,
   AuditRecord,
+  CrossChainRouteQuote,
+  CrossChainTransferRecord,
   FinancialPolicyRecord,
+  HcsAnchorReceipt,
+  HcsTopicRecord,
   NetworkId,
   ObjectiveRecord,
   ObligationRecord,
+  SignedEvidenceEnvelope,
   TreasurySummary,
+  UniswapQuoteResult,
   WalletRecord,
   WorkspaceRecord,
+  X402PaymentRecord,
 } from "@/types/finance";
 import type {
   DisplayCurrency,
@@ -359,3 +367,107 @@ export function toPolicyHistoryFromVersions(
   }
   return out;
 }
+
+// Phase 05.03-05.08 Web3 Infrastructure client helpers
+
+export const fetchWorkspaceUniswap = (serverId: string, owner?: string) =>
+  apiRequest<{ environment: string; capabilities: Array<{ id: string; status: string; detail: string }>; tokenAccess: unknown }>(
+    `/api/workspaces/${serverId}/uniswap${owner ? `?owner=${encodeURIComponent(owner)}` : ""}`
+  );
+
+export const quoteWorkspaceUniswap = (
+  serverId: string,
+  body: { tokenIn: string; tokenOut: string; amountIn?: string; amountOut?: string; slippageBps: number; sender: string; recipient?: string }
+) => apiRequest<UniswapQuoteResult>(`/api/workspaces/${serverId}/uniswap`, body, "POST");
+
+export const prepareWorkspaceUniswapSwap = (serverId: string, body: Record<string, unknown>) =>
+  apiRequest<Record<string, unknown>>(`/api/workspaces/${serverId}/uniswap/prepare`, body, "POST");
+
+export const fetchWorkspaceCrossChain = (serverId: string, objectiveId?: string) =>
+  apiRequest<{
+    environment: string;
+    capabilities: Array<{ id: string; status: string; detail: string }>;
+    transfers: CrossChainTransferRecord[];
+  }>(`/api/workspaces/${serverId}/cross-chain${objectiveId ? `?objectiveId=${encodeURIComponent(objectiveId)}` : ""}`);
+
+export const quoteWorkspaceCrossChain = (
+  serverId: string,
+  body: { objectiveId: string; amountUsdt0?: string; slippageBps?: number; recipientHederaAccount?: string; sourceWalletId?: string }
+) => apiRequest<CrossChainRouteQuote>(`/api/workspaces/${serverId}/cross-chain`, { action: "quote", ...body }, "POST");
+
+export const createWorkspaceCrossChainTransfer = (serverId: string, body: Record<string, unknown>) =>
+  apiRequest<CrossChainTransferRecord>(`/api/workspaces/${serverId}/cross-chain`, { action: "create", ...body }, "POST");
+
+export const updateWorkspaceCrossChainTransfer = (serverId: string, transferId: string, body: Record<string, unknown>) =>
+  apiRequest<CrossChainTransferRecord>(`/api/workspaces/${serverId}/cross-chain/${transferId}`, body, "PATCH");
+
+export const fetchWorkspaceProviders = (serverId: string) =>
+  apiRequest<{ providers: Array<Record<string, unknown>>; standardsNote?: string }>(`/api/workspaces/${serverId}/providers`);
+
+export const registerWorkspaceProvider = (
+  serverId: string,
+  body: { ensName: string; providerType?: string; maxPriceUsdc?: string }
+) => apiRequest<Record<string, unknown>>(`/api/workspaces/${serverId}/providers`, body, "POST");
+
+export const updateWorkspaceProvider = (serverId: string, providerId: string, body: Record<string, unknown>) =>
+  apiRequest<Record<string, unknown>>(`/api/workspaces/${serverId}/providers/${providerId}`, body, "PATCH");
+
+export const verifyWorkspaceProviderEvidence = (
+  serverId: string,
+  providerId: string,
+  body: { envelope: SignedEvidenceEnvelope; objectiveId?: string; persist?: boolean }
+) => apiRequest<Record<string, unknown>>(`/api/workspaces/${serverId}/providers/${providerId}`, body, "POST");
+
+export const fetchWorkspaceX402 = (serverId: string) =>
+  apiRequest<{
+    payments: X402PaymentRecord[];
+    budget: { totalBudgetUsdc: string; committedSpendUsdc: string; remainingBudgetUsdc: string };
+    facilitator: { status: string; facilitatorUrl: string; schemes?: string[]; networks?: string[]; error?: string };
+  }>(`/api/workspaces/${serverId}/x402`);
+
+export const probeWorkspaceX402 = (
+  serverId: string,
+  body: { providerId: string; objectiveId?: string; resourcePath?: string; evsiExpectedValueUsdc?: string }
+) => apiRequest<Record<string, unknown>>(`/api/workspaces/${serverId}/x402`, body, "POST");
+
+export const updateWorkspaceX402Payment = (
+  serverId: string,
+  paymentId: string,
+  body: { action: "approve_and_settle" | "reject" | "reconcile"; signedPaymentHeader?: string }
+) => apiRequest<Record<string, unknown>>(`/api/workspaces/${serverId}/x402/${paymentId}`, body, "PATCH");
+
+export const fetchWorkspaceHcsTopics = (serverId: string) =>
+  apiRequest<{ topics: HcsTopicRecord[]; capabilities: Array<{ id: string; status: string; detail: string }> }>(
+    `/api/workspaces/${serverId}/audit/topics`
+  );
+
+export const createWorkspaceHcsTopic = (serverId: string, memo?: string) =>
+  apiRequest<HcsTopicRecord>(`/api/workspaces/${serverId}/audit/topics`, { memo }, "POST");
+
+export const anchorWorkspaceAuditRecord = (serverId: string, auditRecordId: string) =>
+  apiRequest<HcsAnchorReceipt>(`/api/workspaces/${serverId}/audit/anchor`, { auditRecordId }, "POST");
+
+export const verifyWorkspaceAuditAnchor = (serverId: string, auditRecordId: string) =>
+  apiRequest<Record<string, unknown>>(`/api/workspaces/${serverId}/audit/anchor?auditRecordId=${encodeURIComponent(auditRecordId)}`);
+
+export const fetchWorkspaceAgentIdentity = (serverId: string, network?: "mainnet" | "sepolia", tokenId?: string) => {
+  const qs = new URLSearchParams();
+  if (network) qs.set("network", network);
+  if (tokenId) qs.set("tokenId", tokenId);
+  const s = qs.toString();
+  return apiRequest<{
+    identities: AgentIdentityRecord[];
+    erc8004: Record<string, unknown>;
+    authorityBoundary: Record<string, unknown>;
+  }>(`/api/workspaces/${serverId}/agent-identity${s ? `?${s}` : ""}`);
+};
+
+export const registerWorkspaceAgentIdentity = (
+  serverId: string,
+  body: { publicKeyCommitment: string; profileLabel?: string; erc8004TokenId?: string | number; erc8004Network?: "mainnet" | "sepolia"; hcsTopicId?: string }
+) => apiRequest<AgentIdentityRecord>(`/api/workspaces/${serverId}/agent-identity`, body, "POST");
+
+export const updateWorkspaceAgentIdentity = (
+  serverId: string,
+  body: { identityId: string; action: "rotate" | "revoke"; newPublicKeyCommitment?: string; reason?: string }
+) => apiRequest<AgentIdentityRecord>(`/api/workspaces/${serverId}/agent-identity`, body, "PATCH");

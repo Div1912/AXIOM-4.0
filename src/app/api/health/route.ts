@@ -3,7 +3,9 @@ import { createPublicClient, http } from "viem";
 import { ok, route } from "@/lib/server/api";
 import { getDb, POOL_TIMEOUT, SCHEMA_VERSION } from "@/lib/server/db";
 import { readServerConfig, type IntegrationCheck } from "@/lib/server/config";
+import { DEFAULT_ENS_RPC_URL } from "@/lib/server/ens";
 import { schedulerStatus } from "@/lib/server/monitoring";
+import { DEFAULT_X402_FACILITATOR_URL } from "@/lib/server/x402";
 
 const TIMEOUT_MS = 3000;
 const check = (status: IntegrationCheck["status"], detail: string): IntegrationCheck => ({ status, detail });
@@ -49,7 +51,9 @@ export const GET = route(async () => {
 
   const db = getDb();
   const { auth } = config;
-  const [scheduler, database, authentication, hederaMirror, hederaRpc, unichainRpc, ens, hcs] = await Promise.all([
+  const ensRpcTarget = config.ens.rpcUrl ?? DEFAULT_ENS_RPC_URL;
+  const x402Target = config.x402.facilitatorUrl ?? DEFAULT_X402_FACILITATOR_URL;
+  const [scheduler, database, authentication, hederaMirror, hederaRpc, unichainRpc, ens, x402, hcs] = await Promise.all([
     // Public: status and a generic detail only; counts and timestamps stay behind workspace authentication.
     schedulerStatus(db).then(({ status, detail }) => ({ status, detail })),
     db
@@ -68,7 +72,10 @@ export const GET = route(async () => {
     live ? mirror(`Hedera ${hedera.network} Mirror Node`, `${hedera.mirrorUrl}/api/v1/network/nodes?limit=1`) : demo,
     live ? evmChain(`Hedera ${hedera.network} JSON-RPC`, hedera.jsonRpcUrl, hedera.evmChainId) : demo,
     live ? evmChain(`${unichain.network} RPC`, unichain.rpcUrl, unichain.chainId) : demo,
-    !config.ens.rpcUrl ? missing("ENS_RPC_URL") : live ? evmChain("ENS Ethereum RPC", config.ens.rpcUrl, 1) : demo,
+    live
+      ? evmChain(config.ens.rpcUrl ? "ENS Ethereum RPC" : "ENS Ethereum RPC (public fallback)", ensRpcTarget, 1)
+      : demo,
+    live ? mirror("x402 facilitator", `${x402Target}/supported`) : demo,
     !hedera.hcsTopicId
       ? missing("HCS_TOPIC_ID")
       : !live
@@ -79,6 +86,28 @@ export const GET = route(async () => {
               : c
           ),
   ]);
+
+  const uniswap = !live
+    ? demo
+    : config.uniswap.apiKey
+      ? check("configured", "Uniswap Trading API key set; Unichain V3 QuoterV2 and V4 StateView active.")
+      : unichainRpc.status === "available"
+        ? check("available", "Unichain on-chain V3 QuoterV2 and V4 StateView active; UNISWAP_API_KEY optional.")
+        : unichainRpc;
+
+  const crossChainUsdt0 = !live
+    ? demo
+    : config.environment === "testnet"
+      ? check("unavailable", "USDT0 LayerZero OFT has no official testnet deployment; mainnet only.")
+      : unichainRpc.status === "available" && hederaMirror.status === "available"
+        ? check("available", "Unichain -> LayerZero USDT0 OFT -> Hedera SaucerSwap V2 active.")
+        : check("unavailable", "Requires Unichain and Hedera mainnet reachability.");
+
+  const agentIdentity = !live
+    ? demo
+    : ens.status === "available"
+      ? check("available", "HCS-14 UAID/DID and Draft EIP-8004 live registry inspection active.")
+      : check("configured", "HCS-14 UAID/DID active; Ethereum RPC unreachable for ERC-8004 read.");
 
   return ok({
     status: "ok",
@@ -93,12 +122,12 @@ export const GET = route(async () => {
       hederaMirror,
       hederaRpc,
       unichainRpc,
-      uniswap: config.uniswap.apiKey ? check("configured", "Uniswap API key set; not exercised.") : missing("UNISWAP_API_KEY"),
+      uniswap,
+      crossChainUsdt0,
       ens,
-      x402: config.x402.facilitatorUrl
-        ? check("configured", "Facilitator URL set; payments are not enabled.")
-        : missing("X402_FACILITATOR_URL"),
+      x402,
       hcs,
+      agentIdentity,
       scheduler,
     },
     configIssues: config.issues,

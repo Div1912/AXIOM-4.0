@@ -1,6 +1,7 @@
 "use client";
 
 import { MonitoringControls } from "@/components/monitoring/MonitoringStatus";
+import { AgentIdentityControlPanel } from "@/components/execution/Web3InfraPanels";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import {
@@ -901,6 +902,7 @@ function SettingsInner({
             </div>
 
             {server.isGenuine && server.serverId && <MonitoringControls workspaceId={server.serverId} />}
+            {server.isGenuine && server.serverId && <AgentIdentityControlPanel workspaceId={server.serverId} />}
 
             {/* Approved Networks & Protocols */}
             <section

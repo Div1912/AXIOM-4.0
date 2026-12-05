@@ -2,6 +2,7 @@
 
 import { AgentRunPanel } from "@/components/intelligence/AgentRunPanel";
 import { SwapPanel } from "@/components/execution/SwapPanel";
+import { CrossChainAndUniswapPanel } from "@/components/execution/Web3InfraPanels";
 import {
   useCallback,
   useMemo,
@@ -297,6 +298,9 @@ export function ExecutionWorkspaceView() {
         )}
         {server.isGenuine && server.serverId && server.summary && model.selectedObjective && (
           <SwapPanel workspaceId={server.serverId} objectiveId={model.selectedObjective.id} wallets={server.summary.wallets} />
+        )}
+        {server.isGenuine && server.serverId && model.selectedObjective && (
+          <CrossChainAndUniswapPanel workspaceId={server.serverId} objectiveId={model.selectedObjective.id} />
         )}
 
         {/* Live Network Failure Banner */}

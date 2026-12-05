@@ -296,8 +296,10 @@ AXIOM-4.0/
 │   │   ├── app-shell/                     Header, sidebar, workspace switcher, scaffolds
 │   │   ├── charts/                        Portfolio & LiquidityTrajectory Lightweight Charts
 │   │   ├── chrome/                        Landing navbar, footer, video backdrop & canvas
+│   │   ├── execution/                     SwapPanel & Web3InfraPanels (Uniswap, USDT0, ENS/x402, HCS, HCS-14)
 │   │   ├── icons/                         Custom chain & token SVG marks
-│   │   ├── intelligence/                  Workspace, ObjectiveCreationForm, StrategyLab, Twin
+│   │   ├── intelligence/                  Workspace, AgentRunPanel, ObjectiveCreationForm, StrategyLab, Twin
+│   │   ├── monitoring/                    MonitoringStatus & MonitoringControls
 │   │   ├── onboarding/                    Onboarding steps, wallet dialogs & policy forms
 │   │   ├── overview/                      TreasuryOverviewDashboard
 │   │   ├── providers/                     MotionProvider, LenisProvider & WalletProvider
@@ -308,7 +310,7 @@ AXIOM-4.0/
 │   │   └── ui/                            StatePanels (loading/empty/error) & primitives
 │   │
 │   ├── lib/                               Financial math, state stores, navigation & adapters
-│   │   ├── server/                        Server-only config, API helpers, auth guard, pg pool & transactional store
+│   │   ├── server/                        Server-only auth, pg store, agent, memory, hedera, saucerswap, uniswap, cross-chain, ens, x402, hcs & agent-identity
 │   │   ├── supabase.ts                    Browser Supabase client, cookie options & same-origin API helper
 │   │   ├── wallets/                       evm-wallet.ts, hedera-mirror.ts, hedera-wallet.ts, unichain-rpc.ts
 │   │   ├── activity-audit.ts              Unified timeline builder & CSV/JSON serializer
@@ -319,25 +321,27 @@ AXIOM-4.0/
 │   │   ├── execution-model.ts             Cross-chain flow model & settlement honesty checks
 │   │   ├── flower-tracks.ts               Landing hero flow canvas track geometry
 │   │   ├── intelligence-workspace.ts      Objective selection, lifecycle & EVSI state
-│   │   ├── networks.ts                    Hedera & Unichain chain IDs, USDC tokens & validators
+│   │   ├── networks.ts                    Hedera, Unichain, USDT0 OFT, SaucerSwap V2 & ERC-8004 addresses
 │   │   ├── objectives.ts                  NL prompt extraction, validation & storage
 │   │   ├── settings-model.ts              Policy bounds validation, diff generation & reset guards
 │   │   ├── strategy-lab.ts                Candidate construction, scoring & policy checks
 │   │   ├── treasury-management.ts         Non-overlapping FIFO allocation & obligation store
 │   │   ├── treasury-overview.ts           Base-unit parsers & overview model builder
 │   │   ├── trust-center.ts                ENS resolution preview & revocation propagation
+│   │   ├── workspace-api.ts               Typed client helpers for treasury, policy & Web3 workspace APIs
 │   │   └── workspace-storage.ts           Workspace persistence with secret-field stripping
 │   │
 │   ├── proxy.ts                           Supabase session refresh before /app, /api and /auth requests
 │   └── types/
-│       ├── finance.ts                     Persisted financial record contracts (mirror the schema)
+│       ├── finance.ts                     Persisted financial & Web3 record contracts (mirror the schema)
 │       └── onboarding.ts                  Shared TypeScript contracts for wallets & workspaces
 │
 ├── tests/                                 Deterministic Node test suite & HTTP route checks
 │   ├── helpers/                           register-alias.mjs & test-env.mjs (storage mocks)
 │   ├── integration/                       Real Supabase Auth, PostgreSQL concurrency & security tests (npm run test:db)
 │   ├── phase-0302.test.mjs .. 0313.test.mjs Module regression tests across Phases 03.02–03.13
-│   ├── phase-0401.test.mjs .. 0403.test.mjs Server config, PGlite persistence, wallet verification & authorization tests
+│   ├── phase-0401.test.mjs .. 0406.test.mjs Server config, PGlite persistence, auth, APIs, agent runs & monitoring tests
+│   ├── phase-0501.test.mjs .. 0508.test.mjs Hedera/SaucerSwap, Uniswap/Unichain, USDT0 OFT, ENS, x402, HCS & HCS-14/ERC-8004 tests
 │   ├── unit-core.test.mjs                 Network constants, storage secret stripping & RPC mocks
 │   └── smoke-routes.mjs                   Production next start HTTP 200 verification (21 routes)
 │
@@ -349,8 +353,6 @@ AXIOM-4.0/
 ├── package.json                           Dependencies & npm scripts
 └── tsconfig.json                          Strict TypeScript compiler configuration
 ```
-
-*Planned backend directories such as server orchestration and execution workers will be introduced in later Phase 04 steps.*
 
 ---
 
@@ -406,6 +408,14 @@ Server variables (`AXIOM_ENVIRONMENT`, `AUTH_SECRET`, Hedera operator, Uniswap, 
 **Agent orchestration (04.05):** `POST /api/workspaces/{id}/objectives/{objectiveId}/runs` creates (or returns the active) run for the objective's current revision; `GET …/runs/{runId}`, `…/events?after=<seq>`, and `POST …/cancel | retry | process` manage it. Tasks are leased rows (atomic claim, fencing, lease recovery, bounded retries with backoff) advanced only by bounded invocations: the creating request (`after()`), the open Intelligence Workspace, or the background sweep (see Scheduler below). Runs coordinate the nine modules; unimplemented modules report `unavailable` and the run waits. Runs never sign, reserve or move funds. Committed run events send a cursor-only signal to private Realtime topics `run:<id>` and `workspace:<id>`, which only workspace members can join. Clients then fetch events from the API. In Dashboard → Realtime → Settings, turn off **Allow public access**.
 
 **Financial memory & monitoring (04.06):** `GET /api/workspaces/{id}/memory` is a read-only, classified view over existing records (balances, conditions, observations, evidence, strategies, simulations, executions, policies), filtered by `kind`, `classification` (`verified | unverified | estimate | simulation | execution_outcome | configuration`), `network`, `asset`, `objective`, `from`/`to`, `match` (JSON containment) and `module`, newest first with keyset `cursor` pagination (max 200). A workspace has exactly one environment, so demo, testnet and mainnet never mix. Verified execution outcomes require a confirmed on-chain operation. `GET | PATCH /api/workspaces/{id}/monitoring` lets writers opt a testnet/mainnet workspace into checks every 5, 15, 30 or 60 minutes. Each check reads balances for the policy's approved networks only, with the enabling member's current authority (it stops if they lose write access), and records deduplicated conditions: shortfalls, obligations due, expired objectives, stale observations, unavailable networks, expired evidence, revoked providers, interrupted tasks and emergency pause. Events fire on detection, material change and clearing. Clearing means a threshold is no longer met, never that anything settled.
+
+**Web3 infrastructure modules (05.03–05.08, migration `0009_web3_infrastructure.sql`):**
+- **Uniswap & Unichain (05.03):** `GET | POST /api/workspaces/{id}/uniswap` and `POST …/uniswap/prepare` quote swaps on Unichain Mainnet (`130`) and Unichain Sepolia (`1301`) via Uniswap Trading API (when `UNISWAP_API_KEY` is configured) with transparent on-chain fallback to Uniswap V3 `QuoterV2`, `SwapRouter02`, Permit2, and V4 `PoolManager` / `StateView`. Token math is exact `BigInt`, approvals are strictly bounded (never `MaxUint256`), and receipts are verified on-chain via JSON-RPC.
+- **Cross-Chain Liquidity (05.04):** `GET | POST /api/workspaces/{id}/cross-chain` and `GET | PATCH …/cross-chain/{transferId}` implement mainnet-verified cross-chain funding (`Unichain USDC -> Uniswap -> USDT0 LayerZero OFT 0xc07be8994d035631c36fb4a89c918cefb2f03ec3 EID 30320 -> Hedera OFT 0.0.10282786 / token 0.0.10282787 EID 30316 -> SaucerSwap V2 0.0.3949434 -> Hedera USDC`), verifying destination token associations (`inspectTokenAccess`) prior to execution and tracking mid-flight `reconciliation_required` recovery states. Because `USDT0` has no official Unichain Sepolia / Hedera Testnet deployment, testnet workspaces honestly report `unsupported`.
+- **ENS Identity & Trust (05.05):** `GET | POST /api/workspaces/{id}/providers` and `GET | PATCH | POST …/providers/{providerId}` resolve forward/reverse Ethereum L1 ENS bindings, enforce SSRF validation on TXT endpoints, verify EIP-191 signed evidence envelopes, and deterministically invalidate dependent unexecuted runs/allocations upon provider revocation without mutating historical evidence. `ENSIP-25`, `ENSIP-26` (`agent-context` / `agent-endpoint`), and `ENSIP-31` (`payment-preferences`) are explicitly labeled as **Draft / application-level extensions**.
+- **x402 Intelligence Payments (05.06):** `GET | POST /api/workspaces/{id}/x402` and `GET | PATCH …/x402/{paymentId}` implement HTTP `402` `PAYMENT-REQUIRED` / `PAYMENT-SIGNATURE` / `PAYMENT-RESPONSE` negotiation and Facilitator `/supported`, `/verify` (read-only), and `/settle` flows with strict SSRF protection, 128 KiB response caps, payload sanitization, cumulative intelligence budget & EVSI bounds, explicit approval gating, duplicate-nonce locks, and fail-closed `uncertain` timeout handling.
+- **HCS Decision Audit (05.07):** `GET | POST /api/workspaces/{id}/audit/topics` and `GET | POST …/audit/anchor` create HCS topics (when funded `HEDERA_OPERATOR_ID` / `HEDERA_OPERATOR_KEY` are configured), redact PII/credentials into canonical SHA-256 commitments before submission, block duplicate anchoring (`409`), and verify consensus messages against the Hedera Mirror Node.
+- **Agent Identity & Capability Verification (05.08):** `GET | POST | PATCH /api/workspaces/{id}/agent-identity` generates deterministic HCS-14 UAID/DID identifiers and SHA-256 capability manifests, inspects live Ethereum Mainnet/Sepolia **Draft EIP-8004** registries (`IdentityRegistry`, `ReputationRegistry`, `ValidationRegistry`), supports key rotation and revocation, and strictly separates provenance/capability attestation from treasury spending authority (`grantsSpendingAuthority: false`).
 
 **Scheduler:** `npm run db:scheduler -- enable` stores `CRON_SECRET` and `AXIOM_APP_URL` in Supabase Vault and schedules `axiom-sweep`. That job calls `axiom_private.dispatch_sweep()`, which POSTs a dispatch ID to `/api/agent/process` via `pg_net`, plus a daily prune of Cron history. Secrets never appear in migrations or Cron commands. Set the same `CRON_SECRET` on the deployment. `npm run db:scheduler -- status` shows recent runs; `-- disable` unschedules the jobs and keeps the history. A sweep holds a 60 s lease (overlapping calls are skipped), advances due agent tasks, then checks up to 3 due workspaces within 15 s. `/api/health` reports the scheduler as `operational` only after a Cron-dispatched sweep has succeeded in the last 5 minutes; manual calls never count. Supabase grants `anon`, `authenticated` and every login role read access to `pg_net`'s request queue, which holds the bearer header until the request is sent (sub-second), and these grants are owned by `supabase_admin`, so they cannot be revoked by migration. Keep `net` out of Dashboard → API → Exposed schemas, and treat a leaked `axiom_app` credential as a leaked `CRON_SECRET`.
 

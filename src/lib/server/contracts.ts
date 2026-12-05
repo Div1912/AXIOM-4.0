@@ -74,13 +74,15 @@ export async function assertExternalHttpsUrl(rawUrl: string, skipDns = false): P
   if (url.username || url.password) {
     throw new StoreError("invalid", "URLs containing credentials are forbidden.");
   }
-  const host = url.hostname.toLowerCase();
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (
     host === "localhost" ||
     host.endsWith(".local") ||
     host.endsWith(".internal") ||
     host.endsWith(".arpa") ||
-    isIP(host) !== 0
+    isIP(host) !== 0 ||
+    /^\d+$/.test(host) ||
+    /^0x[0-9a-f]+$/i.test(host)
   ) {
     throw new StoreError("forbidden", "Direct IP or internal hostnames are blocked by SSRF protection.");
   }

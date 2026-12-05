@@ -22,6 +22,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { PageContainer } from "@/components/app-shell/PageScaffold";
+import { HcsAuditAnchorBar } from "@/components/execution/Web3InfraPanels";
 import { useWallets } from "@/components/providers/WalletProvider";
 import {
   CompactEmptyState,
@@ -511,6 +512,10 @@ export function ActivityAuditView({
               actionHref={server.status === "unauthorized" ? "/onboarding" : undefined}
             />
           )}
+
+        {server.isGenuine && server.serverId && (
+          <HcsAuditAnchorBar workspaceId={server.serverId} auditRecords={server.activity?.auditRecords} />
+        )}
 
         {actionError && (
           <CompactErrorBanner
