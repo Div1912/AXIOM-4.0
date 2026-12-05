@@ -1,6 +1,7 @@
 "use client";
 
 import { MonitoringStatus } from "@/components/monitoring/MonitoringStatus";
+import { WorldModelPanel } from "@/components/execution/WorldModelPanel";
 import { AgentRunPanel } from "@/components/intelligence/AgentRunPanel";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
@@ -283,6 +284,9 @@ export function TreasuryOverviewDashboard() {
           )}
 
         {server.isGenuine && server.serverId && <MonitoringStatus workspaceId={server.serverId} />}
+        {server.isGenuine && server.serverId && (
+          <WorldModelPanel workspaceId={server.serverId} objectiveId={nextObjective?.id} focus="overview" compact />
+        )}
 
         {server.isGenuine && server.serverId && nextObjective && (
           <AgentRunPanel workspaceId={server.serverId} objectiveId={nextObjective.id} compact />

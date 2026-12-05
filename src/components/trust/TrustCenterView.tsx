@@ -2,6 +2,7 @@
 
 import { HederaDefiStatus } from "@/components/execution/SwapPanel";
 import { TrustAndX402StatusBar } from "@/components/execution/Web3InfraPanels";
+import { WorldModelPanel } from "@/components/execution/WorldModelPanel";
 import {
   Fragment,
   useCallback,
@@ -472,6 +473,9 @@ export function TrustCenterView({
 
         {server.isGenuine && server.serverId && <HederaDefiStatus workspaceId={server.serverId} />}
         {server.isGenuine && server.serverId && <TrustAndX402StatusBar workspaceId={server.serverId} />}
+        {server.isGenuine && server.serverId && (
+          <WorldModelPanel workspaceId={server.serverId} focus="evidence" compact />
+        )}
         {/* 2. Compact Provider & Evidence Metrics */}
         <section
           aria-label="Trust Center metrics"

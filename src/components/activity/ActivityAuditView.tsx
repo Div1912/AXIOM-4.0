@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { PageContainer } from "@/components/app-shell/PageScaffold";
 import { HcsAuditAnchorBar } from "@/components/execution/Web3InfraPanels";
+import { WorldModelPanel } from "@/components/execution/WorldModelPanel";
 import { useWallets } from "@/components/providers/WalletProvider";
 import {
   CompactEmptyState,
@@ -515,6 +516,9 @@ export function ActivityAuditView({
 
         {server.isGenuine && server.serverId && (
           <HcsAuditAnchorBar workspaceId={server.serverId} auditRecords={server.activity?.auditRecords} />
+        )}
+        {server.isGenuine && server.serverId && (
+          <WorldModelPanel workspaceId={server.serverId} focus="activity" />
         )}
 
         {actionError && (

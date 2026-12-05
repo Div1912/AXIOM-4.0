@@ -128,6 +128,7 @@ export const GET = route(async () => {
       x402,
       hcs,
       agentIdentity,
+      worldModel: check("available", "Financial World Model state, liquidity, uncertainty, evidence, temporal, and adaptive calibration active."),
       scheduler,
     },
     configIssues: config.issues,

@@ -24,6 +24,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { PageContainer } from "@/components/app-shell/PageScaffold";
+import { WorldModelPanel } from "@/components/execution/WorldModelPanel";
 import { useWallets } from "@/components/providers/WalletProvider";
 import {
   CompactEmptyState,
@@ -374,6 +375,9 @@ export function DigitalTwinView() {
           )}
 
         {/* 2. Baseline Scenario */}
+        {server.isGenuine && server.serverId && (
+          <WorldModelPanel workspaceId={server.serverId} objectiveId={model.selectedObjective?.id} focus="twin" compact />
+        )}
         <section
           aria-label="Baseline financial scenario"
           className="rounded-[6px] border border-white/12 bg-[#0B0E11]/78 px-4 py-3 backdrop-blur-md"

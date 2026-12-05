@@ -6,6 +6,12 @@ import type { StoredTreasuryObligation } from "@/lib/treasury-management";
 import { formatIntegerTokenUnits } from "@/lib/treasury-overview";
 import type { HederaTransactionFeed } from "@/lib/wallets/hedera-mirror";
 import type {
+  AdaptiveModelSnapshot,
+  CalibratedEstimateRecord,
+  FinancialStateSnapshot,
+  UnifiedFinancialWorldSnapshot,
+} from "@/types/world-model";
+import type {
   AgentEventRecord,
   AgentIdentityRecord,
   AuditRecord,
@@ -471,3 +477,35 @@ export const updateWorkspaceAgentIdentity = (
   serverId: string,
   body: { identityId: string; action: "rotate" | "revoke"; newPublicKeyCommitment?: string; reason?: string }
 ) => apiRequest<AgentIdentityRecord>(`/api/workspaces/${serverId}/agent-identity`, body, "PATCH");
+
+// Phase 06 Financial World Model client helpers
+
+export const fetchWorkspaceWorldModel = (
+  serverId: string,
+  opts?: { objectiveId?: string; includeLiquidity?: boolean; cache?: boolean }
+) => {
+  const qs = new URLSearchParams();
+  if (opts?.objectiveId) qs.set("objectiveId", opts.objectiveId);
+  if (opts?.includeLiquidity === false) qs.set("liquidity", "0");
+  if (opts?.cache) qs.set("cache", "1");
+  const s = qs.toString();
+  return apiRequest<UnifiedFinancialWorldSnapshot>(`/api/workspaces/${serverId}/world-model${s ? `?${s}` : ""}`);
+};
+
+export const triggerWorkspaceWorldAction = (
+  serverId: string,
+  body: {
+    action: "snapshot" | "state_only" | "calibrate" | "adaptive_status" | "demonstrate";
+    objectiveId?: string;
+    liveNetworkProbes?: boolean;
+  }
+) => apiRequest<UnifiedFinancialWorldSnapshot | FinancialStateSnapshot | AdaptiveModelSnapshot | Record<string, unknown>>(
+  `/api/workspaces/${serverId}/world-model`,
+  body,
+  "POST"
+);
+
+export const fetchWorkspaceSnapshotLineage = (serverId: string, snapshotId: string) =>
+  apiRequest<{ snapshotId: string; capturedAt: string; policyVersion: number; calibrations: CalibratedEstimateRecord[] }>(
+    `/api/workspaces/${serverId}/world-model?snapshotId=${encodeURIComponent(snapshotId)}`
+  );

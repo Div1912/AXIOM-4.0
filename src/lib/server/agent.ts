@@ -6,6 +6,12 @@ import { hederaNet, runTool } from "@/lib/server/hedera";
 import { liquidity, quoteSwap } from "@/lib/server/saucerswap";
 import { canonicalJson } from "@/lib/server/store";
 import { refreshWorkspaceBalances } from "@/lib/server/treasury";
+import { calibrateAdaptiveWorldModel, getAdaptiveModelSnapshot } from "@/lib/server/world-adaptive";
+import { evaluateContextualEvidence } from "@/lib/server/world-evidence";
+import { inspectMarketLiquidity } from "@/lib/server/world-liquidity";
+import { buildFinancialStateSnapshot } from "@/lib/server/world-state";
+import { evaluateTemporalHorizon } from "@/lib/server/world-temporal";
+import { evaluateFinancialRisk } from "@/lib/server/world-uncertainty";
 import type {
   AgentEventRecord,
   AgentFailure,
@@ -98,6 +104,7 @@ async function loadTreasuryContext(db: Database, { run, objective }: RunContext)
   const { summary } = await refreshWorkspaceBalances(db, run.initiatedBy, run.workspaceId);
   const { metrics: m, calculationInputs: inputs } = summary;
   if (m.observedSettlementBalance === null || m.settlementBalanceStale) throw new TaskError("Treasury observation unavailable.", true);
+  const worldState = await buildFinancialStateSnapshot(db, run.initiatedBy, run.workspaceId, { objectiveId: objective.id }).catch(() => null);
   return {
     message: "Treasury context loaded.",
     evaluatedAt: inputs.evaluatedAt,
@@ -108,18 +115,35 @@ async function loadTreasuryContext(db: Database, { run, objective }: RunContext)
     availableSettlementLiquidity: m.availableSettlementLiquidity,
     outstandingObligationsTotal: m.outstandingObligationsTotal,
     objectiveShortfall: m.objectiveShortfalls[objective.id] ?? null,
+    worldStateRevisionHash: worldState?.revisionHash ?? null,
+    settlementTotals: worldState?.settlementTotals ?? null,
+    inconsistencies: worldState?.inconsistencies ?? [],
     provenance: summary.assets
       .filter((a) => a.assetId === inputs.settlementAssetId && a.availability === "ready")
       .map((a) => ({ walletId: a.walletId, network: a.network, source: a.source, observedAt: a.observedAt })),
   };
 }
 
-/** Current-state horizon only (observed balance against commitments); forecasting is not implemented. */
-async function liquidityHorizon(_db: Database, { results, objective }: RunContext): Promise<Row> {
+/** Dynamic Liquidity Horizon backed by temporal commitment & critical-path math; forecasting remains disabled when history is insufficient. */
+async function liquidityHorizon(db: Database, { run, results, objective }: RunContext): Promise<Row> {
   const t = results.load_treasury_context;
   if (!t || Date.now() - Date.parse(String(t.evaluatedAt)) > CONTEXT_MAX_AGE_MS) throw new TaskError("Treasury context is stale.", true);
   if (t.objectiveShortfall === null) throw new TaskError("Shortfall unavailable for this objective asset.", false);
   const shortfall = String(t.objectiveShortfall);
+  let temporalSummary: Row = {};
+  try {
+    const state = await buildFinancialStateSnapshot(db, run.initiatedBy, run.workspaceId, { objectiveId: objective.id });
+    const temporal = await evaluateTemporalHorizon(db, run.initiatedBy, run.workspaceId, { objectiveId: objective.id, state });
+    temporalSummary = {
+      buckets: temporal.buckets,
+      projectedShortfall: temporal.peakProjectedShortfall,
+      potentialDeadlineViolation: temporal.potentialDeadlineViolation,
+      timeRemainingSeconds: temporal.timeRemainingSeconds,
+      timelinePoints: temporal.timeline.length,
+    };
+  } catch {
+    temporalSummary = {};
+  }
   return {
     message: BigInt(shortfall) > BigInt(0) ? "Shortfall detected." : "Target covered by observed balance.",
     availability: "available",
@@ -129,6 +153,87 @@ async function liquidityHorizon(_db: Database, { results, objective }: RunContex
     deadline: objective.deadline,
     basedOn: t.evaluatedAt,
     forecast: "unavailable",
+    ...temporalSummary,
+  };
+}
+
+/** World Model 06.02 task: inspects executable local, external, and mixed conversion liquidity without selecting a strategy. */
+async function worldMarketLiquidity(db: Database, { run, objective }: RunContext): Promise<Row> {
+  const state = await buildFinancialStateSnapshot(db, run.initiatedBy, run.workspaceId, { objectiveId: objective.id });
+  const liq = await inspectMarketLiquidity(db, run.initiatedBy, run.workspaceId, { objectiveId: objective.id, stateSnapshot: state });
+  return {
+    message: "Executable liquidity inspected.",
+    availability: "available",
+    requiredAmount: liq.requiredAmount,
+    candidates: liq.candidates.map((c) => ({
+      routeId: c.routeId,
+      category: c.category,
+      primaryStatus: c.primaryStatus,
+      executableExpectedOut: c.executableExpectedOut,
+      economicallyFeasible: c.feasibility.economically_feasible,
+      blockers: c.blockers,
+    })),
+    limitations: liq.limitations,
+  };
+}
+
+/** World Model 06.04 task: validates ENS provenance, signatures, freshness, conflicts, and EVSI overlap clusters. */
+async function worldEvidenceValidation(db: Database, { run, objective }: RunContext): Promise<Row> {
+  const ev = await evaluateContextualEvidence(db, run.initiatedBy, run.workspaceId, {
+    objectiveId: objective.id,
+    targetNetwork: objective.network,
+    targetAssetId: objective.assetId,
+    syncInvalidations: false,
+  });
+  return {
+    message: "Contextual evidence validated.",
+    availability: "available",
+    validEvidenceCount: ev.validEvidenceIds.length,
+    conflictingClaimsDetected: ev.conflictingClaimsDetected,
+    overlapClustersCount: ev.overlapClusters.length,
+    invalidatedDependencyCount: ev.invalidatedDependencyCount,
+    remainingIntelligenceBudgetUsdc: ev.evsiInputs.remainingIntelligenceBudgetUsdc,
+    limitations: ev.limitations,
+  };
+}
+
+/** World Model 06.03 + 06.06 read-only task: assesses scenario risk, Wilson bounds, shared risk, and historical calibration status. */
+async function worldRiskAndCalibration(db: Database, { run, objective }: RunContext): Promise<Row> {
+  const state = await buildFinancialStateSnapshot(db, run.initiatedBy, run.workspaceId, { objectiveId: objective.id });
+  const [liquidity, evidence, adaptive] = await Promise.all([
+    inspectMarketLiquidity(db, run.initiatedBy, run.workspaceId, { objectiveId: objective.id, stateSnapshot: state }),
+    evaluateContextualEvidence(db, run.initiatedBy, run.workspaceId, { objectiveId: objective.id, syncInvalidations: false }),
+    getAdaptiveModelSnapshot(db, run.initiatedBy, run.workspaceId),
+  ]);
+  const evidenceValid = evidence.validEvidenceIds.length > 0 && !evidence.conflictingClaimsDetected;
+  const risk = await evaluateFinancialRisk(db, run.initiatedBy, run.workspaceId, {
+    objectiveId: objective.id,
+    state,
+    liquidity,
+    calibrations: adaptive.activeCalibrations,
+    evidenceValid,
+  });
+  return {
+    message: "Financial uncertainty and historical calibration assessed.",
+    availability: "available",
+    insufficientHistoryFallbackActive: risk.insufficientHistoryFallbackActive,
+    sharedDependenciesCount: risk.sharedDependencies.length,
+    activeCalibrationsCount: adaptive.activeCalibrations.length,
+    calibrationVersionMap: adaptive.calibrationVersionMap,
+    limitations: Array.from(new Set([...risk.limitations, ...adaptive.limitations])),
+  };
+}
+
+/** World Model 06.06 task: updates statistical calibration strictly from verified reconciled execution outcomes. */
+async function runAdaptiveCalibration(db: Database, { run }: RunContext): Promise<Row> {
+  const calibrated = await calibrateAdaptiveWorldModel(db, run.initiatedBy, run.workspaceId);
+  return {
+    message: "Adaptive financial world model calibration checked.",
+    availability: "available",
+    activeCalibrationsCount: calibrated.activeCalibrations.length,
+    quarantinedObservationCount: calibrated.quarantinedObservationCount,
+    calibrationVersionMap: calibrated.calibrationVersionMap,
+    limitations: calibrated.limitations,
   };
 }
 
@@ -164,6 +269,9 @@ export const PIPELINE: TaskContract[] = [
   { key: "load_treasury_context", stage: "anticipate", dependsOn: ["validate_objective"], maxAttempts: 3, starting: "Loading treasury context.", run: loadTreasuryContext },
   { key: "dynamic-liquidity-horizon", stage: "anticipate", dependsOn: ["load_treasury_context"], maxAttempts: 1, run: liquidityHorizon },
   { key: "hedera_local_conversion", stage: "investigate", dependsOn: ["dynamic-liquidity-horizon"], maxAttempts: 1, skip: noShortfall, starting: "Discovering local conversion.", run: localConversion },
+  { key: "world_executable_liquidity", stage: "investigate", dependsOn: ["dynamic-liquidity-horizon"], maxAttempts: 1, skip: noShortfall, starting: "Inspecting executable market liquidity.", run: worldMarketLiquidity },
+  { key: "world_evidence_intelligence", stage: "investigate", dependsOn: ["dynamic-liquidity-horizon"], maxAttempts: 1, skip: noShortfall, starting: "Validating contextual evidence.", run: worldEvidenceValidation },
+  { key: "world_uncertainty_and_calibration", stage: "investigate", dependsOn: ["world_executable_liquidity", "world_evidence_intelligence"], maxAttempts: 1, skip: noShortfall, starting: "Estimating financial uncertainty and calibration.", run: worldRiskAndCalibration },
   { key: "contextual-evidence-intelligence", stage: "investigate", dependsOn: ["dynamic-liquidity-horizon"], skip: noShortfall, unavailable: "Evidence unavailable." },
   { key: "intelligence-portfolio-optimizer", stage: "investigate", dependsOn: ["dynamic-liquidity-horizon"], skip: noShortfall },
   { key: "capability-qualification-engine", stage: "construct", dependsOn: ["contextual-evidence-intelligence", "intelligence-portfolio-optimizer"], skip: noShortfall },
@@ -172,7 +280,7 @@ export const PIPELINE: TaskContract[] = [
   // Execute has no task: orchestration never executes; authorized execution is a separate, later phase.
   { key: "objective-level-recovery-engine", stage: "recover", dependsOn: ["financial-debate-and-proof-engine"], skip: noRecovery },
   { key: "decision-regret-engine", stage: "evaluate", dependsOn: ["objective-level-recovery-engine"], skip: noOutcome },
-  { key: "adaptive-financial-world-model", stage: "improve", dependsOn: ["decision-regret-engine"], skip: noOutcome },
+  { key: "adaptive-financial-world-model", stage: "improve", dependsOn: ["decision-regret-engine"], maxAttempts: 1, skip: noOutcome, starting: "Calibrating adaptive financial world model.", run: runAdaptiveCalibration },
 ];
 const CONTRACTS = new Map(PIPELINE.map((t) => [t.key, t]));
 

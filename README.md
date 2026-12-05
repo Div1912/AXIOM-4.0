@@ -296,7 +296,7 @@ AXIOM-4.0/
 │   │   ├── app-shell/                     Header, sidebar, workspace switcher, scaffolds
 │   │   ├── charts/                        Portfolio & LiquidityTrajectory Lightweight Charts
 │   │   ├── chrome/                        Landing navbar, footer, video backdrop & canvas
-│   │   ├── execution/                     SwapPanel & Web3InfraPanels (Uniswap, USDT0, ENS/x402, HCS, HCS-14)
+│   │   ├── execution/                     SwapPanel, Web3InfraPanels & WorldModelPanel (Phase 06 telemetry)
 │   │   ├── icons/                         Custom chain & token SVG marks
 │   │   ├── intelligence/                  Workspace, AgentRunPanel, ObjectiveCreationForm, StrategyLab, Twin
 │   │   ├── monitoring/                    MonitoringStatus & MonitoringControls
@@ -310,7 +310,7 @@ AXIOM-4.0/
 │   │   └── ui/                            StatePanels (loading/empty/error) & primitives
 │   │
 │   ├── lib/                               Financial math, state stores, navigation & adapters
-│   │   ├── server/                        Server-only auth, pg store, agent, memory, hedera, saucerswap, uniswap, cross-chain, ens, x402, hcs & agent-identity
+│   │   ├── server/                        Server-only auth, pg store, agent, memory, Web3 (05.01–05.08) & Financial World Model (world-*.ts)
 │   │   ├── supabase.ts                    Browser Supabase client, cookie options & same-origin API helper
 │   │   ├── wallets/                       evm-wallet.ts, hedera-mirror.ts, hedera-wallet.ts, unichain-rpc.ts
 │   │   ├── activity-audit.ts              Unified timeline builder & CSV/JSON serializer
@@ -334,7 +334,8 @@ AXIOM-4.0/
 │   ├── proxy.ts                           Supabase session refresh before /app, /api and /auth requests
 │   └── types/
 │       ├── finance.ts                     Persisted financial & Web3 record contracts (mirror the schema)
-│       └── onboarding.ts                  Shared TypeScript contracts for wallets & workspaces
+│       ├── onboarding.ts                  Shared TypeScript contracts for wallets & workspaces
+│       └── world-model.ts                 Phase 06 Financial World Model state, risk, temporal, evidence & calibration types
 │
 ├── tests/                                 Deterministic Node test suite & HTTP route checks
 │   ├── helpers/                           register-alias.mjs & test-env.mjs (storage mocks)
@@ -342,6 +343,7 @@ AXIOM-4.0/
 │   ├── phase-0302.test.mjs .. 0313.test.mjs Module regression tests across Phases 03.02–03.13
 │   ├── phase-0401.test.mjs .. 0406.test.mjs Server config, PGlite persistence, auth, APIs, agent runs & monitoring tests
 │   ├── phase-0501.test.mjs .. 0508.test.mjs Hedera/SaucerSwap, Uniswap/Unichain, USDT0 OFT, ENS, x402, HCS & HCS-14/ERC-8004 tests
+│   ├── phase-0601.test.mjs .. 0607.test.mjs Phase 06 Financial World Model & scenario demonstration tests
 │   ├── unit-core.test.mjs                 Network constants, storage secret stripping & RPC mocks
 │   └── smoke-routes.mjs                   Production next start HTTP 200 verification (21 routes)
 │
@@ -416,6 +418,16 @@ Server variables (`AXIOM_ENVIRONMENT`, `AUTH_SECRET`, Hedera operator, Uniswap, 
 - **x402 Intelligence Payments (05.06):** `GET | POST /api/workspaces/{id}/x402` and `GET | PATCH …/x402/{paymentId}` implement HTTP `402` `PAYMENT-REQUIRED` / `PAYMENT-SIGNATURE` / `PAYMENT-RESPONSE` negotiation and Facilitator `/supported`, `/verify` (read-only), and `/settle` flows with strict SSRF protection, 128 KiB response caps, payload sanitization, cumulative intelligence budget & EVSI bounds, explicit approval gating, duplicate-nonce locks, and fail-closed `uncertain` timeout handling.
 - **HCS Decision Audit (05.07):** `GET | POST /api/workspaces/{id}/audit/topics` and `GET | POST …/audit/anchor` create HCS topics (when funded `HEDERA_OPERATOR_ID` / `HEDERA_OPERATOR_KEY` are configured), redact PII/credentials into canonical SHA-256 commitments before submission, block duplicate anchoring (`409`), and verify consensus messages against the Hedera Mirror Node.
 - **Agent Identity & Capability Verification (05.08):** `GET | POST | PATCH /api/workspaces/{id}/agent-identity` generates deterministic HCS-14 UAID/DID identifiers and SHA-256 capability manifests, inspects live Ethereum Mainnet/Sepolia **Draft EIP-8004** registries (`IdentityRegistry`, `ReputationRegistry`, `ValidationRegistry`), supports key rotation and revocation, and strictly separates provenance/capability attestation from treasury spending authority (`grantsSpendingAuthority: false`).
+
+**Financial World Model (Phase 06, migration `0010_financial_world_model.sql`):**
+`GET | POST /api/workspaces/{id}/world-model` synthesizes the deterministic, evidence-driven mathematical foundation for the upcoming Phase 07 Core Intelligence Engine (`agent.ts` tasks `load_treasury_context`, `dynamic-liquidity-horizon`, `world_executable_liquidity`, `world_evidence_intelligence`, `world_uncertainty_and_calibration`, `adaptive-financial-world-model`):
+- **Financial State Representation (06.01, [world-state.ts](src/lib/server/world-state.ts)):** Tracks capital conservation in exact base-unit `BigInt` (`observedTotal`, `availableCapital`, `reservedCapital`, `committedCapital`, `inFlightCapital`, `finalizedCapital`), preserves `null` for missing wallet observations (`never 0`), deducts post-snapshot finalizations without double-spend, strictly excludes in-flight incoming cross-chain transfers from settlement balances (`inFlightIncomingExcluded`), flags stale (`>5m`) or conflicting observations, and hashes deterministic state snapshots into immutable `world_model_snapshots`.
+- **Market & Executable Liquidity (06.02, [world-liquidity.ts](src/lib/server/world-liquidity.ts)):** Distinguishes spot references from executable constant-product/quoter quotes across local Hedera SaucerSwap V1, Unichain Uniswap V3/V4, and Mainnet `USDT0` LayerZero OFT -> SaucerSwap V2 routes (never claims spot liquidity is executable or invents testnet `USDT0` routes); closes DB reads before external queries and tracks 8 feasibility flags without double-counting fees or HBAR gas.
+- **Uncertainty & Risk Model (06.03, [world-uncertainty.ts](src/lib/server/world-uncertainty.ts)):** Computes empirical quantiles and analytical Wilson score intervals only when verified non-quarantined samples meet `DEFAULT_MIN_EMPIRICAL_SAMPLES = 10` under strict environment/protocol/size isolation; falls back honestly to `conservative_scenario_fallback` across 7 deterministic stress scenarios and minimax worst-case regret without fabricating probabilities, while mapping correlated shared-network/bridge/pool/provider dependencies.
+- **Contextual Evidence Intelligence (06.04, [world-evidence.ts](src/lib/server/world-evidence.ts)):** Separates EIP-191 cryptographic signature authenticity from factual usability via 10 deterministic validation checks, neutralizes untrusted payload injections, invalidates `evidence_dependencies` and unexecuted strategies on revocation/expiration/conflict while preserving acquisition history, detects correlated source overlap clusters for future EVSI optimization, and refuses to fabricate provider reliability percentages below sample thresholds (`pointEstimate: null`).
+- **Temporal Model & Dynamic Liquidity Horizon (06.05, [world-temporal.ts](src/lib/server/world-temporal.ts)):** Partitions liquidity into 6 epistemic buckets, constructs multi-checkpoint timelines across obligations/expirations without crediting `estimatedIncoming` as confirmed liquidity, runs DAG topological critical-path analysis (no double counting of parallel preparation vs. sequential legs), flags inputs expiring before execution, and detects economically attractive routes that violate deadlines conservatively.
+- **Adaptive Financial World Model (06.06, [world-adaptive.ts](src/lib/server/world-adaptive.ts)):** Quarantines unverified, user-entered, simulation, unreconciled, env-mismatched, timestamp-inverted, and MAD outlier observations (`detectMadOutliers`, `z > 3.5`) into `observation_quarantine` without mutating raw logs; runs recency-weighted calibration with zero-leakage chronological 75%/25% held-out validation above `MIN_HELDOUT_TOTAL_SAMPLES = 12` (`MIN_CALIBRATION_SAMPLES = 8`), blocks degraded candidates (`rejected_degraded` when `candidateMaeOrBrier > baseline * 1.05`), and preserves exact historical version lineage (`getDecisionCalibrationLineage`).
+- **Unified Model & Scenario Demo ([world-model.ts](src/lib/server/world-model.ts)):** Assembles coherent snapshots with dependency edges, freshness-guarded short-lived caching, and a reproducible scenario demonstration (`tests/phase-0607.test.mjs`) layering a hypothetical urgent 120s deadline over live read-only protocol telemetry. Limitations: Phase 07 Core Intelligence Engines (`contextual-evidence-intelligence` optimizer, `capability-qualification-engine`, `adversarial-financial-digital-twin`, `financial-debate-and-proof-engine`, `decision-regret-engine`) remain intentionally gated as upcoming Phase 07 work.
 
 **Scheduler:** `npm run db:scheduler -- enable` stores `CRON_SECRET` and `AXIOM_APP_URL` in Supabase Vault and schedules `axiom-sweep`. That job calls `axiom_private.dispatch_sweep()`, which POSTs a dispatch ID to `/api/agent/process` via `pg_net`, plus a daily prune of Cron history. Secrets never appear in migrations or Cron commands. Set the same `CRON_SECRET` on the deployment. `npm run db:scheduler -- status` shows recent runs; `-- disable` unschedules the jobs and keeps the history. A sweep holds a 60 s lease (overlapping calls are skipped), advances due agent tasks, then checks up to 3 due workspaces within 15 s. `/api/health` reports the scheduler as `operational` only after a Cron-dispatched sweep has succeeded in the last 5 minutes; manual calls never count. Supabase grants `anon`, `authenticated` and every login role read access to `pg_net`'s request queue, which holds the bearer header until the request is sent (sub-second), and these grants are owned by `supabase_admin`, so they cannot be revoked by migration. Keep `net` out of Dashboard → API → Exposed schemas, and treat a leaked `axiom_app` credential as a leaked `CRON_SECRET`.
 
@@ -511,7 +523,9 @@ AXIOM 4.0 benchmarks will compare matched objectives, budgets, permissions, and 
 | **Complete (Backend Foundation)** | Server configuration & `/api/health` (04.01), PostgreSQL schema & transactional persistence (04.02), Supabase integration with runtime role, RLS, and Data API lockdown, Supabase Auth sessions, Hedera wallet ownership verification & workspace authorization (04.03) |
 | **Complete (Orchestration)** | Treasury, objective & policy APIs (04.04), durable agent runs, leased tasks and private Realtime run events (04.05), classified financial memory, opt-in background monitoring and Supabase Cron scheduling (04.06) |
 | **Implemented (Hedera DeFi, 05.01–05.02)** | Hedera SDK and Agent Kit read tools, SaucerSwap V1 liquidity and executable quotes (live-verified on testnet), authorized HBAR → USDC swap execution with independent Mirror Node settlement verification (one genuine testnet swap settled and verified; wallet-mode signing not yet tested with a real wallet) |
-| **In Progress / Planned (Phase 05.03+)** | Intelligence modules beyond the liquidity horizon, mainnet DeFi execution, Uniswap cross-chain routing & USDT0 settlement reconciliation, live x402 payment settlement, HCS topic publishing, autonomous execution orchestration, and empirical comparative benchmarks |
+| **Implemented (Web3 Infrastructure, 05.03–05.08)** | Uniswap & Unichain V3/V4 quotes & bounded prepare, Mainnet-only USDT0 OFT + SaucerSwap V2 cross-chain tracking (testnet honestly marked unsupported), Ethereum L1 ENS trust (Draft ENSIP-25/26/31 labeled), x402 negotiation/SSRF guards, HCS audit commitments/Mirror verification, HCS-14 UAID + Draft EIP-8004 read inspection (migrations `0009` + live funded writes pending DB/key configuration) |
+| **Implemented (Financial World Model, Phase 06)** | Deterministic Financial State (`world-state.ts`), Market & Executable Liquidity (`world-liquidity.ts`), Uncertainty & Scenario Risk (`world-uncertainty.ts`), Contextual Evidence (`world-evidence.ts`), Temporal Horizon & Critical Path (`world-temporal.ts`), Adaptive Calibration & Quarantine (`world-adaptive.ts`), Unified World Model & Scenario Demo (`world-model.ts`, migration `0010`) |
+| **Upcoming (Phase 07 Core Intelligence Engine)** | Full EVSI Intelligence Portfolio Optimizer, Capability Qualification Engine, Adversarial Digital Twin simulation solver, Financial Debate & Proof Engine, Decision Regret Engine, and empirical comparative benchmarks |
 
 ---
 

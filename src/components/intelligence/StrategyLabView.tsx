@@ -1,6 +1,7 @@
 "use client";
 
 import { HederaDefiStatus } from "@/components/execution/SwapPanel";
+import { WorldModelPanel } from "@/components/execution/WorldModelPanel";
 import { AgentRunPanel } from "@/components/intelligence/AgentRunPanel";
 import {
   useCallback,
@@ -415,6 +416,9 @@ export function StrategyLabView() {
           <AgentRunPanel workspaceId={server.serverId} objectiveId={model.selectedObjective.id} compact />
         )}
         {server.isGenuine && server.serverId && <HederaDefiStatus workspaceId={server.serverId} />}
+        {server.isGenuine && server.serverId && (
+          <WorldModelPanel workspaceId={server.serverId} objectiveId={model.selectedObjective?.id} focus="strategies" compact />
+        )}
 
         {/* 2. Selected Objective Context */}
         <section
