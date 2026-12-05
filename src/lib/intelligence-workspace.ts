@@ -250,6 +250,7 @@ export function buildIntelligenceWorkspaceModel(params: {
   unichainInspection: UnichainAccountInspection | null;
   selectedObjectiveId: string | null;
   storedObjectives?: StoredFinancialObjective[];
+  trustRevokedIdentities?: string[];
 }): IntelligenceWorkspaceModel {
   const {
     workspace,
@@ -258,7 +259,12 @@ export function buildIntelligenceWorkspaceModel(params: {
     unichainInspection,
     selectedObjectiveId,
     storedObjectives = [],
+    trustRevokedIdentities = [],
   } = params;
+
+  const isX402Revoked = trustRevokedIdentities.some(
+    (id) => id.toLowerCase().includes("ens-unverified.example")
+  );
 
   const userObjectives = getObjectivesForWorkspace(
     workspace,
@@ -509,9 +515,13 @@ export function buildIntelligenceWorkspaceModel(params: {
         providerIdentity: "ens-unverified.example (Simulated)",
         ensStatus: "unverified",
         timestampIso: workspace.updatedAt,
-        freshnessLabel: "Sample · ENSv2 live check pending Phase 06",
-        verificationStatus: "simulated",
-        applicability: "Illustrates EVSI information acquisition schema without live x402 charge",
+        freshnessLabel: isX402Revoked
+          ? "REVOKED in Trust Center"
+          : "Sample · ENSv2 live check pending Phase 06",
+        verificationStatus: isX402Revoked ? "unverified" : "simulated",
+        applicability: isX402Revoked
+          ? "Provider revoked — unexecuted cross-chain strategies require re-evaluation"
+          : "Illustrates EVSI information acquisition schema without live x402 charge",
         relatedDecisionId: decision.strategyId,
       },
     ];

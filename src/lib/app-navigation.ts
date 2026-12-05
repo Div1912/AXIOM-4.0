@@ -263,9 +263,8 @@ export const APP_ROUTES = {
     title: "Trust Center",
     sectionTitle: "Trust Center",
     sectionHref: "/app/trust",
-    phaseTag: "Phase 06 — Policy Enforcement & ENSv2 Attestation",
-    description:
-      "Review deterministic authorization limits, signer custody boundaries, and external evidence trust gates.",
+    phaseTag: "Phase 03.10 — ENS Trust Center",
+    description: "Manage trusted intelligence sources.",
     layout: "management",
   },
   "/app/settings": {

@@ -1,8 +1,13 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
-import { ApplicationSectionView } from "@/components/app-shell/PageScaffold";
+import { TrustCenterView } from "@/components/trust/TrustCenterView";
 
 export const metadata: Metadata = { title: "Trust Center" };
 
 export default function TrustCenterPage() {
-  return <ApplicationSectionView route="/app/trust" />;
+  return (
+    <Suspense fallback={null}>
+      <TrustCenterView />
+    </Suspense>
+  );
 }

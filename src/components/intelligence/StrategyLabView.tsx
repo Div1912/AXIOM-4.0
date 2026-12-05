@@ -47,6 +47,12 @@ import {
   formatObjectiveAmount,
   formatObjectiveDeadline,
 } from "@/lib/treasury-overview";
+import {
+  getAllStoredProvidersSnapshot,
+  getRevokedProviderIdentities,
+  subscribeTrustStore,
+  type StoredTrustProvider,
+} from "@/lib/trust-center";
 import { inspectHederaAccount } from "@/lib/wallets/hedera-mirror";
 import { inspectUnichainAccount } from "@/lib/wallets/unichain-rpc";
 import {
@@ -60,6 +66,7 @@ import type {
 } from "@/types/onboarding";
 
 const EMPTY_OBJECTIVES: StoredFinancialObjective[] = [];
+const EMPTY_PROVIDERS: StoredTrustProvider[] = [];
 
 type SortField = "default" | "cost" | "time" | "settlement";
 
@@ -144,6 +151,11 @@ export function StrategyLabView() {
     getAllObjectivesSnapshot,
     () => EMPTY_OBJECTIVES
   );
+  const storedProviders = useSyncExternalStore<StoredTrustProvider[]>(
+    subscribeTrustStore,
+    getAllStoredProvidersSnapshot,
+    () => EMPTY_PROVIDERS
+  );
 
   const [overrideObjectiveId, setOverrideObjectiveId] = useState<string | null>(
     null
@@ -215,12 +227,17 @@ export function StrategyLabView() {
       unichainInspection: activeUnichain,
       selectedObjectiveId: overrideObjectiveId ?? urlObjectiveId,
       storedObjectives,
+      trustRevokedIdentities: getRevokedProviderIdentities(
+        workspace,
+        storedProviders
+      ),
     });
   }, [
     activeHedera,
     activeUnichain,
     overrideObjectiveId,
     storedObjectives,
+    storedProviders,
     urlObjectiveId,
     wallets,
     workspace,

@@ -53,6 +53,12 @@ import {
   formatObjectiveDeadline,
   OBJECTIVE_STATUS_LABELS,
 } from "@/lib/treasury-overview";
+import {
+  getAllStoredProvidersSnapshot,
+  getRevokedProviderIdentities,
+  subscribeTrustStore,
+  type StoredTrustProvider,
+} from "@/lib/trust-center";
 import { inspectHederaAccount } from "@/lib/wallets/hedera-mirror";
 import { inspectUnichainAccount } from "@/lib/wallets/unichain-rpc";
 import {
@@ -67,6 +73,7 @@ import type {
 
 const ZERO = BigInt(0);
 const EMPTY_OBJECTIVES: StoredFinancialObjective[] = [];
+const EMPTY_PROVIDERS: StoredTrustProvider[] = [];
 
 const TIMELINE_DOT: Record<TimelineNodeStatus, string> = {
   completed: "border-[var(--axiom-accent)] bg-[var(--axiom-accent)]",
@@ -100,6 +107,11 @@ export function AgentIntelligenceWorkspace() {
     subscribeObjectivesStore,
     getAllObjectivesSnapshot,
     () => EMPTY_OBJECTIVES
+  );
+  const storedProviders = useSyncExternalStore<StoredTrustProvider[]>(
+    subscribeTrustStore,
+    getAllStoredProvidersSnapshot,
+    () => EMPTY_PROVIDERS
   );
 
   const [hederaInspection, setHederaInspection] =
@@ -192,12 +204,17 @@ export function AgentIntelligenceWorkspace() {
       unichainInspection: activeUnichainInspection,
       selectedObjectiveId: selectedObjectiveId ?? urlObjectiveId,
       storedObjectives,
+      trustRevokedIdentities: getRevokedProviderIdentities(
+        workspace,
+        storedProviders
+      ),
     });
   }, [
     activeHederaInspection,
     activeUnichainInspection,
     selectedObjectiveId,
     storedObjectives,
+    storedProviders,
     urlObjectiveId,
     wallets,
     workspace,

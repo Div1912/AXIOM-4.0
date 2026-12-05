@@ -134,6 +134,7 @@ export function buildStrategyLabModel(params: {
   unichainInspection: UnichainAccountInspection | null;
   selectedObjectiveId: string | null;
   storedObjectives?: StoredFinancialObjective[];
+  trustRevokedIdentities?: string[];
 }): StrategyLabModel {
   const {
     workspace,
@@ -142,7 +143,12 @@ export function buildStrategyLabModel(params: {
     unichainInspection,
     selectedObjectiveId,
     storedObjectives = [],
+    trustRevokedIdentities = [],
   } = params;
+
+  const isX402Revoked = trustRevokedIdentities.some((id) =>
+    id.toLowerCase().includes("ens-unverified.example")
+  );
 
   const intel = buildIntelligenceWorkspaceModel({
     workspace,
@@ -151,6 +157,7 @@ export function buildStrategyLabModel(params: {
     unichainInspection,
     selectedObjectiveId,
     storedObjectives,
+    trustRevokedIdentities,
   });
 
   const hederaNet = HEDERA_NETWORKS[workspace.environment];
@@ -514,7 +521,14 @@ export function buildStrategyLabModel(params: {
       { id: "c4", label: "Execution budget", status: "Passed", detail: `0.96 <= ${execBudgetCap} USDC` },
       { id: "c5", label: "Approved funding sources", status: objectiveAllowsCross ? "Passed" : "Failed", detail: objectiveAllowsCross ? "Mixed sourcing authorized" : "Requires cross-chain" },
       { id: "c6", label: "Financial authorization", status: "Pending", detail: "Human authorization required" },
-      { id: "c7", label: "Evidence freshness", status: "Unknown", detail: "Relay route unverified on-chain" },
+      {
+        id: "c7",
+        label: "Evidence freshness",
+        status: isX402Revoked ? "Failed" : "Unknown",
+        detail: isX402Revoked
+          ? "Provider authorization revoked in Trust Center"
+          : "Relay route unverified on-chain",
+      },
       { id: "c8", label: "Route availability", status: objectiveAllowsCross ? "Pending" : "Failed", detail: "Router adapters pending Phase 03.07+" },
     ],
     evsi: objectiveAllowsCross
