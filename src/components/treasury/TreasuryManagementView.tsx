@@ -1,5 +1,6 @@
 "use client";
 
+import { MonitoringStatus } from "@/components/monitoring/MonitoringStatus";
 import {
   Fragment,
   useCallback,
@@ -665,6 +666,8 @@ export function TreasuryManagementView({
               onRetry={() => void refreshBalances()}
             />
           )}
+
+        {server.isGenuine && server.serverId && <MonitoringStatus workspaceId={server.serverId} />}
 
         {/* 2. Compact Treasury Metrics Strip */}
         <section

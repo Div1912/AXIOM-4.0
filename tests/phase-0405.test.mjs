@@ -180,7 +180,7 @@ test("expired leases are recovered, stale workers are fenced out, and claims are
   const view = await advance(run);
   assert.equal(view.run.status, "completed");
   const log = await events(run);
-  assert.ok(log.some((e) => e.eventType === "task_started" && e.detail.recovered && e.detail.message === "Interrupted task resumed."));
+  assert.ok(log.some((e) => e.eventType === "task_started" && e.detail.recovered && e.detail.message === "Agent task resumed."));
   const stale = await sql("update agent_tasks set status = 'failed' where id = $1 and fence = $2 and status = 'running'", [first.task_id, first.fence]);
   assert.equal(stale.affectedRows ?? 0, 0, "the interrupted worker's fence no longer matches");
 });
@@ -266,7 +266,8 @@ test("committed run events broadcast a cursor-only payload to private run and wo
   assert.deepEqual(rows.map((r) => [r.topic, r.event, r.private]), [[`run:${run.id}`, "agent_event", true], [`workspace:${ws.id}`, "agent_event", true]]);
   assert.deepEqual(Object.keys(rows[0].payload).sort(), ["eventType", "runId", "seq", "stage"]);
   await sql("insert into agent_events (workspace_id, stage, event_type) values ($1, 'anticipate', 'legacy')", [ws.id]);
-  assert.equal((await sql("select count(*)::int as n from realtime.sent")).rows[0].n, 2, "non-run events are not broadcast");
+  assert.deepEqual((await sql("select topic from realtime.sent where payload->>'eventType' = 'legacy'")).rows.map((r) => r.topic), [`workspace:${ws.id}`],
+    "non-run events notify only the workspace topic");
 
   await sql("drop function realtime.send(jsonb, text, text, boolean)");
   await start("2000000");
@@ -280,14 +281,4 @@ test("committed run events broadcast a cursor-only payload to private run and wo
   assert.equal(await canReceive("11111111-1111-4111-8111-111111111111", `workspace:${ws.id}`), true);
   assert.equal(await canReceive("22222222-2222-4222-8222-222222222222", `run:${run.id}`), false, "non-members are refused");
   assert.equal(await canReceive("11111111-1111-4111-8111-111111111111", "public:anything"), false);
-});
-
-test("the internal processing endpoint requires the shared secret", async () => {
-  process.env.CRON_SECRET = "s".repeat(40);
-  const { GET } = await loadSource("src/app/api/agent/process/route.ts");
-  const call = (authorization) => GET(new Request("http://localhost/api/agent/process", { headers: authorization ? { authorization } : {} }));
-  assert.equal((await call()).status, 401);
-  assert.equal((await call("Bearer wrong")).status, 401);
-  assert.equal((await call(`Bearer ${"s".repeat(40)}`)).status, 503, "authorized; no DATABASE_URL in unit tests");
-  delete process.env.CRON_SECRET;
 });

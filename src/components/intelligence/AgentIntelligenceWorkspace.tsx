@@ -1,5 +1,6 @@
 "use client";
 
+import { MonitoringStatus } from "@/components/monitoring/MonitoringStatus";
 import {
   useCallback,
   useEffect,
@@ -401,6 +402,8 @@ export function AgentIntelligenceWorkspace() {
             actionHref={server.status === "unauthorized" ? "/onboarding" : undefined}
           />
         )}
+
+        {server.isGenuine && server.serverId && <MonitoringStatus workspaceId={server.serverId} />}
 
         {server.isGenuine && server.serverId && model.selectedObjective && (
           <AgentRunPanel workspaceId={server.serverId} objectiveId={model.selectedObjective.id} />

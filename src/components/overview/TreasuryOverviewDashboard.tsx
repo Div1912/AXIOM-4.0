@@ -1,5 +1,6 @@
 "use client";
 
+import { MonitoringStatus } from "@/components/monitoring/MonitoringStatus";
 import { AgentRunPanel } from "@/components/intelligence/AgentRunPanel";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
@@ -280,6 +281,8 @@ export function TreasuryOverviewDashboard() {
               actionHref={server.status === "unauthorized" ? "/onboarding" : undefined}
             />
           )}
+
+        {server.isGenuine && server.serverId && <MonitoringStatus workspaceId={server.serverId} />}
 
         {server.isGenuine && server.serverId && nextObjective && (
           <AgentRunPanel workspaceId={server.serverId} objectiveId={nextObjective.id} compact />

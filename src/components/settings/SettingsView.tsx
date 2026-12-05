@@ -1,5 +1,6 @@
 "use client";
 
+import { MonitoringControls } from "@/components/monitoring/MonitoringStatus";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import {
@@ -898,6 +899,8 @@ function SettingsInner({
                 </section>
               </div>
             </div>
+
+            {server.isGenuine && server.serverId && <MonitoringControls workspaceId={server.serverId} />}
 
             {/* Approved Networks & Protocols */}
             <section

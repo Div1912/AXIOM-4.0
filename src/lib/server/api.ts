@@ -30,11 +30,12 @@ export const fail = (code: ApiErrorCode, message: string) =>
 
 /**
  * Wraps a handler: state-changing requests must come from this origin (CSRF), StoreErrors become their status code,
- * and unexpected errors never leak messages (which may embed RPC keys) to clients or logs.
+ * and unexpected errors never leak messages (which may embed RPC keys) to clients or logs. Only handlers authenticated
+ * by a bearer secret instead of cookies may opt out of the origin check.
  */
-export function route<A extends unknown[]>(handler: (req: Request, ...args: A) => Promise<Response>) {
+export function route<A extends unknown[]>(handler: (req: Request, ...args: A) => Promise<Response>, { sameOrigin = true } = {}) {
   return async (req: Request, ...args: A) => {
-    if (!SAFE_METHODS.includes(req.method) && req.headers.get("origin") !== new URL(req.url).origin) {
+    if (sameOrigin && !SAFE_METHODS.includes(req.method) && req.headers.get("origin") !== new URL(req.url).origin) {
       return fail("forbidden", "Cross-origin request rejected.");
     }
     try {

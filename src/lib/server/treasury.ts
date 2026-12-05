@@ -62,9 +62,10 @@ interface PendingSnapshot {
 export async function refreshWorkspaceBalances(
   db: Database,
   userId: string,
-  workspaceId: string
-): Promise<{ summary: TreasurySummary; snapshotsRecorded: number; observationErrors: string[] }> {
-  const wallets = await transaction(db, userId, async (tx) => {
+  workspaceId: string,
+  options?: { networks?: string[] }
+): Promise<{ summary: TreasurySummary; snapshotsRecorded: number; observationErrors: string[]; unavailableNetworks: NetworkId[] }> {
+  const allWallets = await transaction(db, userId, async (tx) => {
     await requireRole(tx, userId, workspaceId, WRITERS);
     const { rows } = await tx.query<Row>(
       "select * from wallets where workspace_id = $1 and disabled_at is null order by created_at",
@@ -73,9 +74,13 @@ export async function refreshWorkspaceBalances(
     return rows.map((r) => toRecord<WalletRecord>(r));
   });
 
+  // Only transport/provider errors (not missing accounts) count as an unavailable network.
+  // Monitoring passes the policy's approved network families; unapproved networks are never queried.
+  const wallets = allWallets.filter((w) => !options?.networks || options.networks.includes(w.network.split("-")[0]));
   const cfg = readServerConfig();
   const pending: PendingSnapshot[] = [];
   const observationErrors: string[] = [];
+  const unavailable = new Set<NetworkId>();
 
   await Promise.all(
     wallets.map(async (wallet) => {
@@ -91,6 +96,7 @@ export async function refreshWorkspaceBalances(
             : HEDERA_NETWORKS[hEnv].rpcOrMirrorUrl;
         const insp = await inspectHederaAccount(wallet.address, hEnv, mirrorUrl);
         if (insp.status !== "ready") {
+          if (insp.status === "error") unavailable.add(wallet.network);
           observationErrors.push(insp.error ?? `Hedera inspection unavailable for ${wallet.address}.`);
           return;
         }
@@ -127,6 +133,7 @@ export async function refreshWorkspaceBalances(
       const rpcUrl = uEnv === cfg.unichain.network ? cfg.unichain.rpcUrl : undefined;
       const insp = await inspectUnichainAccount(wallet.address, uEnv, rpcUrl);
       if (insp.status !== "ready") {
+        if (insp.status === "error") unavailable.add(wallet.network);
         observationErrors.push(insp.error ?? `Unichain RPC inspection unavailable for ${wallet.address}.`);
         return;
       }
@@ -212,7 +219,7 @@ export async function refreshWorkspaceBalances(
   }
 
   const summary = await buildWorkspaceTreasurySummary(db, userId, workspaceId, { observationErrors });
-  return { summary, snapshotsRecorded: pending.length, observationErrors };
+  return { summary, snapshotsRecorded: pending.length, observationErrors, unavailableNetworks: [...unavailable] };
 }
 
 /**

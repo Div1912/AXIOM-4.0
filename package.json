@@ -11,6 +11,7 @@
     "test": "node --import ./tests/helpers/register-alias.mjs --test tests/*.test.mjs",
     "test:smoke": "node tests/smoke-routes.mjs",
     "db:migrate": "node --env-file-if-exists=.env.local db/migrate.mjs",
+    "db:scheduler": "node --env-file-if-exists=.env.local db/scheduler.mjs",
     "test:db": "node --env-file-if-exists=.env.local --import ./tests/helpers/register-alias.mjs --test tests/integration/*.test.mjs"
   },
   "dependencies": {

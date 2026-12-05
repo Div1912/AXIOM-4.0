@@ -27,7 +27,7 @@ const PG_ERRORS: Record<string, [StoreError["code"], string]> = {
 };
 
 /** Latest migration the application requires; a test keeps it equal to the newest file in db/migrations. */
-export const SCHEMA_VERSION = "0006_agent_runs.sql";
+export const SCHEMA_VERSION = "0008_sweep_backlog.sql";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -45,6 +45,7 @@ export function createPool(connectionString: string, ca: string | undefined, max
 }
 
 let pool: Pool | undefined;
+export const POOL_TIMEOUT = /timeout exceeded when trying to connect/;
 
 /** Restricted runtime role only; null when DATABASE_URL is not configured. Credentials never reach the client. */
 export function getDb(): Database | null {
@@ -54,7 +55,11 @@ export function getDb(): Database | null {
 
 /** Runs fn in one transaction as userId. RLS reads axiom.user_id, which is transaction-local and pooler safe. */
 export async function transaction<T>(db: Database, userId: string | null, fn: (tx: Tx) => Promise<T>): Promise<T> {
-  const client = await db.connect();
+  // Every pooled connection busy past connectionTimeoutMillis is saturation, not an outage: a retryable 503.
+  const client = await db.connect().catch((err) => {
+    throw POOL_TIMEOUT.test(String(err?.message)) ? new StoreError("unavailable", "Database is busy; retry shortly.") : err;
+  });
+  let broken = false;
   try {
     await client.query("begin");
     await client.query("select set_config('axiom.user_id', $1, true)", [userId ?? ""]);
@@ -62,10 +67,11 @@ export async function transaction<T>(db: Database, userId: string | null, fn: (t
     await client.query("commit");
     return result;
   } catch (err) {
-    await client.query("rollback").catch(() => {});
+    // A connection whose transaction state is unknown (e.g. after a query timeout) is destroyed, never reused.
+    broken = await client.query("rollback").then(() => false, () => true);
     throw toStoreError(err);
   } finally {
-    client.release();
+    client.release(broken);
   }
 }
 

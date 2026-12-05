@@ -363,6 +363,56 @@ export interface AgentTaskRecord {
   updatedAt: IsoTimestamp;
 }
 
+export type MemoryKind = "balance" | "condition" | "observation" | "evidence" | "strategy" | "simulation" | "execution" | "configuration";
+export type MemoryClassification = "verified" | "unverified" | "estimate" | "simulation" | "execution_outcome" | "configuration";
+
+/** One classified historical record; amount is in base units of (network, assetId) with decimals when known. */
+export interface MemoryRecord {
+  id: string;
+  workspaceId: string;
+  environment: FinancialEnvironment;
+  kind: MemoryKind;
+  classification: MemoryClassification;
+  network: string | null;
+  assetId: string | null;
+  decimals: number | null;
+  objectiveId: string | null;
+  amount: BaseUnits | null;
+  source: string;
+  observedAt: IsoTimestamp;
+  detail: Record<string, unknown>;
+}
+
+export type ConditionKind = "liquidity_shortfall" | "obligation_shortfall" | "obligation_due" | "objective_expired" | "observation_stale"
+  | "network_unavailable" | "evidence_expired" | "provider_revoked" | "tasks_interrupted" | "execution_paused";
+
+export interface MonitoringConditionRecord {
+  id: string;
+  workspaceId: string;
+  objectiveId: string | null;
+  kind: ConditionKind;
+  subject: string;
+  detail: Record<string, unknown>;
+  basis: Record<string, unknown>;
+  firstDetectedAt: IsoTimestamp;
+  lastObservedAt: IsoTimestamp;
+  resolvedAt: IsoTimestamp | null;
+}
+
+export type SchedulerStatus = "configured" | "operational" | "unavailable" | "disabled" | "unverified";
+
+export interface WorkspaceMonitoringRecord {
+  workspaceId: string;
+  enabled: boolean;
+  intervalMinutes: 5 | 15 | 30 | 60;
+  enabledBy: string | null;
+  nextCheckAt: IsoTimestamp | null;
+  lastCheckedAt: IsoTimestamp | null;
+  lastSucceededAt: IsoTimestamp | null;
+  lastError: string | null;
+  updatedAt: IsoTimestamp;
+}
+
 export interface FinancialObservationRecord extends Owned {
   kind: "execution_cost" | "delivery_time" | "settlement_outcome" | "evidence_reliability" | "model_calibration";
   executionId: string | null;
@@ -374,5 +424,7 @@ export interface FinancialObservationRecord extends Owned {
   estimatedSeconds: number | null;
   observedSeconds: number | null;
   detail: Record<string, unknown>;
+  source: "mirror_node" | "rpc" | "execution_receipt" | "evidence_provider" | "user";
+  verification: "verified" | "unverified" | "estimate";
   observedAt: IsoTimestamp;
 }

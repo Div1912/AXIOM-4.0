@@ -58,10 +58,10 @@ async function signIn() {
   return { supabase, jar, cookie, authId: data.user.id };
 }
 
-const call = (path, { cookie, body, origin = base } = {}) =>
+const call = (path, { cookie, body, origin = base, method = body ? "POST" : "GET", headers = {} } = {}) =>
   fetch(base + path, {
-    method: body ? "POST" : "GET",
-    headers: { ...(cookie ? { cookie } : {}), ...(body ? { "content-type": "application/json", origin } : {}) },
+    method,
+    headers: { ...headers, ...(cookie ? { cookie } : {}), ...(body ? { "content-type": "application/json", origin } : {}) },
     body: body ? JSON.stringify(body) : undefined,
     redirect: "manual",
   }).then(async (res) => ({ status: res.status, body: await res.json().catch(() => null), setCookie: res.headers.getSetCookie() }));
@@ -199,8 +199,9 @@ test("concurrent requests through the shared pool never leak identity or workspa
   const sessionReqs = Array.from({ length: 24 }, (_, i) => call("/api/auth/session", { cookie: users[i % 2].cookie() }));
   const wsReqs = Array.from({ length: 16 }, (_, i) => call(`/api/workspaces/${wsId}`, { cookie: users[i % 2].cookie() }));
   const [sessionRes, wsRes] = await Promise.all([Promise.all(sessionReqs), Promise.all(wsReqs)]);
-  sessionRes.forEach((r, i) => assert.equal(r.body.data.user.userId, expected[i % 2]));
-  wsRes.forEach((r, i) => assert.equal(r.status, i % 2 === 0 ? 200 : 403));
+  // A non-200 here is pool exhaustion (availability), reported as such; identity must never cross between users.
+  sessionRes.forEach((r, i) => assert.equal(r.status === 200 ? r.body.data.user.userId : `${r.status} ${JSON.stringify(r.body)}`, expected[i % 2]));
+  wsRes.forEach((r, i) => assert.equal(r.status, i % 2 === 0 ? 200 : 403, JSON.stringify(r.body)));
 });
 
 test("wallet challenges are bound to this host; bad signatures and replays fail against the real Mirror Node", { skip: skipSession }, async () => {
@@ -241,7 +242,7 @@ test("agent runs are member-only over the API and private Realtime, and committe
   const runId = created.body.data.run.id;
   assert.equal((await call(`/api/workspaces/${wsId}/runs/${runId}`, { cookie: b.cookie() })).status, 403);
   assert.equal((await call(`/api/workspaces/${wsId}/runs/${runId}/events`, { cookie: b.cookie() })).status, 403);
-  assert.equal((await call("/api/agent/process")).status, 401, "internal sweep needs the shared secret");
+  assert.equal((await call("/api/agent/process", { method: "POST" })).status, 401, "internal sweep needs the shared secret");
 
   const subscribe = async ({ supabase }) => {
     await supabase.realtime.setAuth();
@@ -270,8 +271,122 @@ test("agent runs are member-only over the API and private Realtime, and committe
   }
 });
 
+/** Test workspace owned by a fresh user whose (fixture) verified wallet is an unfunded account. */
+async function testWorkspace(user, label) {
+  const userId = (await call("/api/auth/session", { cookie: user.cookie() })).body.data.user.userId;
+  const account = `0.0.66${randomBytes(3).readUIntBE(0, 3)}`;
+  await admin.query("insert into verified_wallets (network, account_id, user_id, key_type, public_key) values ('hedera-testnet', $1, $2, 'ED25519', $3)",
+    [account, userId, randomBytes(32).toString("hex")]);
+  const now = new Date().toISOString();
+  const res = await call("/api/workspaces", { cookie: user.cookie(), body: { workspace: { id: `axiom_ws_${label}_${run}`, name: `[test ${run}] ${label}`,
+    environment: "testnet", settlementNetwork: "hedera", settlementAccountId: account, defaultSettlementAsset: "USDC", displayCurrency: "USD", mode: "wallet",
+    completedOnboarding: true, createdAt: now, updatedAt: now, policy: { maxPerOperationUsdc: 100, maxDailySpendUsdc: 500, maxIntelligenceBudgetUsdc: 0.5,
+      requireHumanApproval: true, allowedExecutionNetworks: ["hedera"], allowedOperations: ["balance-read"], allowCrossChainFunding: false, boundAccountId: account } } } });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  return { id: res.body.data.workspace.id, account, userId };
+}
+const sweep = (headers = {}) => call("/api/agent/process", { method: "POST", headers: { "content-type": "application/json", ...headers } });
+const skipSweep = skipSession || (!process.env.CRON_SECRET && "CRON_SECRET is required for the background sweep");
+
+test("the background sweep accepts only the shared secret, refuses overlap, advances runs and monitors genuine testnet balances", { skip: skipSweep }, async () => {
+  const secretHeader = { authorization: `Bearer ${process.env.CRON_SECRET}` };
+  assert.equal((await sweep()).status, 401);
+  assert.equal((await sweep({ authorization: "Bearer guess", origin: "https://evil.example" })).status, 401);
+  assert.equal((await call("/api/agent/process")).status, 405, "state-changing sweeps are POST only");
+
+  const a = await signIn();
+  const ws = await testWorkspace(a, "Monitor");
+  // 0.0.2 is the public Hedera testnet treasury account: a genuine, funded, read-only observation target.
+  const wallet = await call(`/api/workspaces/${ws.id}/wallets`, { cookie: a.cookie(), body: { network: "hedera-testnet", address: "0.0.2", role: "read_only" } });
+  assert.equal(wallet.status, 200, JSON.stringify(wallet.body));
+  const objective = await call(`/api/workspaces/${ws.id}/objectives`, { cookie: a.cookie(), body: { name: `[test ${run}] Background`,
+    destinationAccountId: ws.account, asset: "USDC", targetAmount: "1000000", deadline: new Date(Date.now() + 3_600_000).toISOString(),
+    constraints: { maxExecutionCostUsdc: 1, maxIntelligenceBudgetUsdc: 0.1, maxCapitalExpenditureUsdc: 50, maxSlippageBps: 50, minTreasuryReserveUsdc: 0,
+      allowCrossChainFunding: false, requireHumanApproval: true, allowedFundingSources: ["hedera_local"], allowedFundingNetworks: ["hedera"],
+      allowedFundingAssets: ["USDC"], executionRestrictions: "" } } });
+  assert.equal(objective.status, 200, JSON.stringify(objective.body));
+  const runId = (await call(`/api/workspaces/${ws.id}/objectives/${objective.body.data.id}/runs`, { cookie: a.cookie(), body: {} })).body.data.run.id;
+  const monitoringPath = `/api/workspaces/${ws.id}/monitoring`;
+  const enabled = await call(monitoringPath, { cookie: a.cookie(), method: "PATCH", body: { enabled: true, intervalMinutes: 5 } });
+  assert.equal(enabled.status, 200, JSON.stringify(enabled.body));
+  try {
+    // The creating request's after() makes the first attempt; the unfunded settlement account cannot be observed, so it backs off.
+    const task = async () => (await call(`/api/workspaces/${ws.id}/runs/${runId}`, { cookie: a.cookie() })).body.data.tasks.find((t) => t.key === "load_treasury_context");
+    for (let i = 0; i < 60; i++) {
+      const t = await task();
+      if (t.attempts >= 1 && t.status !== "running") break;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    const before = await task();
+    assert.equal(before.status, "pending", JSON.stringify(before));
+    await new Promise((r) => setTimeout(r, Math.max(0, Date.parse(before.notBefore) - Date.now()) + 500));
+
+    const [first, second] = await Promise.all([sweep(secretHeader), sweep(secretHeader)]);
+    assert.deepEqual([first.status, second.status], [200, 200], JSON.stringify([first.body, second.body]));
+    assert.ok([first, second].some((r) => r.body.data.skipped), "concurrent sweeps never overlap");
+    const ran = [first, second].find((r) => !r.body.data.skipped).body.data;
+    assert.equal(ran.scheduled, false, "a manual call is not counted as a scheduled Cron success");
+    // Claims are oldest-first within a bounded budget, so older due tasks may be served first; later sweeps reach this one.
+    let after = await task();
+    for (let i = 0; i < 6 && after.attempts === before.attempts; i++) {
+      assert.equal((await sweep(secretHeader)).status, 200);
+      after = await task();
+    }
+    assert.ok(after.attempts > before.attempts, `the sweep advanced the run with no client attached: ${JSON.stringify({ before, after, ran })}`);
+
+    const state = (await call(monitoringPath, { cookie: a.cookie() })).body.data;
+    assert.ok(state.settings.lastSucceededAt, state.settings.lastError ?? "monitoring check ran");
+    assert.ok(state.conditions.some((c) => c.kind === "observation_stale"), "an unobservable settlement balance is reported, never zeroed");
+    assert.ok(!state.conditions.some((c) => c.kind === "network_unavailable"), "a missing account is not a network outage");
+    const memory = (await call(`/api/workspaces/${ws.id}/memory?kind=balance&classification=verified&network=hedera-testnet`, { cookie: a.cookie() })).body.data;
+    const hbar = memory.records.find((r) => r.source === "mirror_node" && r.decimals === 8);
+    assert.ok(hbar && BigInt(hbar.amount) > BigInt(0) && memory.environment === "testnet", `genuine testnet observation persisted: ${JSON.stringify(memory)}`);
+    assert.ok(Date.now() - Date.parse(hbar.observedAt) < 120_000);
+  } finally {
+    await call(monitoringPath, { cookie: a.cookie(), method: "PATCH", body: { enabled: false } });
+    await call(`/api/workspaces/${ws.id}/runs/${runId}/cancel`, { cookie: a.cookie(), body: {} });
+  }
+  assert.equal((await call(monitoringPath, { cookie: a.cookie() })).body.data.settings.enabled, false);
+});
+
+test("revoked members lose API access at once and cannot rejoin private topics; public channels carry nothing", { skip: skipSession }, async () => {
+  const [a, b] = [await signIn(), await signIn()];
+  const ws = await testWorkspace(a, "Revocation");
+  const bId = (await call("/api/auth/session", { cookie: b.cookie() })).body.data.user.userId;
+  // Fixture: stands in for an accepted invitation (membership management has no API yet).
+  await admin.query("insert into workspace_members (workspace_id, user_id, role) values ($1, $2, 'viewer')", [ws.id, bId]);
+  const join = async (topic, isPrivate = true) => {
+    await b.supabase.realtime.setAuth();
+    const received = [];
+    const channel = b.supabase.channel(topic, { config: { private: isPrivate } }).on("broadcast", { event: "agent_event" }, ({ payload }) => received.push(payload));
+    const [status, reason] = await new Promise((resolve) => {
+      setTimeout(() => resolve(["NO_REPLY", "no join reply within 15 s"]), 15_000);
+      channel.subscribe((st, err) => st !== "CLOSED" && resolve([st, err?.message]));
+    });
+    return { channel, received, status, reason };
+  };
+  try {
+    const live = await join(`workspace:${ws.id}`);
+    assert.equal(live.status, "SUBSCRIBED", live.reason);
+    assert.equal((await call(`/api/workspaces/${ws.id}/monitoring`, { cookie: b.cookie() })).status, 200);
+    await admin.query("delete from workspace_members where workspace_id = $1 and user_id = $2", [ws.id, bId]);
+    assert.equal((await call(`/api/workspaces/${ws.id}/monitoring`, { cookie: b.cookie() })).status, 403, "API access ends immediately");
+    await b.supabase.removeChannel(live.channel);
+    const rejoin = await join(`workspace:${ws.id}`);
+    assert.equal(rejoin.status, "CHANNEL_ERROR", "a revoked member cannot rejoin");
+    const open = await join(`workspace:${ws.id}`, false);
+    assert.notEqual(open.status, "SUBSCRIBED", "Realtime public access must be disabled (Dashboard → Realtime → Settings)");
+    // An isolated test event on this throwaway workspace's topic.
+    await admin.query("insert into agent_events (workspace_id, stage, event_type, detail) values ($1, 'anticipate', 'condition_detected', '{}')", [ws.id]);
+    await new Promise((r) => setTimeout(r, 2000));
+    assert.equal(open.received.length + rejoin.received.length, 0, "private broadcasts never reach public or revoked subscribers");
+  } finally {
+    await b.supabase.removeAllChannels();
+  }
+});
+
 test("server logs contain no tokens, cookies or credentials", { skip }, () => {
-  for (const secret of [new URL(DATABASE_MIGRATION_URL).password, "access_token", "refresh_token", "-auth-token=", "BEGIN CERTIFICATE"]) {
+  for (const secret of [new URL(DATABASE_MIGRATION_URL).password, process.env.CRON_SECRET, "access_token", "refresh_token", "-auth-token=", "BEGIN CERTIFICATE"].filter(Boolean)) {
     assert.equal(logs.includes(secret), false);
   }
 });

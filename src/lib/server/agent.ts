@@ -306,7 +306,7 @@ async function begin(tx: Tx, c: Claim, task: TaskContract): Promise<RunContext |
   }
   if (ctx.run.status !== "running") await setRun(tx, ctx, "running", {});
   await emit(tx, ctx.run, task.stage, "task_started", {
-    task: c.task_key, attempt: c.attempts, recovered: c.recovered, message: c.recovered ? "Interrupted task resumed." : task.starting,
+    task: c.task_key, attempt: c.attempts, recovered: c.recovered, message: c.recovered ? "Agent task resumed." : task.starting,
   });
   return ctx;
 }

@@ -1,8 +1,9 @@
 import { connection } from "next/server";
 import { createPublicClient, http } from "viem";
 import { ok, route } from "@/lib/server/api";
-import { getDb, SCHEMA_VERSION } from "@/lib/server/db";
+import { getDb, POOL_TIMEOUT, SCHEMA_VERSION } from "@/lib/server/db";
 import { readServerConfig, type IntegrationCheck } from "@/lib/server/config";
+import { schedulerStatus } from "@/lib/server/monitoring";
 
 const TIMEOUT_MS = 3000;
 const check = (status: IntegrationCheck["status"], detail: string): IntegrationCheck => ({ status, detail });
@@ -48,7 +49,9 @@ export const GET = route(async () => {
 
   const db = getDb();
   const { auth } = config;
-  const [database, authentication, hederaMirror, hederaRpc, unichainRpc, ens, hcs] = await Promise.all([
+  const [scheduler, database, authentication, hederaMirror, hederaRpc, unichainRpc, ens, hcs] = await Promise.all([
+    // Public: status and a generic detail only; counts and timestamps stay behind workspace authentication.
+    schedulerStatus(db).then(({ status, detail }) => ({ status, detail })),
     db
       ? db
           .query<{ latest: string | null }>("select max(version) as latest from schema_migrations")
@@ -57,7 +60,7 @@ export const GET = route(async () => {
               ? check("available", `PostgreSQL responded; schema ${rows[0].latest}.`)
               : check("unavailable", `PostgreSQL schema is behind ${SCHEMA_VERSION}; run npm run db:migrate.`)
           )
-          .catch((err) => check("unavailable", `PostgreSQL ${DB_FAILURES[err?.code] ?? "is unreachable"}.`))
+          .catch((err) => check("unavailable", `PostgreSQL ${DB_FAILURES[err?.code] ?? (POOL_TIMEOUT.test(String(err?.message)) ? "is busy (all pooled connections in use)" : "is unreachable")}.`))
       : missing("DATABASE_URL"),
     auth.url && auth.publishableKey
       ? mirror("Supabase Auth", `${auth.url}/auth/v1/health`, { apikey: auth.publishableKey })
@@ -96,6 +99,7 @@ export const GET = route(async () => {
         ? check("configured", "Facilitator URL set; payments are not enabled.")
         : missing("X402_FACILITATOR_URL"),
       hcs,
+      scheduler,
     },
     configIssues: config.issues,
   });
