@@ -344,13 +344,17 @@ export function validateObjectiveSubmission(params: {
     errs.push("Financial deadline must be in the future.");
   }
 
+  const execCap = Math.min(
+    workspace.policy.maxPerOperationUsdc,
+    workspace.policy.maxExecutionCostUsdc ?? workspace.policy.maxPerOperationUsdc
+  );
   if (
     !Number.isFinite(constraints.maxExecutionCostUsdc) ||
     constraints.maxExecutionCostUsdc <= 0 ||
-    constraints.maxExecutionCostUsdc > workspace.policy.maxPerOperationUsdc
+    constraints.maxExecutionCostUsdc > execCap
   ) {
     errs.push(
-      `Max execution cost must be > 0 and <= workspace policy (${workspace.policy.maxPerOperationUsdc} USDC/op).`
+      `Max execution cost must be > 0 and <= workspace policy (${execCap} USDC).`
     );
   }
 
@@ -365,13 +369,42 @@ export function validateObjectiveSubmission(params: {
     );
   }
 
+  const capExCeiling = Math.min(
+    workspace.policy.maxDailySpendUsdc,
+    workspace.policy.maxCapitalExpenditureUsdc ??
+      workspace.policy.maxDailySpendUsdc
+  );
   if (
     !Number.isFinite(constraints.maxCapitalExpenditureUsdc) ||
     constraints.maxCapitalExpenditureUsdc <= 0 ||
-    constraints.maxCapitalExpenditureUsdc > workspace.policy.maxDailySpendUsdc
+    constraints.maxCapitalExpenditureUsdc > capExCeiling
   ) {
     errs.push(
-      `Max capital expenditure must be > 0 and <= workspace daily cap (${workspace.policy.maxDailySpendUsdc} USDC).`
+      `Max capital expenditure must be > 0 and <= workspace cap (${capExCeiling} USDC).`
+    );
+  }
+
+  const slippageCeiling = workspace.policy.maxSlippageBps ?? 500;
+  if (
+    !Number.isFinite(constraints.maxSlippageBps) ||
+    constraints.maxSlippageBps <= 0 ||
+    constraints.maxSlippageBps > slippageCeiling
+  ) {
+    errs.push(
+      `Max slippage cannot exceed workspace policy (${slippageCeiling} bps).`
+    );
+  }
+
+  const reserveFloor = workspace.policy.minTreasuryReserveUsdc ?? 0;
+  if (constraints.minTreasuryReserveUsdc < reserveFloor) {
+    errs.push(
+      `Minimum treasury reserve must be >= ${reserveFloor} USDC per workspace policy.`
+    );
+  }
+
+  if (!isDraft && workspace.policy.executionPaused) {
+    errs.push(
+      "New active objectives are paused in Workspace Emergency Controls."
     );
   }
 

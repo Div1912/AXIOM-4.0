@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import { ApplicationSectionView } from "@/components/app-shell/PageScaffold";
+import { SettingsView } from "@/components/settings/SettingsView";
 
-export const metadata: Metadata = { title: "Workspace Settings" };
+export const metadata: Metadata = { title: "Settings" };
 
 export default function SettingsPage() {
-  return <ApplicationSectionView route="/app/settings" />;
+  return <SettingsView />;
 }

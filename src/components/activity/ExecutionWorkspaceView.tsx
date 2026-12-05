@@ -1,6 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
@@ -18,6 +24,11 @@ import {
 } from "lucide-react";
 import { PageContainer } from "@/components/app-shell/PageScaffold";
 import { useWallets } from "@/components/providers/WalletProvider";
+import {
+  CompactEmptyState,
+  CompactErrorBanner,
+  CompactLoadingSkeleton,
+} from "@/components/ui/StatePanels";
 import { SECTION_TABS } from "@/lib/app-navigation";
 import {
   buildExecutionModel,
@@ -101,6 +112,7 @@ export function ExecutionWorkspaceView() {
     hedera: HederaAccountInspection | null;
     unichain: UnichainAccountInspection | null;
   } | null>(null);
+  const [isRetryingLive, setIsRetryingLive] = useState(false);
 
   const liveInspectKey =
     workspace && workspace.mode !== "demo"
@@ -108,6 +120,28 @@ export function ExecutionWorkspaceView() {
           workspace.externalFundingAccountAddress ?? ""
         }:${workspace.externalFundingEnvironment ?? "unichain-sepolia"}`
       : null;
+
+  const refreshLive = useCallback(async () => {
+    if (!workspace || workspace.mode === "demo" || !liveInspectKey) return;
+    setIsRetryingLive(true);
+    try {
+      const unichainAddress = workspace.externalFundingAccountAddress;
+      const unichainEnv =
+        workspace.externalFundingEnvironment ?? "unichain-sepolia";
+      const [hRes, uRes] = await Promise.all([
+        inspectHederaAccount(
+          workspace.settlementAccountId,
+          workspace.environment
+        ),
+        unichainAddress
+          ? inspectUnichainAccount(unichainAddress, unichainEnv)
+          : Promise.resolve(null),
+      ]);
+      setLiveInspect({ key: liveInspectKey, hedera: hRes, unichain: uRes });
+    } finally {
+      setIsRetryingLive(false);
+    }
+  }, [liveInspectKey, workspace]);
 
   useEffect(() => {
     if (!workspace || workspace.mode === "demo" || !liveInspectKey) return;
@@ -164,6 +198,17 @@ export function ExecutionWorkspaceView() {
     wallets,
     workspace,
   ]);
+
+  if (workspace === undefined) {
+    return (
+      <PageContainer layout="table">
+        <CompactLoadingSkeleton
+          rows={4}
+          label="Loading execution workspace..."
+        />
+      </PageContainer>
+    );
+  }
 
   if (!workspace || !model) return null;
 
@@ -291,6 +336,22 @@ export function ExecutionWorkspaceView() {
             })}
           </nav>
         </div>
+
+        {/* Live Network Failure Banner */}
+        {!model.isDemo &&
+          (activeHedera?.status === "error" ||
+            activeUnichain?.status === "error") && (
+            <CompactErrorBanner
+              title="Execution telemetry unavailable"
+              message="Live Hedera Mirror or Unichain RPC query failed."
+              technicalDetail={
+                [activeHedera?.error, activeUnichain?.error]
+                  .filter(Boolean)
+                  .join(" · ") || null
+              }
+              onRetry={isRetryingLive ? undefined : () => void refreshLive()}
+            />
+          )}
 
         {/* 2. Settlement Metrics */}
         <section
@@ -422,13 +483,18 @@ export function ExecutionWorkspaceView() {
             </span>
           </div>
 
-          {model.timeline.length === 0 ? (
-            <div className="flex items-center gap-2 py-2 text-xs text-[var(--axiom-ink-secondary)]">
-              <Cpu className="h-4 w-4 text-[#AFDDFF]" />
-              <span>
-                Select or create a financial objective to view execution steps.
-              </span>
-            </div>
+          {liveLoading || isRetryingLive ? (
+            <CompactLoadingSkeleton
+              rows={3}
+              label="Retrieving live settlement state..."
+            />
+          ) : model.timeline.length === 0 ? (
+            <CompactEmptyState
+              icon={<Cpu className="h-4 w-4 text-[#AFDDFF]" />}
+              message="Select or create a financial objective to view execution steps."
+              actionLabel="Create Objective"
+              actionHref="/app/intelligence/objectives/new"
+            />
           ) : (
             <div className="space-y-2">
               {model.timeline.map((step, index) => {

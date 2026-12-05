@@ -24,6 +24,11 @@ import {
 } from "lucide-react";
 import { PageContainer } from "@/components/app-shell/PageScaffold";
 import { useWallets } from "@/components/providers/WalletProvider";
+import {
+  CompactEmptyState,
+  CompactErrorBanner,
+  CompactLoadingSkeleton,
+} from "@/components/ui/StatePanels";
 import { SECTION_TABS } from "@/lib/app-navigation";
 import {
   buildActivityAuditModel,
@@ -37,6 +42,11 @@ import {
   subscribeObjectivesStore,
   type StoredFinancialObjective,
 } from "@/lib/objectives";
+import {
+  getAllPolicyHistorySnapshot,
+  subscribePolicyHistoryStore,
+  type PolicyChangeRecord,
+} from "@/lib/settings-model";
 import {
   getAllStoredObligationsSnapshot,
   subscribeTreasuryObligationsStore,
@@ -67,6 +77,7 @@ import type {
 const EMPTY_OBJECTIVES: StoredFinancialObjective[] = [];
 const EMPTY_OBLIGATIONS: StoredTreasuryObligation[] = [];
 const EMPTY_PROVIDERS: StoredTrustProvider[] = [];
+const EMPTY_POLICY_HISTORY: PolicyChangeRecord[] = [];
 
 const STATUS_BADGE: Record<ActivityStatusLabel, string> = {
   Verified:
@@ -124,6 +135,11 @@ export function ActivityAuditView({
     subscribeTrustStore,
     getAllStoredProvidersSnapshot,
     () => EMPTY_PROVIDERS
+  );
+  const storedPolicyHistory = useSyncExternalStore<PolicyChangeRecord[]>(
+    subscribePolicyHistoryStore,
+    getAllPolicyHistorySnapshot,
+    () => EMPTY_POLICY_HISTORY
   );
 
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -237,6 +253,7 @@ export function ActivityAuditView({
       storedObjectives,
       storedObligations,
       storedProviders,
+      storedPolicyHistory,
     });
   }, [
     activeHedera,
@@ -244,10 +261,19 @@ export function ActivityAuditView({
     activeUnichain,
     storedObligations,
     storedObjectives,
+    storedPolicyHistory,
     storedProviders,
     wallets,
     workspace,
   ]);
+
+  if (workspace === undefined) {
+    return (
+      <PageContainer layout="table">
+        <CompactLoadingSkeleton rows={4} label="Loading activity..." />
+      </PageContainer>
+    );
+  }
 
   if (!workspace || !model) return null;
 
@@ -455,6 +481,29 @@ export function ActivityAuditView({
           </nav>
         </div>
 
+        {/* Live Mirror / RPC Failure Banner */}
+        {!model.isDemo &&
+          (activeHedera?.status === "error" ||
+            activeUnichain?.status === "error" ||
+            model.txFeedStatus === "error") && (
+            <CompactErrorBanner
+              title="Activity telemetry error"
+              message="Unable to retrieve complete live transaction history or balances."
+              technicalDetail={
+                [
+                  activeHedera?.error,
+                  activeUnichain?.error,
+                  activeTxFeed?.error,
+                ]
+                  .filter(Boolean)
+                  .join(" · ") || null
+              }
+              onRetry={
+                isRefreshing ? undefined : () => void refreshLiveActivity()
+              }
+            />
+          )}
+
         {/* 2. Compact Metrics Strip */}
         <section
           aria-label="Activity metrics"
@@ -619,9 +668,37 @@ export function ActivityAuditView({
             </div>
 
             {filteredEvents.length === 0 ? (
-              <div className="px-4 py-6 text-xs text-[var(--axiom-ink-secondary)]">
-                No activity events match the active filters for {workspace.name}.
-              </div>
+              <CompactEmptyState
+                icon={<Activity className="h-4 w-4 text-[#AFDDFF]" />}
+                message={`No activity events match current filters for ${workspace.name}.`}
+                actionLabel={
+                  searchQuery ||
+                  objectiveFilter !== "all" ||
+                  networkFilter !== "all" ||
+                  typeFilter !== "all" ||
+                  statusFilter !== "all" ||
+                  dateRange !== "all"
+                    ? "Reset Filters"
+                    : undefined
+                }
+                onAction={
+                  searchQuery ||
+                  objectiveFilter !== "all" ||
+                  networkFilter !== "all" ||
+                  typeFilter !== "all" ||
+                  statusFilter !== "all" ||
+                  dateRange !== "all"
+                    ? () => {
+                        setSearchQuery("");
+                        setObjectiveFilter("all");
+                        setNetworkFilter("all");
+                        setTypeFilter("all");
+                        setStatusFilter("all");
+                        setDateRange("all");
+                      }
+                    : undefined
+                }
+              />
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[760px] border-collapse text-left text-xs">
@@ -793,12 +870,39 @@ export function ActivityAuditView({
               </span>
             </div>
 
-            {filteredTransactions.length === 0 ? (
-              <div className="px-4 py-6 text-xs text-[var(--axiom-ink-secondary)]">
-                {liveLoading
-                  ? "Fetching recent transactions from Hedera Mirror Node..."
-                  : "No submitted transfers, swaps, or evidence payments recorded yet."}
+            {liveLoading ? (
+              <div className="p-4">
+                <CompactLoadingSkeleton
+                  rows={4}
+                  label="Fetching recent transactions from Hedera Mirror Node..."
+                />
               </div>
+            ) : filteredTransactions.length === 0 ? (
+              <CompactEmptyState
+                icon={<Search className="h-4 w-4 text-[#AFDDFF]" />}
+                message="No submitted transfers, swaps, or evidence payments recorded yet."
+                actionLabel={
+                  searchQuery ||
+                  objectiveFilter !== "all" ||
+                  networkFilter !== "all" ||
+                  dateRange !== "all"
+                    ? "Reset Filters"
+                    : undefined
+                }
+                onAction={
+                  searchQuery ||
+                  objectiveFilter !== "all" ||
+                  networkFilter !== "all" ||
+                  dateRange !== "all"
+                    ? () => {
+                        setSearchQuery("");
+                        setObjectiveFilter("all");
+                        setNetworkFilter("all");
+                        setDateRange("all");
+                      }
+                    : undefined
+                }
+              />
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[780px] border-collapse text-left text-xs">
@@ -917,9 +1021,12 @@ export function ActivityAuditView({
               </div>
 
               {filteredAuditRecords.length === 0 ? (
-                <div className="px-4 py-6 text-xs text-[var(--axiom-ink-secondary)]">
-                  No local audit decision records exist yet for {workspace.name}.
-                </div>
+                <CompactEmptyState
+                  icon={<ShieldCheck className="h-4 w-4 text-[#AFDDFF]" />}
+                  message={`No local audit decision records exist yet for ${workspace.name}.`}
+                  actionLabel="Create Objective"
+                  actionHref="/app/intelligence/objectives/new"
+                />
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[820px] border-collapse text-left text-xs">

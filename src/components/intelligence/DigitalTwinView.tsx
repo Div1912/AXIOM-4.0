@@ -1,6 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
@@ -19,6 +25,11 @@ import {
 } from "lucide-react";
 import { PageContainer } from "@/components/app-shell/PageScaffold";
 import { useWallets } from "@/components/providers/WalletProvider";
+import {
+  CompactEmptyState,
+  CompactErrorBanner,
+  CompactLoadingSkeleton,
+} from "@/components/ui/StatePanels";
 import { SECTION_TABS } from "@/lib/app-navigation";
 import {
   buildDigitalTwinModel,
@@ -105,6 +116,7 @@ export function DigitalTwinView() {
     hedera: HederaAccountInspection | null;
     unichain: UnichainAccountInspection | null;
   } | null>(null);
+  const [isRetryingLive, setIsRetryingLive] = useState(false);
 
   const liveInspectKey =
     workspace && workspace.mode !== "demo"
@@ -112,6 +124,28 @@ export function DigitalTwinView() {
           workspace.externalFundingAccountAddress ?? ""
         }:${workspace.externalFundingEnvironment ?? "unichain-sepolia"}`
       : null;
+
+  const refreshLive = useCallback(async () => {
+    if (!workspace || workspace.mode === "demo" || !liveInspectKey) return;
+    setIsRetryingLive(true);
+    try {
+      const unichainAddress = workspace.externalFundingAccountAddress;
+      const unichainEnv =
+        workspace.externalFundingEnvironment ?? "unichain-sepolia";
+      const [hRes, uRes] = await Promise.all([
+        inspectHederaAccount(
+          workspace.settlementAccountId,
+          workspace.environment
+        ),
+        unichainAddress
+          ? inspectUnichainAccount(unichainAddress, unichainEnv)
+          : Promise.resolve(null),
+      ]);
+      setLiveInspect({ key: liveInspectKey, hedera: hRes, unichain: uRes });
+    } finally {
+      setIsRetryingLive(false);
+    }
+  }, [liveInspectKey, workspace]);
 
   useEffect(() => {
     let cancelled = false;
@@ -186,6 +220,14 @@ export function DigitalTwinView() {
     wallets,
     workspace,
   ]);
+
+  if (workspace === undefined) {
+    return (
+      <PageContainer layout="intelligence">
+        <CompactLoadingSkeleton rows={4} label="Loading digital twin..." />
+      </PageContainer>
+    );
+  }
 
   if (!workspace || !model) return null;
 
@@ -363,6 +405,22 @@ export function DigitalTwinView() {
             })}
           </nav>
         </div>
+
+        {/* Live Network Failure Banner */}
+        {!model.isDemo &&
+          (activeHedera?.status === "error" ||
+            activeUnichain?.status === "error") && (
+            <CompactErrorBanner
+              title="Live baseline query failed"
+              message="Digital twin baseline could not retrieve Mirror/RPC liquidity."
+              technicalDetail={
+                [activeHedera?.error, activeUnichain?.error]
+                  .filter(Boolean)
+                  .join(" · ") || null
+              }
+              onRetry={isRetryingLive ? undefined : () => void refreshLive()}
+            />
+          )}
 
         {/* 2. Baseline Scenario */}
         <section
@@ -687,15 +745,20 @@ export function DigitalTwinView() {
             </div>
 
             {!evalSel ? (
-              <div className="rounded-[4px] border border-white/10 bg-black/45 p-5 text-xs">
-                <div className="flex items-center gap-2 font-medium text-white">
-                  <Cpu className="h-4 w-4 text-[#AFDDFF]" />
-                  <span>Adversarial simulation backend is offline for live treasuries.</span>
-                </div>
-                <p className="mt-1 text-[var(--axiom-ink-secondary)]">
-                  Baseline wallet balances remain read-only and unsimulated. Live fork &amp; stress simulation connects in Phase 04.03.
-                </p>
-              </div>
+              <CompactEmptyState
+                icon={<Cpu className="h-4 w-4 text-[#AFDDFF]" />}
+                message="Adversarial simulation engine is offline for live treasuries."
+                actionLabel={
+                  model.selectedObjective
+                    ? "View Strategy Lab"
+                    : "Create Objective"
+                }
+                actionHref={
+                  model.selectedObjective
+                    ? `/app/intelligence/strategies${objQuery}`
+                    : "/app/intelligence/objectives/new"
+                }
+              />
             ) : (
               <>
                 {/* Settlement Progress Bar */}

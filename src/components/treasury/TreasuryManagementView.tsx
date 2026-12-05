@@ -36,6 +36,11 @@ import { HederaMark, UnichainMark } from "@/components/icons/BrandMarks";
 import { EthMark, UsdcMark } from "@/components/icons/WalletMarks";
 import { WalletConnectionDialog } from "@/components/onboarding/WalletConnectionDialog";
 import { useWallets } from "@/components/providers/WalletProvider";
+import {
+  CompactEmptyState,
+  CompactErrorBanner,
+  CompactLoadingSkeleton,
+} from "@/components/ui/StatePanels";
 import { SECTION_TABS } from "@/lib/app-navigation";
 import { HEDERA_NETWORKS } from "@/lib/networks";
 import {
@@ -334,6 +339,14 @@ export function TreasuryManagementView({
     });
   }, [assetQuery, assetSort, model, networkFilter, sortAsc]);
 
+  if (workspace === undefined) {
+    return (
+      <PageContainer layout="table">
+        <CompactLoadingSkeleton rows={4} label="Loading treasury..." />
+      </PageContainer>
+    );
+  }
+
   if (!workspace || !model) return null;
 
   const hederaNet = HEDERA_NETWORKS[workspace.environment];
@@ -558,6 +571,22 @@ export function TreasuryManagementView({
           </nav>
         </div>
 
+        {/* Live Mirror / RPC Failure Recovery Banner */}
+        {!model.isDemo &&
+          (activeHedera?.status === "error" ||
+            activeUnichain?.status === "error") && (
+            <CompactErrorBanner
+              title="Balance retrieval failed"
+              message="Unable to verify live multichain balances from Mirror/RPC endpoints."
+              technicalDetail={
+                [activeHedera?.error, activeUnichain?.error]
+                  .filter(Boolean)
+                  .join(" · ") || null
+              }
+              onRetry={() => void refreshBalances()}
+            />
+          )}
+
         {/* 2. Compact Treasury Metrics Strip */}
         <section
           aria-label="Treasury metrics"
@@ -698,6 +727,32 @@ export function TreasuryManagementView({
               </div>
             </div>
 
+            {liveLoading ? (
+              <div className="p-4">
+                <CompactLoadingSkeleton
+                  rows={4}
+                  label="Retrieving live multichain assets..."
+                />
+              </div>
+            ) : filteredAssets.length === 0 ? (
+              <CompactEmptyState
+                icon={<Search className="h-4 w-4 text-[#AFDDFF]" />}
+                message="No matching assets on selected network filter."
+                actionLabel={
+                  assetQuery || networkFilter !== "all"
+                    ? "Reset Filters"
+                    : undefined
+                }
+                onAction={
+                  assetQuery || networkFilter !== "all"
+                    ? () => {
+                        setAssetQuery("");
+                        setNetworkFilter("all");
+                      }
+                    : undefined
+                }
+              />
+            ) : (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[780px] border-collapse text-left text-xs">
                 <thead>
@@ -712,17 +767,7 @@ export function TreasuryManagementView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/8">
-                  {filteredAssets.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={7}
-                        className="px-4 py-6 text-center text-xs text-[var(--axiom-ink-secondary)]"
-                      >
-                        No matching assets on selected network filter.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredAssets.map((row) => {
+                  {filteredAssets.map((row) => {
                       const expanded = expandedAssetId === row.id;
                       return (
                         <Fragment key={row.id}>
@@ -870,11 +915,11 @@ export function TreasuryManagementView({
                           )}
                         </Fragment>
                       );
-                    })
-                  )}
+                    })}
                 </tbody>
               </table>
             </div>
+            )}
           </section>
         )}
 
@@ -1085,9 +1130,12 @@ export function TreasuryManagementView({
             </div>
 
             {model.obligations.length === 0 ? (
-              <div className="px-4 py-6 text-xs text-[var(--axiom-ink-secondary)]">
-                No payment obligations configured for {workspace.name}. Add an obligation to allocate planning reserves and track shortfalls on Overview.
-              </div>
+              <CompactEmptyState
+                icon={<Layers className="h-4 w-4 text-[#AFDDFF]" />}
+                message={`No payment obligations configured for ${workspace.name}.`}
+                actionLabel="Add Obligation"
+                onAction={() => openAddObligation()}
+              />
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[820px] border-collapse text-left text-xs">

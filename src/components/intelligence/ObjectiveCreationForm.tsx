@@ -319,10 +319,22 @@ function ObjectiveCreationInner({
   );
   const [referenceNowMs, setReferenceNowMs] = useState(() => Date.now());
 
+  const policyExecCap = Math.min(
+    workspace.policy.maxPerOperationUsdc,
+    workspace.policy.maxExecutionCostUsdc ?? workspace.policy.maxPerOperationUsdc
+  );
+  const policyCapEx = Math.min(
+    workspace.policy.maxDailySpendUsdc,
+    workspace.policy.maxCapitalExpenditureUsdc ??
+      workspace.policy.maxDailySpendUsdc
+  );
+  const policySlippageCap = workspace.policy.maxSlippageBps ?? 100;
+  const policyMinReserve = workspace.policy.minTreasuryReserveUsdc ?? 0;
+
   const [maxExecutionCost, setMaxExecutionCost] = useState(
     String(
       existingDraft?.constraints.maxExecutionCostUsdc ??
-        Math.min(5, workspace.policy.maxPerOperationUsdc)
+        Math.min(5, policyExecCap)
     )
   );
   const [maxIntelBudget, setMaxIntelBudget] = useState(
@@ -333,8 +345,7 @@ function ObjectiveCreationInner({
   );
   const [maxCapEx, setMaxCapEx] = useState(
     String(
-      existingDraft?.constraints.maxCapitalExpenditureUsdc ??
-        workspace.policy.maxDailySpendUsdc
+      existingDraft?.constraints.maxCapitalExpenditureUsdc ?? policyCapEx
     )
   );
   const [allowCrossChain, setAllowCrossChain] = useState(
@@ -350,10 +361,14 @@ function ObjectiveCreationInner({
   // Advanced settings
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [maxSlippageBps, setMaxSlippageBps] = useState(
-    String(existingDraft?.constraints.maxSlippageBps ?? 50)
+    String(
+      existingDraft?.constraints.maxSlippageBps ?? Math.min(50, policySlippageCap)
+    )
   );
   const [minReserveUsdc, setMinReserveUsdc] = useState(
-    String(existingDraft?.constraints.minTreasuryReserveUsdc ?? 0)
+    String(
+      existingDraft?.constraints.minTreasuryReserveUsdc ?? policyMinReserve
+    )
   );
   const [fundingSources, setFundingSources] = useState<FundingSourceOption[]>(
     existingDraft?.constraints.allowedFundingSources ??

@@ -88,11 +88,21 @@ export type AllowedFinancialOperation =
 export interface FinancialPolicy {
   maxPerOperationUsdc: number;
   maxDailySpendUsdc: number;
+  maxCapitalExpenditureUsdc?: number;
+  maxExecutionCostUsdc?: number;
   maxIntelligenceBudgetUsdc: number;
+  maxSlippageBps?: number;
+  minTreasuryReserveUsdc?: number;
   requireHumanApproval: boolean;
   allowedExecutionNetworks: AllowedExecutionNetwork[];
   allowedOperations: AllowedFinancialOperation[];
   allowCrossChainFunding: boolean;
+  allowMixedFunding?: boolean;
+  allowUniswapSourcing?: boolean;
+  allowX402Evidence?: boolean;
+  delegatedExecutionRequested?: boolean;
+  executionPaused?: boolean;
+  paidEvidencePaused?: boolean;
   boundAccountId: string | null;
 }
 

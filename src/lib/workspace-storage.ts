@@ -11,11 +11,21 @@ const STORAGE_KEY = "axiom.treasury.workspaces.v1";
 export const DEFAULT_FINANCIAL_POLICY: FinancialPolicy = {
   maxPerOperationUsdc: 100,
   maxDailySpendUsdc: 500,
+  maxCapitalExpenditureUsdc: 500,
+  maxExecutionCostUsdc: 10,
   maxIntelligenceBudgetUsdc: 0.5,
+  maxSlippageBps: 100,
+  minTreasuryReserveUsdc: 0,
   requireHumanApproval: true,
   allowedExecutionNetworks: ["hedera"],
   allowedOperations: ["balance-read", "quote-discovery"],
   allowCrossChainFunding: false,
+  allowMixedFunding: false,
+  allowUniswapSourcing: false,
+  allowX402Evidence: false,
+  delegatedExecutionRequested: false,
+  executionPaused: false,
+  paidEvidencePaused: false,
   boundAccountId: null,
 };
 
@@ -80,10 +90,44 @@ function sanitizePolicy(raw: unknown): FinancialPolicy {
       )
     : DEFAULT_FINANCIAL_POLICY.allowedOperations;
 
+  const maxCapEx =
+    typeof raw.maxCapitalExpenditureUsdc === "number" &&
+    Number.isFinite(raw.maxCapitalExpenditureUsdc) &&
+    raw.maxCapitalExpenditureUsdc > 0
+      ? raw.maxCapitalExpenditureUsdc
+      : maxDaily;
+  const maxExecCost =
+    typeof raw.maxExecutionCostUsdc === "number" &&
+    Number.isFinite(raw.maxExecutionCostUsdc) &&
+    raw.maxExecutionCostUsdc > 0
+      ? raw.maxExecutionCostUsdc
+      : Math.min(maxPerOp, 10);
+  const maxSlip =
+    typeof raw.maxSlippageBps === "number" &&
+    Number.isFinite(raw.maxSlippageBps) &&
+    raw.maxSlippageBps > 0 &&
+    raw.maxSlippageBps <= 1000
+      ? raw.maxSlippageBps
+      : 100;
+  const minRes =
+    typeof raw.minTreasuryReserveUsdc === "number" &&
+    Number.isFinite(raw.minTreasuryReserveUsdc) &&
+    raw.minTreasuryReserveUsdc >= 0
+      ? raw.minTreasuryReserveUsdc
+      : 0;
+  const allowCross =
+    typeof raw.allowCrossChainFunding === "boolean"
+      ? raw.allowCrossChainFunding
+      : false;
+
   return {
     maxPerOperationUsdc: maxPerOp,
     maxDailySpendUsdc: maxDaily,
+    maxCapitalExpenditureUsdc: maxCapEx,
+    maxExecutionCostUsdc: maxExecCost,
     maxIntelligenceBudgetUsdc: maxIntel,
+    maxSlippageBps: maxSlip,
+    minTreasuryReserveUsdc: minRes,
     requireHumanApproval:
       typeof raw.requireHumanApproval === "boolean"
         ? raw.requireHumanApproval
@@ -94,10 +138,22 @@ function sanitizePolicy(raw: unknown): FinancialPolicy {
       allowedOperations.length > 0
         ? allowedOperations
         : ["balance-read", "quote-discovery"],
-    allowCrossChainFunding:
-      typeof raw.allowCrossChainFunding === "boolean"
-        ? raw.allowCrossChainFunding
+    allowCrossChainFunding: allowCross,
+    allowMixedFunding:
+      typeof raw.allowMixedFunding === "boolean"
+        ? raw.allowMixedFunding && allowCross
+        : allowCross,
+    allowUniswapSourcing:
+      typeof raw.allowUniswapSourcing === "boolean"
+        ? raw.allowUniswapSourcing && allowCross
+        : allowCross,
+    allowX402Evidence:
+      typeof raw.allowX402Evidence === "boolean"
+        ? raw.allowX402Evidence
         : false,
+    delegatedExecutionRequested: false,
+    executionPaused: Boolean(raw.executionPaused),
+    paidEvidencePaused: Boolean(raw.paidEvidencePaused),
     boundAccountId:
       typeof raw.boundAccountId === "string" ? raw.boundAccountId : null,
   };

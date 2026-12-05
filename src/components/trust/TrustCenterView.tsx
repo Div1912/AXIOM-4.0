@@ -27,6 +27,8 @@ import {
   X,
 } from "lucide-react";
 import { PageContainer } from "@/components/app-shell/PageScaffold";
+import { CompactEmptyState, CompactLoadingSkeleton } from "@/components/ui/StatePanels";
+import { SECTION_TABS } from "@/lib/app-navigation";
 import { HEDERA_NETWORKS } from "@/lib/networks";
 import {
   getAllObjectivesSnapshot,
@@ -101,11 +103,19 @@ const EVIDENCE_CLS: Record<EvidenceValidityStatus, string> = {
   Unknown: "border-white/15 bg-black/50 text-white/60",
 };
 
-export function TrustCenterView() {
+export function TrustCenterView({
+  defaultTab = "providers",
+  intelligenceNav = false,
+}: {
+  defaultTab?: TrustTabKey;
+  intelligenceNav?: boolean;
+} = {}) {
   const searchParams = useSearchParams();
   const urlTab = searchParams.get("tab");
   const initialTab: TrustTabKey =
-    urlTab === "evidence" || urlTab === "spending" ? urlTab : "providers";
+    urlTab === "evidence" || urlTab === "spending" || urlTab === "providers"
+      ? urlTab
+      : defaultTab;
 
   const workspace = useSyncExternalStore<TreasuryWorkspace | null | undefined>(
     subscribeWorkspaceStore,
@@ -207,6 +217,14 @@ export function TrustCenterView() {
       setIsRefreshing(false);
     }
   }, [storedProviders, workspace]);
+
+  if (workspace === undefined) {
+    return (
+      <PageContainer layout="management">
+        <CompactLoadingSkeleton rows={4} label="Loading trust center..." />
+      </PageContainer>
+    );
+  }
 
   if (!workspace || !model) return null;
 
@@ -359,6 +377,30 @@ export function TrustCenterView() {
               <p className="mt-0.5 text-xs text-[var(--axiom-ink-secondary)]">
                 Manage trusted intelligence sources.
               </p>
+              {intelligenceNav && (
+                <nav
+                  aria-label="Intelligence sections"
+                  className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]"
+                >
+                  {SECTION_TABS.intelligence.map((tab) => {
+                    const active = tab.href === "/app/intelligence/evidence";
+                    return (
+                      <Link
+                        key={tab.href}
+                        href={tab.href}
+                        aria-current={active ? "page" : undefined}
+                        className={`rounded-[3px] border px-2 py-0.5 font-manrope transition-colors ${
+                          active
+                            ? "border-[#AFDDFF]/55 bg-[#AFDDFF]/12 text-[#AFDDFF]"
+                            : "border-white/12 bg-black/45 text-[var(--axiom-ink-secondary)] hover:text-white"
+                        }`}
+                      >
+                        {tab.label}
+                      </Link>
+                    );
+                  })}
+                </nav>
+              )}
             </div>
 
             <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -593,6 +635,25 @@ export function TrustCenterView() {
               </div>
             </div>
 
+            {filteredProviders.length === 0 ? (
+              <CompactEmptyState
+                icon={<Search className="h-4 w-4 text-[#AFDDFF]" />}
+                message="No providers match current search or authorization filters."
+                actionLabel={
+                  authFilter !== "all" || providerQuery
+                    ? "Clear Filters"
+                    : undefined
+                }
+                onAction={
+                  authFilter !== "all" || providerQuery
+                    ? () => {
+                        setAuthFilter("all");
+                        setProviderQuery("");
+                      }
+                    : undefined
+                }
+              />
+            ) : (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[780px] border-collapse text-left text-xs">
                 <thead>
@@ -772,6 +833,7 @@ export function TrustCenterView() {
                 </tbody>
               </table>
             </div>
+            )}
           </section>
         )}
 
@@ -836,9 +898,28 @@ export function TrustCenterView() {
             </div>
 
             {filteredEvidence.length === 0 ? (
-              <div className="px-4 py-6 text-xs text-[var(--axiom-ink-secondary)]">
-                No evidence records match current filters for {workspace.name}.
-              </div>
+              <CompactEmptyState
+                icon={<FileSearch className="h-4 w-4 text-[#AFDDFF]" />}
+                message={`No evidence records match current filters for ${workspace.name}.`}
+                actionLabel={
+                  evProviderFilter !== "all" ||
+                  evObjectiveFilter !== "all" ||
+                  evValidityFilter !== "all"
+                    ? "Reset Filters"
+                    : undefined
+                }
+                onAction={
+                  evProviderFilter !== "all" ||
+                  evObjectiveFilter !== "all" ||
+                  evValidityFilter !== "all"
+                    ? () => {
+                        setEvProviderFilter("all");
+                        setEvObjectiveFilter("all");
+                        setEvValidityFilter("all");
+                      }
+                    : undefined
+                }
+              />
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[820px] border-collapse text-left text-xs">
@@ -1018,9 +1099,12 @@ export function TrustCenterView() {
               </div>
 
               {model.spending.rows.length === 0 ? (
-                <div className="px-4 py-6 text-xs text-[var(--axiom-ink-secondary)]">
-                  No x402 intelligence purchases recorded in live mode. Live EVSI acquisition connects in Phase 04.04.
-                </div>
+                <CompactEmptyState
+                  icon={<Coins className="h-4 w-4 text-[#AFDDFF]" />}
+                  message="No x402 intelligence purchases recorded in live mode. Live EVSI acquisition connects in Phase 04.04."
+                  actionLabel="View Strategy Lab"
+                  actionHref="/app/intelligence/strategies"
+                />
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[720px] border-collapse text-left text-xs">

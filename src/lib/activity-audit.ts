@@ -2,6 +2,7 @@ import { buildIntelligenceWorkspaceModel } from "@/lib/intelligence-workspace";
 import { HEDERA_NETWORKS, UNICHAIN_NETWORKS } from "@/lib/networks";
 import { getObjectivesForWorkspace, type StoredFinancialObjective } from "@/lib/objectives";
 import { buildStrategyLabModel } from "@/lib/strategy-lab";
+import type { PolicyChangeRecord } from "@/lib/settings-model";
 import type { StoredTreasuryObligation } from "@/lib/treasury-management";
 import {
   formatObjectiveAmount,
@@ -177,6 +178,7 @@ export function buildActivityAuditModel(params: {
   storedObjectives?: StoredFinancialObjective[];
   storedObligations?: StoredTreasuryObligation[];
   storedProviders?: StoredTrustProvider[];
+  storedPolicyHistory?: PolicyChangeRecord[];
 }): ActivityAuditModel {
   const {
     workspace,
@@ -187,6 +189,7 @@ export function buildActivityAuditModel(params: {
     storedObjectives = [],
     storedObligations = [],
     storedProviders = [],
+    storedPolicyHistory = [],
   } = params;
 
   const isDemo = workspace.mode === "demo";
@@ -303,6 +306,33 @@ export function buildActivityAuditModel(params: {
       details: {
         sourceModule: "Treasury Obligations",
         policyContext: `Destination ${obl.destinationAccountId} (planning record only)`,
+        evidenceRef: null,
+        txIdentifier: null,
+        explorerUrl: null,
+      },
+    });
+  }
+
+  // 3b. Recorded policy/permission edits from Settings
+  for (const pol of storedPolicyHistory.filter(
+    (p) =>
+      p.workspaceId === workspace.id &&
+      p.mode === workspace.mode &&
+      p.environment === workspace.environment
+  )) {
+    events.push({
+      id: `evt-${pol.id}`,
+      eventType: "Financial authorization requested",
+      description: `${pol.fieldLabel}: ${pol.previousValue} -> ${pol.updatedValue}`,
+      objectiveId: null,
+      objectiveName: "Workspace Financial Policy",
+      networkName: hederaNet.name,
+      timestampIso: pol.timestampIso,
+      status: "Recorded",
+      isSimulated: isDemo,
+      details: {
+        sourceModule: "Settings & Permissions",
+        policyContext: `Local change (${pol.authorizationRef ?? "Backend enforcement pending"})`,
         evidenceRef: null,
         txIdentifier: null,
         explorerUrl: null,

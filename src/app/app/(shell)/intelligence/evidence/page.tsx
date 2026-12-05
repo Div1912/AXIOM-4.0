@@ -1,8 +1,13 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
-import { ApplicationSectionView } from "@/components/app-shell/PageScaffold";
+import { TrustCenterView } from "@/components/trust/TrustCenterView";
 
 export const metadata: Metadata = { title: "EVSI Evidence & Probes" };
 
 export default function IntelligenceEvidencePage() {
-  return <ApplicationSectionView route="/app/intelligence/evidence" />;
+  return (
+    <Suspense fallback={null}>
+      <TrustCenterView defaultTab="evidence" intelligenceNav />
+    </Suspense>
+  );
 }

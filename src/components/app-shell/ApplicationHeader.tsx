@@ -57,6 +57,7 @@ export function ApplicationHeader({
     wallets,
     accountChangeNotice,
     dismissAccountChangeNotice,
+    switchEvmToUnichain,
     disconnectHedera,
     disconnectEvm,
     clearHederaError,
@@ -82,6 +83,12 @@ export function ApplicationHeader({
     !isDemo &&
     hederaConnected &&
     wallets.hedera.accountId !== workspace.settlementAccountId;
+  const unsupportedEvmNetwork =
+    !isDemo &&
+    wallets.evm.connected &&
+    wallets.evm.chainId !== null &&
+    wallets.evm.chainId !== 130 &&
+    wallets.evm.chainId !== 1301;
 
   const isSubRoute = routeMeta.path !== routeMeta.sectionHref;
 
@@ -149,6 +156,23 @@ export function ApplicationHeader({
       onAction: () => {
         setNotifOpen(false);
         onOpenWalletDialog("hedera");
+      },
+    });
+  }
+  if (unsupportedEvmNetwork) {
+    const targetUnichain =
+      workspace.externalFundingEnvironment ??
+      (workspace.environment === "mainnet" ? "unichain-mainnet" : "unichain-sepolia");
+    rawNotifications.push({
+      id: `evm-unsupported-${wallets.evm.chainId}`,
+      level: "warning",
+      title: "Unsupported EVM network",
+      message: `Connected EVM chain ${getEvmChainLabel(
+        wallets.evm.chainId
+      )} is unsupported for sourcing. Switch to Unichain.`,
+      actionLabel: "Switch Network",
+      onAction: () => {
+        void switchEvmToUnichain(targetUnichain);
       },
     });
   }

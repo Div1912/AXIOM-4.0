@@ -266,12 +266,11 @@ export const APP_ROUTES = {
   },
   "/app/settings": {
     path: "/app/settings",
-    title: "Workspace Settings",
+    title: "Settings",
     sectionTitle: "Settings",
     sectionHref: "/app/settings",
-    phaseTag: "Phase 03.01 / 06 — Workspace Configuration",
-    description:
-      "Manage workspace metadata, environment bindings, and spending guardrails configured during onboarding.",
+    phaseTag: "Phase 03.12 — Financial Permissions & Settings",
+    description: "Control your financial workspace.",
     layout: "management",
   },
 } as const satisfies Record<string, AppRouteMetadata>;

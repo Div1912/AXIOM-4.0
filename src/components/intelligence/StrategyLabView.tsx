@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  useCallback,
   useEffect,
   useMemo,
   useState,
@@ -26,6 +27,11 @@ import {
 } from "lucide-react";
 import { PageContainer } from "@/components/app-shell/PageScaffold";
 import { useWallets } from "@/components/providers/WalletProvider";
+import {
+  CompactEmptyState,
+  CompactErrorBanner,
+  CompactLoadingSkeleton,
+} from "@/components/ui/StatePanels";
 import { SECTION_TABS } from "@/lib/app-navigation";
 import { HEDERA_NETWORKS } from "@/lib/networks";
 import {
@@ -173,6 +179,7 @@ export function StrategyLabView() {
     hedera: HederaAccountInspection | null;
     unichain: UnichainAccountInspection | null;
   } | null>(null);
+  const [isRetryingLive, setIsRetryingLive] = useState(false);
 
   const liveInspectKey =
     workspace && workspace.mode !== "demo"
@@ -180,6 +187,28 @@ export function StrategyLabView() {
           workspace.externalFundingAccountAddress ?? ""
         }:${workspace.externalFundingEnvironment ?? "unichain-sepolia"}`
       : null;
+
+  const refreshLive = useCallback(async () => {
+    if (!workspace || workspace.mode === "demo" || !liveInspectKey) return;
+    setIsRetryingLive(true);
+    try {
+      const unichainAddress = workspace.externalFundingAccountAddress;
+      const unichainEnv =
+        workspace.externalFundingEnvironment ?? "unichain-sepolia";
+      const [hRes, uRes] = await Promise.all([
+        inspectHederaAccount(
+          workspace.settlementAccountId,
+          workspace.environment
+        ),
+        unichainAddress
+          ? inspectUnichainAccount(unichainAddress, unichainEnv)
+          : Promise.resolve(null),
+      ]);
+      setLiveInspect({ key: liveInspectKey, hedera: hRes, unichain: uRes });
+    } finally {
+      setIsRetryingLive(false);
+    }
+  }, [liveInspectKey, workspace]);
 
   useEffect(() => {
     if (!workspace || workspace.mode === "demo" || !liveInspectKey) return;
@@ -274,6 +303,14 @@ export function StrategyLabView() {
       null
     );
   }, [model, overrideStrategyId, sortedCandidates]);
+
+  if (workspace === undefined) {
+    return (
+      <PageContainer layout="intelligence">
+        <CompactLoadingSkeleton rows={4} label="Loading strategy lab..." />
+      </PageContainer>
+    );
+  }
 
   if (!workspace || !model) return null;
 
@@ -405,6 +442,22 @@ export function StrategyLabView() {
           </nav>
         </div>
 
+        {/* Live Network Failure Banner */}
+        {!model.isDemo &&
+          (activeHedera?.status === "error" ||
+            activeUnichain?.status === "error") && (
+            <CompactErrorBanner
+              title="Live balance query failed"
+              message="Strategy feasibility could not retrieve live Mirror/RPC balances."
+              technicalDetail={
+                [activeHedera?.error, activeUnichain?.error]
+                  .filter(Boolean)
+                  .join(" · ") || null
+              }
+              onRetry={isRetryingLive ? undefined : () => void refreshLive()}
+            />
+          )}
+
         {/* 2. Selected Objective Context */}
         <section
           aria-label="Selected objective context"
@@ -534,19 +587,20 @@ export function StrategyLabView() {
           )}
 
           {sortedCandidates.length === 0 ? (
-            <div className="px-4 py-6 text-xs">
-              <div className="flex items-center gap-2 font-medium text-white">
-                <Cpu className="h-4 w-4 text-[#AFDDFF]" />
-                <span>
-                  {model.selectedObjective
-                    ? "Planner offline — no strategy candidates have been synthesized for this live objective."
-                    : "Select or create a financial objective to compare strategies."}
-                </span>
-              </div>
-              <p className="mt-1 text-[var(--axiom-ink-secondary)]">
-                Live strategy generation connects in Phase 04.02. Switch to Demo Simulation in workspace controls to inspect sample paths.
-              </p>
-            </div>
+            <CompactEmptyState
+              icon={<Cpu className="h-4 w-4 text-[#AFDDFF]" />}
+              message={
+                model.selectedObjective
+                  ? "Planner offline — no strategy candidates have been synthesized for this live objective."
+                  : "Select or create a financial objective to compare strategies."
+              }
+              actionLabel={model.selectedObjective ? undefined : "Define Objective"}
+              actionHref={
+                model.selectedObjective
+                  ? undefined
+                  : "/app/intelligence/objectives/new"
+              }
+            />
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[760px] border-collapse text-left text-xs">
