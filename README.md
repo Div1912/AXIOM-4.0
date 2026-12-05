@@ -165,7 +165,8 @@ The diagram below depicts the intended logical architecture of AXIOM 4.0, includ
 ### Architecture Responsibilities
 
 - **Application Layer *(Implemented)*:** Wallet connection & inspection, onboarding, treasury management, objective creation, intelligence workspace, Strategy Lab, adversarial Digital Twin UI, execution tracking, Trust Center, activity/audit explorer, and permissions/settings.
-- **Backend Layer *(Planned — Phase 04)*:** Authentication, workspace persistence, validated APIs, server-side orchestration, event streaming, and job monitoring.
+- **Backend Layer *(Partially Implemented — Phase 04)*:** Validated server configuration, `/api/health` integration checks, and Supabase PostgreSQL persistence with row-level security are implemented. Authentication, protected APIs, server-side orchestration, event streaming, and job monitoring are planned.
+- **Persistence Layer *(Implemented — Phase 04.02)*:** Supabase-managed PostgreSQL accessed only from the server through `pg`. Forward-only SQL migrations, exact base-unit amounts, append-only financial history, a per-workspace audit hash chain, and non-overlapping capital reservations enforced by the database.
 - **Financial World Model:** Timestamped balances, non-overlapping capital reservations, quotes, allowances, obligations, evidence state, and policy limits.
 - **Reasoning Layer:** An LLM interprets natural-language objectives and investigates evidence gaps; a symbolic planner composes typed operations while deterministic valuation compares economic cost. Models never hold unrestricted signing keys.
 - **Verification Layer:** Independent challenger rules and deterministic `BigInt` arithmetic check caps, minimum outputs, deadlines, and evidence validity prior to execution.
@@ -219,7 +220,8 @@ Direct on-chain and Mirror/RPC reads are used wherever available (`status: "unav
 | **Styling & Motion** | Tailwind CSS `v4` (`@tailwindcss/turbopack`), CSS Design Tokens, `motion` (`reducedMotion="user"`), `lenis`, Radix UI (`Dialog`, `Tabs`, `Accordion`, `Tooltip`), `lucide-react` |
 | **Visualization** | TradingView `lightweight-charts` `v5`, custom interactive SVG architecture schematics |
 | **Web3 & Verification** | `@hashgraph/hedera-wallet-connect`, `@hiero-ledger/sdk`, `viem`, `@walletconnect/ethereum-provider`, `@walletconnect/modal` |
-| **Testing & CI/CD** | Node `24` native test runner (`node --test`), ESM TypeScript hooks, ESLint `v10`, Next `typecheck` + production HTTP `200` smoke suite, GitHub Actions + Vercel |
+| **Database** | Supabase PostgreSQL `17`, `pg` (verified TLS with the Supabase root CA), plain SQL migrations, row-level security |
+| **Testing & CI/CD** | Node `24` native test runner (`node --test`), ESM TypeScript hooks, PGlite in-process PostgreSQL, real-Postgres concurrency suite, ESLint `v10`, Next `typecheck` + production HTTP `200` smoke suite, GitHub Actions + Vercel |
 
 ### Protocol & Ecosystem Roles
 
@@ -262,11 +264,16 @@ AXIOM-4.0/
 │   └── workflows/
 │       └── ci.yml                         GitHub Actions CI verification (Vercel handles CD)
 │
+├── db/
+│   ├── migrations/                        Forward-only SQL: core schema, runtime role & RLS, search_path pinning
+│   └── migrate.mjs                        Locked, transactional migration runner (npm run db:migrate)
+│
 ├── public/
 │   └── logos/                             Wallet & DEX marks (HashPack, Kabila, SaucerSwap)
 │
 ├── src/
 │   ├── app/                               Next.js App Router pages & layouts
+│   │   ├── api/health/                    Integration & schema health endpoint (/api/health)
 │   │   ├── app/
 │   │   │   ├── (shell)/                   Authenticated workspace shell routes (/app/*)
 │   │   │   │   ├── activity/              All activity, transactions, execution & HCS audit
@@ -299,6 +306,7 @@ AXIOM-4.0/
 │   │   └── ui/                            StatePanels (loading/empty/error) & primitives
 │   │
 │   ├── lib/                               Financial math, state stores, navigation & adapters
+│   │   ├── server/                        Server-only config, API helpers, pg pool & transactional store
 │   │   ├── wallets/                       evm-wallet.ts, hedera-mirror.ts, hedera-wallet.ts, unichain-rpc.ts
 │   │   ├── activity-audit.ts              Unified timeline builder & CSV/JSON serializer
 │   │   ├── app-navigation.ts              Sidebar metadata & contextual section tabs
@@ -318,15 +326,18 @@ AXIOM-4.0/
 │   │   └── workspace-storage.ts           Workspace persistence with secret-field stripping
 │   │
 │   └── types/
+│       ├── finance.ts                     Persisted financial record contracts (mirror the schema)
 │       └── onboarding.ts                  Shared TypeScript contracts for wallets & workspaces
 │
 ├── tests/                                 Deterministic Node test suite & HTTP route checks
 │   ├── helpers/                           register-alias.mjs & test-env.mjs (storage mocks)
+│   ├── integration/                       Real Supabase PostgreSQL concurrency & security tests (npm run test:db)
 │   ├── phase-0302.test.mjs .. 0313.test.mjs Module regression tests across Phases 03.02–03.13
+│   ├── phase-0401.test.mjs, 0402.test.mjs Server config, health & PGlite schema/persistence tests
 │   ├── unit-core.test.mjs                 Network constants, storage secret stripping & RPC mocks
 │   └── smoke-routes.mjs                   Production next start HTTP 200 verification (21 routes)
 │
-├── .env.example                           Public RPC & WalletConnect configuration template
+├── .env.example                           Public & server-only configuration template (no values)
 ├── AGENTS.md                              Repository rules for Next.js development
 ├── LICENSE                                Repository license
 ├── eslint.config.mjs                      ESLint v10 configuration (Next + TypeScript rules)
@@ -335,7 +346,7 @@ AXIOM-4.0/
 └── tsconfig.json                          Strict TypeScript compiler configuration
 ```
 
-*Planned backend directories such as server orchestration, database migrations, and execution workers will be introduced in Phase 04.*
+*Planned backend directories such as server orchestration and execution workers will be introduced in later Phase 04 steps.*
 
 ---
 
@@ -369,15 +380,31 @@ Configured via [.env.example](.env.example) (all variables have safe client fall
 | `NEXT_PUBLIC_UNICHAIN_SEPOLIA_RPC` | Optional | Unichain Sepolia JSON-RPC endpoint (`https://sepolia.unichain.org`) |
 | `NEXT_PUBLIC_UNICHAIN_MAINNET_RPC` | Optional | Unichain Mainnet JSON-RPC endpoint (`https://mainnet.unichain.org`) |
 | `NEXT_PUBLIC_ETHEREUM_RPC` | Optional | Ethereum mainnet RPC fallback used by ENS preview resolution in `trust-center.ts` |
+| `DATABASE_URL` | Backend | Server-only runtime connection as the restricted `axiom_app` role (no `ssl*` URL parameters) |
+| `DATABASE_MIGRATION_URL` | Migrations | Server-only schema-owner connection used by `npm run db:migrate` and `npm run test:db` |
+| `DATABASE_CA_CERT` | Backend | Supabase root CA PEM (single line with `\n` escapes); TLS certificate and hostname are always verified |
+| `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Phase 04.03 | Public project URL and publishable key reserved for Supabase Auth |
 
-Never commit `.env.local` or server-side private keys. Future backend signing, solver credentials, database URLs, and HCS operator keys belong strictly server-side.
+Server variables (`AXIOM_ENVIRONMENT`, `AUTH_SECRET`, Hedera operator, Uniswap, ENS, x402, Anthropic) are documented inline in [.env.example](.env.example). Never commit `.env.local`, database passwords, the Supabase service role key, or private keys; none of them may use a `NEXT_PUBLIC_` prefix.
+
+### Database Setup (Supabase PostgreSQL)
+
+1. **Configure:** Set `DATABASE_MIGRATION_URL` (the `postgres` role over the direct or session-pooler connection), `DATABASE_CA_CERT` (Dashboard → Database settings → SSL), and `DATABASE_URL` in `.env.local`.
+2. **Migrate:** `npm run db:migrate` applies pending files in `db/migrations/` under an advisory lock, each in its own transaction. Reruns are no-ops; migrations are forward-only.
+3. **Enable the runtime role (one time, as an admin in the SQL editor):** `alter role axiom_app with login password '<generated secret>';` — then use that role in `DATABASE_URL`.
+4. **Connection mode:** Use the direct connection locally (IPv6). On Vercel or other serverless hosts, use the **transaction pooler** (`axiom_app.<project-ref>@<pooler-host>:6543`); every request runs inside a transaction with transaction-local settings, so pooling is safe.
+5. **Verify:** `npm run test:db` runs the real-Postgres concurrency and security suite, then `GET /api/health` reports `database: available` with the current schema version.
+
+Security model: `axiom_app` cannot bypass RLS, create objects, or delete rows. Every table has row-level security keyed to the workspace membership of the current user, and Supabase Data API access (`anon` / `authenticated`) is revoked, so the publishable key cannot read or write financial data.
 
 ### Verification Commands
 
 ```bash
 npm run lint         # ESLint checks across src/ and tests/
 npm run typecheck    # next typegen && tsc --noEmit
-npm test             # Deterministic offline unit & phase regression suite (tests/*.test.mjs)
+npm test             # Deterministic offline unit & phase regression suite, incl. PGlite schema tests (tests/*.test.mjs)
+npm run db:migrate   # Apply pending SQL migrations (requires DATABASE_MIGRATION_URL)
+npm run test:db      # Real PostgreSQL concurrency & security suite (skipped without database variables)
 npm run build        # Production Next.js Turbopack build
 npm run test:smoke   # Boots next start and verifies HTTP 200 across all 21 routes
 ```
@@ -401,6 +428,8 @@ npm run test:smoke   # Boots next start and verifies HTTP 200 across all 21 rout
 6. **Destination finality only:** Initiated transfers or swaps track as in-flight; only verified destination balance credit closes a settlement gap.
 7. **Isolated environments:** `demo`, `testnet`, and `mainnet` records never merge.
 8. **HCS integrity boundary:** Local record hashing prepares payloads cleanly for HCS anchoring, which establishes ordering and tamper-evidence—not proof of external market truth.
+9. **Database-enforced financial integrity:** Amounts are exact integer base units; financial history is append-only; audit records form a per-workspace SHA-256 hash chain; capital reservations are serialized per wallet and rejected when the latest balance observation is older than 5 minutes.
+10. **Least-privilege persistence:** The runtime role is restricted by row-level security on every table, connections verify TLS against the Supabase root CA, and the Supabase Data API exposes no application tables.
 
 AXIOM is designed to abstain whenever constraints cannot be proven feasible. This repository is under active development and makes no claim of completed external smart-contract security audits or production fund custody readiness.
 
@@ -417,7 +446,8 @@ AXIOM 4.0 benchmarks will compare matched objectives, budgets, permissions, and 
 | Status | Area |
 | :--- | :--- |
 | **Complete (Frontend + CI/CD)** | Onboarding flow, Overview dashboard, Intelligence Workspace, Objective Creation, Strategy Lab UI, Adversarial Digital Twin UI, Treasury Management, Execution UI, ENS Trust Center UI, Activity & Audit UI, Financial Settings, shared loading/empty/error states, streamlined GitHub Actions CI ([ci.yml](.github/workflows/ci.yml)) alongside native Vercel CD |
-| **In Progress / Planned (Phase 04+)** | Backend API & persistence, Hedera/SaucerSwap live adapters, Uniswap cross-chain routing & USDT0 settlement reconciliation, live x402 payment settlement, HCS topic publishing, autonomous execution orchestration, and empirical comparative benchmarks |
+| **Complete (Backend Foundation)** | Server configuration & `/api/health` (04.01), PostgreSQL schema & transactional persistence (04.02), Supabase integration with runtime role, RLS, and Data API lockdown |
+| **In Progress / Planned (Phase 04+)** | Supabase Auth & protected APIs (04.03), Hedera/SaucerSwap live adapters, Uniswap cross-chain routing & USDT0 settlement reconciliation, live x402 payment settlement, HCS topic publishing, autonomous execution orchestration, and empirical comparative benchmarks |
 
 ---
 

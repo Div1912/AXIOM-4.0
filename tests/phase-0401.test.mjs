@@ -71,9 +71,10 @@ test("api helpers return consistent envelopes and sanitize unexpected errors", a
 });
 
 test("server modules are server-only and secrets are never public env vars", () => {
-  for (const file of ["src/lib/server/config.ts", "src/lib/server/api.ts"]) {
+  for (const file of ["src/lib/server/config.ts", "src/lib/server/api.ts", "src/lib/server/db.ts", "src/lib/server/store.ts"]) {
     assert.ok(fs.readFileSync(path.join(REPO_ROOT, file), "utf8").startsWith('import "server-only";'));
   }
   const example = fs.readFileSync(path.join(REPO_ROOT, ".env.example"), "utf8");
-  assert.equal(/NEXT_PUBLIC_\w*(KEY|SECRET|DATABASE)/.test(example), false);
+  // The Supabase publishable key is public by design; every other key-like name must stay server-only.
+  assert.equal(/NEXT_PUBLIC_\w*(SECRET|SERVICE_ROLE|PRIVATE|DATABASE|(?<!PUBLISHABLE_)KEY)/.test(example), false);
 });

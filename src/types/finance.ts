@@ -1,111 +1,267 @@
-import type { HcsRecordType } from "@/lib/activity-audit";
 import type { LifecycleStageId } from "@/lib/intelligence-workspace";
-import type { StoredFinancialObjective } from "@/lib/objectives";
+import type { ObjectiveStatus } from "@/lib/objectives";
 import type { StrategyCategory } from "@/lib/strategy-lab";
-import type { StoredTreasuryObligation } from "@/lib/treasury-management";
-import type { EvidenceValidityStatus } from "@/lib/trust-center";
 import type {
+  AllowedExecutionNetwork,
   AllowedFinancialOperation,
+  DisplayCurrency,
   HederaEnvironment,
-  OnboardingMode,
   SettlementAsset,
 } from "@/types/onboarding";
 
-export type { FinancialPolicy, TreasuryWorkspace } from "@/types/onboarding";
-export type FinancialObjective = StoredFinancialObjective;
-export type FinancialObligation = StoredTreasuryObligation;
+// Persisted contracts: camelCase mirrors of db/migrations. Local-storage shapes in src/lib stay as import sources.
 
-/** Integer amount in the asset's smallest unit, as a decimal string (USDC: 6 decimals, HBAR: 8). */
+/** Integer amount in the referenced asset's smallest unit, as a decimal string. Never a float. */
 export type BaseUnits = string;
 /** ISO 8601 UTC timestamp. */
 export type IsoTimestamp = string;
 export type FinancialEnvironment = "demo" | HederaEnvironment;
 /** Matches `NetworkConfiguration.id` in `@/lib/networks`. */
 export type NetworkId = "hedera-testnet" | "hedera-mainnet" | "unichain-sepolia" | "unichain-mainnet";
-export type OperationStatus = "pending" | "awaiting_authorization" | "submitted" | "succeeded" | "failed" | "cancelled";
+export type WorkspaceRole = "owner" | "operator" | "approver" | "viewer";
+export type ExecutionOperationKind = "local-swap" | "settlement-transfer" | "cross-chain-transfer";
+export type CapitalState = "reserved" | "committed" | "in_flight" | "finalized" | "released";
+/** Snake-case keys of the HCS record types shown in the activity audit view. */
+export type AuditRecordType =
+  | "objective_definition"
+  | "financial_state_snapshot"
+  | "evidence_acquisition"
+  | "strategy_selection"
+  | "independent_verification"
+  | "financial_authorization"
+  | "execution_result"
+  | "recovery_decision"
+  | "final_settlement"
+  | "post_execution_evaluation";
+export type EvidenceStatus = "valid" | "unverified" | "conflicting";
+export type EvidenceInvalidation = "expired" | "provider_revoked" | "superseded" | "conflicting";
 
-/** Every persisted record is bound to one workspace and one environment; demo records never mix with live ones. */
-export interface WorkspaceScoped {
+interface Owned {
   id: string;
   workspaceId: string;
-  mode: OnboardingMode;
-  environment: HederaEnvironment;
   createdAt: IsoTimestamp;
 }
 
-export interface WalletAccount extends WorkspaceScoped {
-  network: NetworkId;
-  address: string;
-  role: "settlement" | "funding" | "read_only";
-  ownershipVerified: boolean;
-}
-
-export interface AssetBalance {
-  network: NetworkId;
-  address: string;
-  assetId: string;
-  symbol: SettlementAsset | "ETH";
-  decimals: number;
-  amount: BaseUnits;
-  source: "mirror_node" | "rpc" | "simulation";
-  observedAt: IsoTimestamp;
-}
-
-export interface Strategy extends WorkspaceScoped {
-  objectiveId: string;
-  category: StrategyCategory;
-  operations: { kind: AllowedFinancialOperation; network: NetworkId; asset: string; amount: BaseUnits }[];
-  /** USDC base units. */
-  estimatedCost: BaseUnits;
-  verification: "unverified" | "passed" | "failed";
-  simulated: boolean;
-}
-
-export interface Evidence extends WorkspaceScoped {
-  providerId: string;
-  objectiveId: string | null;
-  evidenceType: string;
-  contentHash: string | null;
-  /** USDC base units. */
-  cost: BaseUnits;
-  expiresAt: IsoTimestamp | null;
-  validity: EvidenceValidityStatus;
-  simulated: boolean;
-}
-
-export interface SimulationResult extends WorkspaceScoped {
-  strategyId: string;
-  scenario: string;
-  feasible: boolean;
-  expectedSettlement: BaseUnits;
-  /** USDC base units. */
-  expectedCost: BaseUnits;
-  failureReasons: string[];
-}
-
-export interface ExecutionOperation extends WorkspaceScoped {
-  strategyId: string;
-  kind: AllowedFinancialOperation;
-  network: NetworkId;
-  asset: string;
-  amount: BaseUnits;
-  status: OperationStatus;
-  transactionId: string | null;
-  authorizationRef: string | null;
+export interface WorkspaceRecord {
+  id: string;
+  ownerId: string;
+  name: string;
+  environment: FinancialEnvironment;
+  settlementNetwork: NetworkId;
+  settlementAccountId: string | null;
+  settlementAsset: SettlementAsset;
+  displayCurrency: DisplayCurrency;
+  createdAt: IsoTimestamp;
   updatedAt: IsoTimestamp;
 }
 
-export interface AuditRecord extends WorkspaceScoped {
-  recordType: HcsRecordType;
-  objectiveId: string | null;
-  payloadHash: string;
-  hcsTopicId: string | null;
-  sequenceNumber: number | null;
-  consensusTimestamp: string | null;
+export interface WalletRecord extends Owned {
+  environment: FinancialEnvironment;
+  network: NetworkId;
+  address: string;
+  role: "settlement" | "funding" | "read_only";
+  ownershipVerifiedAt: IsoTimestamp | null;
 }
 
-export interface AgentEvent extends WorkspaceScoped {
+export interface AssetSnapshotRecord extends Owned {
+  walletId: string;
+  network: NetworkId;
+  assetId: string;
+  amount: BaseUnits;
+  valuationUsd: string | null;
+  source: "mirror_node" | "rpc";
+  observedAt: IsoTimestamp;
+}
+
+export interface ObligationRecord extends Owned {
+  network: NetworkId;
+  name: string;
+  assetId: string;
+  amount: BaseUnits;
+  destinationAccountId: string;
+  deadline: IsoTimestamp;
+  status: "active" | "settled" | "cancelled";
+  updatedAt: IsoTimestamp;
+}
+
+/** USDC limits in base units (6 decimals). */
+export interface FinancialPolicyRecord extends Owned {
+  version: number;
+  maxPerOperationUsdc: BaseUnits;
+  maxDailySpendUsdc: BaseUnits;
+  maxCapitalExpenditureUsdc: BaseUnits | null;
+  maxExecutionCostUsdc: BaseUnits | null;
+  maxIntelligenceBudgetUsdc: BaseUnits;
+  minTreasuryReserveUsdc: BaseUnits | null;
+  maxSlippageBps: number | null;
+  requireHumanApproval: boolean;
+  allowedNetworks: AllowedExecutionNetwork[];
+  allowedOperations: AllowedFinancialOperation[];
+  permissions: Record<string, boolean>;
+  boundAccountId: string | null;
+  createdBy: string | null;
+}
+
+export interface ObjectiveRecord extends Owned {
+  network: NetworkId;
+  name: string;
+  description: string;
+  objectiveType: "target_settlement_balance";
+  destinationAccountId: string;
+  assetId: string;
+  targetAmount: BaseUnits;
+  deadline: IsoTimestamp;
+  maxExecutionCostUsdc: BaseUnits;
+  maxIntelligenceBudgetUsdc: BaseUnits;
+  maxCapitalExpenditureUsdc: BaseUnits;
+  minTreasuryReserveUsdc: BaseUnits;
+  maxSlippageBps: number;
+  constraints: Record<string, unknown>;
+  status: ObjectiveStatus;
+  updatedAt: IsoTimestamp;
+}
+
+export interface StrategyRecord extends Owned {
+  objectiveId: string;
+  category: StrategyCategory;
+  allocations: { network: NetworkId; assetId: string; amount: BaseUnits }[];
+  operations: { kind: ExecutionOperationKind; network: NetworkId; assetId: string; amount: BaseUnits }[];
+  estimatedSettlement: BaseUnits;
+  estimatedCostUsdc: BaseUnits;
+  estimatedDeliverySeconds: number | null;
+  verification: "unverified" | "passed" | "failed";
+  verifiedAt: IsoTimestamp | null;
+}
+
+export interface EvidenceProviderRecord extends Owned {
+  ensName: string;
+  resolvedAddress: string | null;
+  serviceCategory: string;
+  endpoint: string;
+  authorizationScope: string;
+  authorizationStatus: "pending" | "authorized" | "restricted";
+  ensStatus: "pending" | "resolved" | "unresolved" | "unsupported";
+  maxPriceUsdc: BaseUnits;
+  verifiedAt: IsoTimestamp | null;
+  revokedAt: IsoTimestamp | null;
+  updatedAt: IsoTimestamp;
+}
+
+export interface EvidenceRecord extends Owned {
+  providerId: string;
+  objectiveId: string | null;
+  evidenceType: string;
+  provenance: string;
+  contentHash: string | null;
+  costUsdc: BaseUnits;
+  paymentRef: string | null;
+  acquiredAt: IsoTimestamp;
+  expiresAt: IsoTimestamp | null;
+  verificationStatus: EvidenceStatus;
+  invalidatedAt: IsoTimestamp | null;
+  invalidationReason: EvidenceInvalidation | null;
+}
+
+export interface SimulationRecord extends Owned {
+  strategyId: string;
+  scenario: string;
+  conditions: Record<string, unknown>;
+  feasible: boolean;
+  expectedSettlement: BaseUnits;
+  expectedCostUsdc: BaseUnits;
+  failureThresholds: unknown[];
+  assumptions: string[];
+}
+
+export interface AuthorizationRecord extends Owned {
+  policyId: string;
+  objectiveId: string;
+  strategyId: string;
+  approvedOperations: ExecutionOperationKind[];
+  maxAmountUsdc: BaseUnits;
+  authorizedBy: string;
+  reference: string;
+  expiresAt: IsoTimestamp;
+  revokedAt: IsoTimestamp | null;
+}
+
+export interface ExecutionRecord extends Owned {
+  objectiveId: string;
+  strategyId: string;
+  authorizationId: string;
+  status: "pending" | "executing" | "recovering" | "settled" | "failed" | "cancelled";
+  idempotencyKey: string;
+  startedAt: IsoTimestamp | null;
+  finishedAt: IsoTimestamp | null;
+  updatedAt: IsoTimestamp;
+}
+
+export interface ExecutionOperationRecord extends Owned {
+  executionId: string;
+  walletId: string;
+  network: NetworkId;
+  sequence: number;
+  kind: ExecutionOperationKind;
+  assetId: string;
+  amount: BaseUnits;
+  feeAssetId: string | null;
+  feeAmount: BaseUnits | null;
+  idempotencyKey: string;
+  transactionId: string | null;
+  status: "pending" | "submitted" | "confirmed" | "failed";
+  submittedAt: IsoTimestamp | null;
+  confirmedAt: IsoTimestamp | null;
+  updatedAt: IsoTimestamp;
+}
+
+export interface CapitalAllocationRecord extends Owned {
+  walletId: string;
+  network: NetworkId;
+  assetId: string;
+  amount: BaseUnits;
+  state: CapitalState;
+  obligationId: string | null;
+  objectiveId: string | null;
+  executionId: string | null;
+  updatedAt: IsoTimestamp;
+}
+
+export interface AuditRecord extends Owned {
+  sequence: string;
+  objectiveId: string | null;
+  recordType: AuditRecordType;
+  payload: unknown;
+  previousHash: string | null;
+  recordHash: string;
+  hcsTopicId: string | null;
+  hcsSequenceNumber: string | null;
+  hcsConsensusTimestamp: string | null;
+  anchoredAt: IsoTimestamp | null;
+  verifiedAt: IsoTimestamp | null;
+}
+
+export interface AgentEventRecord {
+  id: string;
+  workspaceId: string;
   objectiveId: string | null;
   stage: LifecycleStageId;
-  message: string;
+  eventType: string;
+  entityType: "objective" | "strategy" | "evidence" | "simulation" | "authorization" | "execution" | "operation" | null;
+  entityId: string | null;
+  detail: Record<string, unknown>;
+  occurredAt: IsoTimestamp;
+}
+
+export interface FinancialObservationRecord extends Owned {
+  kind: "execution_cost" | "delivery_time" | "settlement_outcome" | "evidence_reliability" | "model_calibration";
+  executionId: string | null;
+  providerId: string | null;
+  network: NetworkId | null;
+  assetId: string | null;
+  estimatedAmount: BaseUnits | null;
+  observedAmount: BaseUnits | null;
+  estimatedSeconds: number | null;
+  observedSeconds: number | null;
+  detail: Record<string, unknown>;
+  observedAt: IsoTimestamp;
 }

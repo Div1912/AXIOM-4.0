@@ -9,7 +9,9 @@
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
     "test": "node --import ./tests/helpers/register-alias.mjs --test tests/*.test.mjs",
-    "test:smoke": "node tests/smoke-routes.mjs"
+    "test:smoke": "node tests/smoke-routes.mjs",
+    "db:migrate": "node --env-file-if-exists=.env.local db/migrate.mjs",
+    "test:db": "node --env-file-if-exists=.env.local --import ./tests/helpers/register-alias.mjs --test tests/integration/*.test.mjs"
   },
   "dependencies": {
     "@hashgraph/hedera-wallet-connect": "^2.1.3",
@@ -25,13 +27,16 @@
     "lucide-react": "^1.87.0",
     "motion": "^15.0.0",
     "next": "16.5.0",
+    "pg": "^8.23.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "viem": "^2.58.10"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1",
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^10",

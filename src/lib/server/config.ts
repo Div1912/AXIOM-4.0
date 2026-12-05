@@ -15,6 +15,8 @@ const HEDERA_JSON_RPC = { testnet: "https://testnet.hashio.io/api", mainnet: "ht
 const HEDERA_EVM_CHAIN_ID = { testnet: 296, mainnet: 295 };
 
 const isHttpUrl = (v: string) => /^https?:\/\//.test(v) && URL.canParse(v);
+// ssl* URL parameters override the verified TLS settings in pg, so they are rejected.
+const isDatabaseUrl = (v: string) => /^postgres(ql)?:\/\//.test(v) && URL.canParse(v) && !/[?&]ssl/i.test(v);
 
 /** Reads server configuration without throwing; invalid values are reported by variable name only. */
 export function readServerConfig(env: Env = process.env) {
@@ -42,12 +44,18 @@ export function readServerConfig(env: Env = process.env) {
   const network = environment === "mainnet" ? "mainnet" : "testnet";
   const unichain = UNICHAIN_NETWORKS[network === "mainnet" ? "unichain-mainnet" : "unichain-sepolia"];
 
+  const caCert = get("DATABASE_CA_CERT")?.replace(/\\n/g, "\n");
+  if (caCert && !caCert.includes("BEGIN CERTIFICATE")) issues.push("DATABASE_CA_CERT must be a PEM certificate");
+
   const authSecret = get("AUTH_SECRET");
   if (authSecret && authSecret.length < 32) issues.push("AUTH_SECRET must be at least 32 characters");
 
   return {
     environment,
-    database: { url: url("DATABASE_URL", URL.canParse, "a connection URL") },
+    database: {
+      url: url("DATABASE_URL", isDatabaseUrl, "a postgres:// URL without ssl parameters"),
+      caCert: caCert?.includes("BEGIN CERTIFICATE") ? caCert : undefined,
+    },
     auth: { secret: authSecret && authSecret.length >= 32 ? authSecret : undefined },
     hedera: {
       network,

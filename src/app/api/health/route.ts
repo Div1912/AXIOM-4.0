@@ -1,6 +1,7 @@
 import { connection } from "next/server";
 import { createPublicClient, http } from "viem";
 import { ok, route } from "@/lib/server/api";
+import { getDb, SCHEMA_VERSION } from "@/lib/server/db";
 import { readServerConfig, type IntegrationCheck } from "@/lib/server/config";
 
 const TIMEOUT_MS = 3000;
@@ -15,6 +16,15 @@ async function probe(label: string, fn: () => Promise<string | null>): Promise<I
     return check("unavailable", `${label} is unreachable.`);
   }
 }
+
+const DB_FAILURES: Record<string, string> = {
+  "42P01": "has no migrations applied",
+  "42501": "runtime role lacks required grants",
+  "28P01": "rejected the runtime credentials",
+  "28000": "rejected the runtime credentials",
+  SELF_SIGNED_CERT_IN_CHAIN: "TLS verification failed (check DATABASE_CA_CERT)",
+  ERR_TLS_CERT_ALTNAME_INVALID: "TLS hostname verification failed",
+};
 
 const evmChain = (label: string, rpcUrl: string, expected: number) =>
   probe(label, async () => {
@@ -36,7 +46,18 @@ export const GET = route(async () => {
   const live = config.environment !== "demo";
   const demo = check("unverified", "Demo environment: live integrations are not queried.");
 
-  const [hederaMirror, hederaRpc, unichainRpc, ens, hcs] = await Promise.all([
+  const db = getDb();
+  const [database, hederaMirror, hederaRpc, unichainRpc, ens, hcs] = await Promise.all([
+    db
+      ? db
+          .query<{ latest: string | null }>("select max(version) as latest from schema_migrations")
+          .then(({ rows }) =>
+            (rows[0]?.latest ?? "") >= SCHEMA_VERSION
+              ? check("available", `PostgreSQL responded; schema ${rows[0].latest}.`)
+              : check("unavailable", `PostgreSQL schema is behind ${SCHEMA_VERSION}; run npm run db:migrate.`)
+          )
+          .catch((err) => check("unavailable", `PostgreSQL ${DB_FAILURES[err?.code] ?? "is unreachable"}.`))
+      : missing("DATABASE_URL"),
     live ? mirror(`Hedera ${hedera.network} Mirror Node`, `${hedera.mirrorUrl}/api/v1/network/nodes?limit=1`) : demo,
     live ? evmChain(`Hedera ${hedera.network} JSON-RPC`, hedera.jsonRpcUrl, hedera.evmChainId) : demo,
     live ? evmChain(`${unichain.network} RPC`, unichain.rpcUrl, unichain.chainId) : demo,
@@ -57,9 +78,7 @@ export const GET = route(async () => {
     environment: config.environment,
     checkedAt: new Date().toISOString(),
     integrations: {
-      database: config.database.url
-        ? check("unverified", "DATABASE_URL is set; no database driver until Phase 04.02.")
-        : missing("DATABASE_URL"),
+      database,
       authentication: config.auth.secret
         ? check("unverified", "AUTH_SECRET is set; protected APIs stay disabled until authorization is implemented.")
         : missing("AUTH_SECRET"),
