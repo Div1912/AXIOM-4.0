@@ -159,7 +159,7 @@ test("9. concurrent task claims on separate connections lease each task to exact
   assert.deepEqual(await as(outsider, "select * from axiom_private.claim_agent_task($1, 60)", [agentRun.id]), []);
   assert.equal((await agent.cancelAgentRun(pool, owner, ws.id, agentRun.id)).status, "cancelled");
   const [{ fenced }] = await as(owner, "select count(*)::int as fenced from agent_tasks where run_id = $1 and status = 'cancelled'", [agentRun.id]);
-  assert.equal(fenced, 12); // every pipeline task, including hedera_local_conversion (05.02)
+  assert.equal(fenced, agent.PIPELINE.length); // every pipeline task, including world model & Phase 07 tasks
 });
 
 test("8. migration reruns are no-ops that preserve existing data", { skip }, async () => {
@@ -173,7 +173,7 @@ test("8. migration reruns are no-ops that preserve existing data", { skip }, asy
     assert.deepEqual(await migrate(admin), []);
     const [{ n }] = (await admin.query("select count(*)::int as n from schema_migrations")).rows;
     assert.equal(n, MIGRATIONS.length);
-    assert.equal((await admin.query("select count(*)::int as n from assets")).rows[0].n, 8);
+    assert.equal((await admin.query("select count(*)::int as n from assets")).rows[0].n, 11);
   } finally {
     await admin.end();
   }

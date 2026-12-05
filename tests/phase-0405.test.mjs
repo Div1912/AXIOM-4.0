@@ -137,17 +137,21 @@ test("a shortfall blocks on unavailable modules instead of inventing results; du
 
   const view = await advance(first.run);
   assert.equal(view.run.status, "blocked");
-  assert.equal(view.run.stage, "investigate");
-  assert.deepEqual(view.run.result.waitingFor, ["contextual-evidence-intelligence", "intelligence-portfolio-optimizer"]);
+  assert.equal(view.run.stage, "challenge");
+  assert.deepEqual(view.run.result.waitingFor, ["financial-debate-and-proof-engine"]);
   const cei = view.tasks.find((t) => t.key === "contextual-evidence-intelligence");
-  assert.deepEqual(cei.result, { availability: "unavailable", message: "Evidence unavailable." });
-  assert.equal(view.tasks.find((t) => t.key === "intelligence-portfolio-optimizer").result.message, "Waiting for intelligence engine.");
+  assert.equal(cei.status, "completed");
+  const debate = view.tasks.find((t) => t.key === "financial-debate-and-proof-engine");
+  assert.equal(debate.status, "blocked");
+  assert.equal(debate.result.decisionStatus, "blocked");
+  assert.equal(debate.result.selectedStrategyId, null);
+  assert.equal(debate.result.executionEligible, false);
   assert.equal(view.tasks.find((t) => t.key === "dynamic-liquidity-horizon").result.shortfall, "30000000");
-  const waiting = ["capability-qualification-engine", "adversarial-financial-digital-twin", "financial-debate-and-proof-engine"];
+  const waiting = ["objective-level-recovery-engine", "decision-regret-engine", "adaptive-financial-world-model"];
   assert.ok(view.tasks.filter((t) => waiting.includes(t.key)).every((t) => t.status === "pending"), "dependents wait; nothing is fabricated");
   const conversion = view.tasks.find((t) => t.key === "hedera_local_conversion");
   assert.deepEqual([conversion.status, conversion.result.availability], ["completed", "unavailable"], "no liquidity observed, none claimed");
-  assert.equal((await events(first.run)).at(-1).detail.message, "Evidence unavailable.");
+  assert.match(String((await events(first.run)).at(-1).detail.message), /Blocked:/);
 });
 
 test("non-transient failures are not retried and the run cannot be retried", async () => {

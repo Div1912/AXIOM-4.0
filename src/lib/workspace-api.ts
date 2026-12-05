@@ -6,6 +6,10 @@ import type { StoredTreasuryObligation } from "@/lib/treasury-management";
 import { formatIntegerTokenUnits } from "@/lib/treasury-overview";
 import type { HederaTransactionFeed } from "@/lib/wallets/hedera-mirror";
 import type {
+  DynamicLiquidityHorizonResult,
+  FinancialDecisionRecord,
+} from "@/types/intelligence";
+import type {
   AdaptiveModelSnapshot,
   CalibratedEstimateRecord,
   FinancialStateSnapshot,
@@ -508,4 +512,52 @@ export const triggerWorkspaceWorldAction = (
 export const fetchWorkspaceSnapshotLineage = (serverId: string, snapshotId: string) =>
   apiRequest<{ snapshotId: string; capturedAt: string; policyVersion: number; calibrations: CalibratedEstimateRecord[] }>(
     `/api/workspaces/${serverId}/world-model?snapshotId=${encodeURIComponent(snapshotId)}`
+  );
+
+// Phase 07 Core Intelligence Engine client helpers
+
+export const fetchWorkspaceDecisions = (
+  serverId: string,
+  opts?: { objectiveId?: string; limit?: number }
+) => {
+  const qs = new URLSearchParams();
+  if (opts?.objectiveId) qs.set("objectiveId", opts.objectiveId);
+  if (opts?.limit) qs.set("limit", String(opts.limit));
+  const s = qs.toString();
+  return apiRequest<{ decisions: FinancialDecisionRecord[]; count: number }>(
+    `/api/workspaces/${serverId}/intelligence${s ? `?${s}` : ""}`
+  );
+};
+
+export const fetchWorkspaceDecision = (serverId: string, decisionId: string) =>
+  apiRequest<FinancialDecisionRecord>(
+    `/api/workspaces/${serverId}/intelligence?decisionId=${encodeURIComponent(decisionId)}`
+  );
+
+export const evaluateWorkspaceObjectiveIntelligence = (
+  serverId: string,
+  body: {
+    action?: "evaluate" | "recover";
+    objectiveId: string;
+    persist?: boolean;
+    useLlm?: boolean;
+    acquireEvidence?: boolean;
+    includeRecovery?: boolean;
+    recoveryTriggers?: string[];
+  }
+) =>
+  apiRequest<{
+    decision: FinancialDecisionRecord;
+    horizon: DynamicLiquidityHorizonResult;
+    persistedStrategyIds: Record<string, string>;
+  }>(`/api/workspaces/${serverId}/intelligence`, body, "POST");
+
+export const fetchWorkspaceDemonstrations = (serverId: string) =>
+  apiRequest<Record<string, unknown>>(
+    `/api/workspaces/${serverId}/intelligence?mode=demonstrations`
+  );
+
+export const fetchWorkspaceBenchmarkSuite = (serverId: string) =>
+  apiRequest<Record<string, unknown>>(
+    `/api/workspaces/${serverId}/intelligence?mode=benchmark`
   );

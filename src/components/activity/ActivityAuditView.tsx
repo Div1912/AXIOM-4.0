@@ -24,6 +24,7 @@ import {
 import { PageContainer } from "@/components/app-shell/PageScaffold";
 import { HcsAuditAnchorBar } from "@/components/execution/Web3InfraPanels";
 import { WorldModelPanel } from "@/components/execution/WorldModelPanel";
+import { IntelligenceDecisionPanel } from "@/components/intelligence/IntelligenceDecisionPanel";
 import { useWallets } from "@/components/providers/WalletProvider";
 import {
   CompactEmptyState,
@@ -519,6 +520,9 @@ export function ActivityAuditView({
         )}
         {server.isGenuine && server.serverId && (
           <WorldModelPanel workspaceId={server.serverId} focus="activity" />
+        )}
+        {server.isGenuine && server.serverId && (
+          <IntelligenceDecisionPanel workspaceId={server.serverId} focus="activity" />
         )}
 
         {actionError && (

@@ -257,8 +257,13 @@ test("agent orchestration integrates all Financial World Model tasks while prese
     assert.equal(byKey.world_executable_liquidity.status, "completed");
     assert.equal(byKey.world_evidence_intelligence.status, "completed");
     assert.equal(byKey.world_uncertainty_and_calibration.status, "completed");
-    // Phase 07 full intelligence engines remain honestly blocked without fake outputs
-    assert.equal(byKey["contextual-evidence-intelligence"].status, "blocked");
+    // Phase 07 intelligence tasks run deterministically and block honestly at proof/selection when zero feasible routes exist
+    assert.equal(byKey["contextual-evidence-intelligence"].status, "completed");
+    assert.equal(byKey["intelligence-portfolio-optimizer"].status, "completed");
+    assert.equal(byKey["capability-qualification-engine"].status, "completed");
+    assert.equal(byKey["adversarial-financial-digital-twin"].status, "completed");
+    assert.equal(byKey["financial-debate-and-proof-engine"].status, "blocked");
+    assert.equal(byKey["financial-debate-and-proof-engine"].result.executionEligible, false);
     assert.equal(processed.run.status, "blocked");
   } finally {
     globalThis.fetch = prevFetch;

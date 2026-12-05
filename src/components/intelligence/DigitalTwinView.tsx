@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { PageContainer } from "@/components/app-shell/PageScaffold";
 import { WorldModelPanel } from "@/components/execution/WorldModelPanel";
+import { IntelligenceDecisionPanel } from "@/components/intelligence/IntelligenceDecisionPanel";
 import { useWallets } from "@/components/providers/WalletProvider";
 import {
   CompactEmptyState,
@@ -377,6 +378,9 @@ export function DigitalTwinView() {
         {/* 2. Baseline Scenario */}
         {server.isGenuine && server.serverId && (
           <WorldModelPanel workspaceId={server.serverId} objectiveId={model.selectedObjective?.id} focus="twin" compact />
+        )}
+        {server.isGenuine && server.serverId && (
+          <IntelligenceDecisionPanel workspaceId={server.serverId} objectiveId={model.selectedObjective?.id} focus="twin" compact />
         )}
         <section
           aria-label="Baseline financial scenario"

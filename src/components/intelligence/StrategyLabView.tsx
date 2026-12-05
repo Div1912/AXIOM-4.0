@@ -3,6 +3,7 @@
 import { HederaDefiStatus } from "@/components/execution/SwapPanel";
 import { WorldModelPanel } from "@/components/execution/WorldModelPanel";
 import { AgentRunPanel } from "@/components/intelligence/AgentRunPanel";
+import { IntelligenceDecisionPanel } from "@/components/intelligence/IntelligenceDecisionPanel";
 import {
   useCallback,
   useMemo,
@@ -418,6 +419,9 @@ export function StrategyLabView() {
         {server.isGenuine && server.serverId && <HederaDefiStatus workspaceId={server.serverId} />}
         {server.isGenuine && server.serverId && (
           <WorldModelPanel workspaceId={server.serverId} objectiveId={model.selectedObjective?.id} focus="strategies" compact />
+        )}
+        {server.isGenuine && server.serverId && (
+          <IntelligenceDecisionPanel workspaceId={server.serverId} objectiveId={model.selectedObjective?.id} focus="strategies" compact />
         )}
 
         {/* 2. Selected Objective Context */}

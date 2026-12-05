@@ -6,7 +6,17 @@ import { hederaNet, runTool } from "@/lib/server/hedera";
 import { liquidity, quoteSwap } from "@/lib/server/saucerswap";
 import { canonicalJson } from "@/lib/server/store";
 import { refreshWorkspaceBalances } from "@/lib/server/treasury";
-import { calibrateAdaptiveWorldModel, getAdaptiveModelSnapshot } from "@/lib/server/world-adaptive";
+import {
+  IntelligenceStepBlocked,
+  runAgentCapabilityAndPlannerStep,
+  runAgentDebateProofAndDecisionStep,
+  runAgentDigitalTwinStep,
+  runAgentEvidenceIntelligenceStep,
+  runAgentPortfolioOptimizerStep,
+  runAgentRecoveryStep,
+  runAgentRegretAndAdaptiveStep,
+} from "@/lib/server/intelligence-engine";
+import { getAdaptiveModelSnapshot } from "@/lib/server/world-adaptive";
 import { evaluateContextualEvidence } from "@/lib/server/world-evidence";
 import { inspectMarketLiquidity } from "@/lib/server/world-liquidity";
 import { buildFinancialStateSnapshot } from "@/lib/server/world-state";
@@ -224,17 +234,23 @@ async function worldRiskAndCalibration(db: Database, { run, objective }: RunCont
   };
 }
 
-/** World Model 06.06 task: updates statistical calibration strictly from verified reconciled execution outcomes. */
-async function runAdaptiveCalibration(db: Database, { run }: RunContext): Promise<Row> {
-  const calibrated = await calibrateAdaptiveWorldModel(db, run.initiatedBy, run.workspaceId);
-  return {
-    message: "Adaptive financial world model calibration checked.",
-    availability: "available",
-    activeCalibrationsCount: calibrated.activeCalibrations.length,
-    quarantinedObservationCount: calibrated.quarantinedObservationCount,
-    calibrationVersionMap: calibrated.calibrationVersionMap,
-    limitations: calibrated.limitations,
-  };
+/** Phase 07.05-07.09: Evaluates decision regret and updates adaptive statistical calibration from verified outcomes. */
+async function decisionRegretTask(db: Database, { run, objective }: RunContext): Promise<Row> {
+  const { regretSummary } = await runAgentRegretAndAdaptiveStep(db, {
+    userId: run.initiatedBy,
+    workspaceId: run.workspaceId,
+    objective,
+  });
+  return regretSummary;
+}
+
+async function runAdaptiveCalibration(db: Database, { run, objective }: RunContext): Promise<Row> {
+  const { adaptiveSummary } = await runAgentRegretAndAdaptiveStep(db, {
+    userId: run.initiatedBy,
+    workspaceId: run.workspaceId,
+    objective,
+  });
+  return adaptiveSummary;
 }
 
 /**
@@ -272,14 +288,81 @@ export const PIPELINE: TaskContract[] = [
   { key: "world_executable_liquidity", stage: "investigate", dependsOn: ["dynamic-liquidity-horizon"], maxAttempts: 1, skip: noShortfall, starting: "Inspecting executable market liquidity.", run: worldMarketLiquidity },
   { key: "world_evidence_intelligence", stage: "investigate", dependsOn: ["dynamic-liquidity-horizon"], maxAttempts: 1, skip: noShortfall, starting: "Validating contextual evidence.", run: worldEvidenceValidation },
   { key: "world_uncertainty_and_calibration", stage: "investigate", dependsOn: ["world_executable_liquidity", "world_evidence_intelligence"], maxAttempts: 1, skip: noShortfall, starting: "Estimating financial uncertainty and calibration.", run: worldRiskAndCalibration },
-  { key: "contextual-evidence-intelligence", stage: "investigate", dependsOn: ["dynamic-liquidity-horizon"], skip: noShortfall, unavailable: "Evidence unavailable." },
-  { key: "intelligence-portfolio-optimizer", stage: "investigate", dependsOn: ["dynamic-liquidity-horizon"], skip: noShortfall },
-  { key: "capability-qualification-engine", stage: "construct", dependsOn: ["contextual-evidence-intelligence", "intelligence-portfolio-optimizer"], skip: noShortfall },
-  { key: "adversarial-financial-digital-twin", stage: "challenge", dependsOn: ["capability-qualification-engine"], skip: noShortfall },
-  { key: "financial-debate-and-proof-engine", stage: "challenge", dependsOn: ["adversarial-financial-digital-twin"], skip: noShortfall },
+  {
+    key: "contextual-evidence-intelligence",
+    stage: "investigate",
+    dependsOn: ["dynamic-liquidity-horizon"],
+    maxAttempts: 1,
+    skip: noShortfall,
+    starting: "Evaluating contextual evidence gaps via EVSI.",
+    run: (db, { run, objective }) =>
+      runAgentEvidenceIntelligenceStep(db, { userId: run.initiatedBy, workspaceId: run.workspaceId, objective }),
+  },
+  {
+    key: "intelligence-portfolio-optimizer",
+    stage: "investigate",
+    dependsOn: ["dynamic-liquidity-horizon"],
+    maxAttempts: 1,
+    skip: noShortfall,
+    starting: "Optimizing information acquisition portfolio.",
+    run: (db, { run, objective }) =>
+      runAgentPortfolioOptimizerStep(db, { userId: run.initiatedBy, workspaceId: run.workspaceId, objective }),
+  },
+  {
+    key: "capability-qualification-engine",
+    stage: "construct",
+    dependsOn: ["contextual-evidence-intelligence", "intelligence-portfolio-optimizer"],
+    maxAttempts: 1,
+    skip: noShortfall,
+    starting: "Qualifying financial capabilities and searching Pareto strategies.",
+    run: (db, { run, objective }) =>
+      runAgentCapabilityAndPlannerStep(db, { userId: run.initiatedBy, workspaceId: run.workspaceId, objective }),
+  },
+  {
+    key: "adversarial-financial-digital-twin",
+    stage: "challenge",
+    dependsOn: ["capability-qualification-engine"],
+    maxAttempts: 1,
+    skip: noShortfall,
+    starting: "Simulating candidate strategies in adversarial digital twin.",
+    run: (db, { run, objective }) =>
+      runAgentDigitalTwinStep(db, { userId: run.initiatedBy, workspaceId: run.workspaceId, objective }),
+  },
+  {
+    key: "financial-debate-and-proof-engine",
+    stage: "challenge",
+    dependsOn: ["adversarial-financial-digital-twin"],
+    maxAttempts: 1,
+    skip: noShortfall,
+    starting: "Running financial challenger debate and independent proof.",
+    run: (db, { run, objective }) =>
+      runAgentDebateProofAndDecisionStep(db, {
+        userId: run.initiatedBy,
+        workspaceId: run.workspaceId,
+        objective,
+        runId: run.id,
+      }),
+  },
   // Execute has no task: orchestration never executes; authorized execution is a separate, later phase.
-  { key: "objective-level-recovery-engine", stage: "recover", dependsOn: ["financial-debate-and-proof-engine"], skip: noRecovery },
-  { key: "decision-regret-engine", stage: "evaluate", dependsOn: ["objective-level-recovery-engine"], skip: noOutcome },
+  {
+    key: "objective-level-recovery-engine",
+    stage: "recover",
+    dependsOn: ["financial-debate-and-proof-engine"],
+    maxAttempts: 1,
+    skip: noRecovery,
+    starting: "Reconstructing settlement state and planning objective recovery.",
+    run: (db, { run, objective }) =>
+      runAgentRecoveryStep(db, { userId: run.initiatedBy, workspaceId: run.workspaceId, objective }),
+  },
+  {
+    key: "decision-regret-engine",
+    stage: "evaluate",
+    dependsOn: ["objective-level-recovery-engine"],
+    maxAttempts: 1,
+    skip: noOutcome,
+    starting: "Evaluating counterfactual decision regret.",
+    run: decisionRegretTask,
+  },
   { key: "adaptive-financial-world-model", stage: "improve", dependsOn: ["decision-regret-engine"], maxAttempts: 1, skip: noOutcome, starting: "Calibrating adaptive financial world model.", run: runAdaptiveCalibration },
 ];
 const CONTRACTS = new Map(PIPELINE.map((t) => [t.key, t]));
@@ -456,7 +539,13 @@ async function runClaim(db: Database, c: Claim) {
     const ctx = await transaction(db, c.initiated_by, (tx) => begin(tx, c, task));
     if (!ctx || !task.run) return;
     // No transaction is open while a module (or network observation) runs.
-    const outcome: Outcome = await task.run(db, ctx).then((result) => ({ status: "completed" as const, result }), (err) => failureOutcome(err, c));
+    const outcome: Outcome = await task.run(db, ctx).then(
+      (result) => ({ status: "completed" as const, result }),
+      (err) =>
+        err instanceof IntelligenceStepBlocked
+          ? { status: "blocked" as const, result: err.result }
+          : failureOutcome(err, c)
+    );
     await transaction(db, c.initiated_by, async (tx) => {
       const fresh = await guard(tx, c);
       if (fresh) await settle(tx, fresh, c, outcome);

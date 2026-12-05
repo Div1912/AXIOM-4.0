@@ -90,8 +90,9 @@ const constraints = {
   executionRestrictions: "",
 };
 
-const nowIso = "2026-12-05T18:00:00.000Z";
-const deadlineIso = "2026-12-05T19:00:00.000Z";
+const baseMs = Date.now();
+const nowIso = new Date(baseMs).toISOString();
+const deadlineIso = new Date(baseMs + 3_600_000).toISOString();
 
 const objectiveTest = await store.createObjective(db, owner, wsTest.id, {
   name: "Testnet Settlement Target",
@@ -269,7 +270,7 @@ function makeCandidate(overrides = {}) {
     destinationCompatible: true,
     estimatedSettlementSeconds: 5,
     quotedAt: nowIso,
-    expiresAt: "2026-12-05T18:10:00.000Z",
+    expiresAt: new Date(baseMs + 600_000).toISOString(),
     costs: {
       protocolFeeBaseUnits: "150000",
       protocolFeeAsset: hederaUsdcTest,

@@ -317,7 +317,7 @@ export interface AgentEventRecord {
   runSeq?: number | null;
   stage: LifecycleStageId;
   eventType: string;
-  entityType: "objective" | "strategy" | "evidence" | "simulation" | "authorization" | "execution" | "operation" | null;
+  entityType: "objective" | "strategy" | "evidence" | "simulation" | "authorization" | "execution" | "operation" | "decision" | null;
   entityId: string | null;
   detail: Record<string, unknown>;
   occurredAt: IsoTimestamp;

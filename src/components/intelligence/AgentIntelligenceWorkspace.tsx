@@ -65,6 +65,8 @@ import {
 import { CompactErrorBanner, CompactLoadingSkeleton } from "@/components/ui/StatePanels";
 import { useServerTreasury } from "@/lib/use-server-treasury";
 import { AgentRunPanel } from "@/components/intelligence/AgentRunPanel";
+import { IntelligenceDecisionPanel } from "@/components/intelligence/IntelligenceDecisionPanel";
+import { evaluateWorkspaceObjectiveIntelligence } from "@/lib/workspace-api";
 import {
   getActiveWorkspaceSnapshot,
   subscribeWorkspaceStore,
@@ -205,9 +207,41 @@ export function AgentIntelligenceWorkspace() {
           ...prev,
           [threadKey]: [...(prev[threadKey] ?? model.initialMessages), userMsg],
         }));
+        if (server.isGenuine && server.serverId && model.selectedObjective) {
+          setIsResponding(true);
+          const targetObjId = model.selectedObjective.id;
+          const srvId = server.serverId;
+          void evaluateWorkspaceObjectiveIntelligence(srvId, {
+            objectiveId: targetObjId,
+            persist: true,
+          }).then((res) => {
+            setIsResponding(false);
+            if ("error" in res) {
+              setChatError({
+                message: res.error.message,
+                lastQuestion: trimmed,
+              });
+              return;
+            }
+            const d = res.data.decision;
+            const agentMsg: AgentMessage = {
+              id: `agt-${Date.now()}`,
+              role: "agent",
+              objectiveId: targetObjId,
+              timestampIso: new Date().toISOString(),
+              simulated: false,
+              content: `[${d.status.toUpperCase()} · ${d.interpretation.interpretationMode}] ${d.selectedTradeoffReason} | Pareto options: ${d.searchResult.paretoSet.length}/${d.searchResult.candidates.length} · Debate findings: ${d.debateAndProof.findings.length} · Execution eligible: ${d.executionEligible ? "yes (requires approval)" : "no"}.`,
+            };
+            setThreadsByKey((prev) => ({
+              ...prev,
+              [threadKey]: [...(prev[threadKey] ?? model.initialMessages), agentMsg],
+            }));
+          });
+          return;
+        }
         setChatError({
           message:
-            "Autonomous agent reasoning backend is not connected in Phase 03.04. Live queries require a configured reasoning service.",
+            "Select an active server-backed objective and authenticate to invoke the Core Intelligence Engine.",
           lastQuestion: trimmed,
         });
         return;
@@ -244,7 +278,7 @@ export function AgentIntelligenceWorkspace() {
         setIsResponding(false);
       }, 280);
     },
-    [isResponding, model, workspace]
+    [isResponding, model, server.isGenuine, server.serverId, workspace]
   );
 
   if (!workspace || !model) return null;
@@ -409,6 +443,9 @@ export function AgentIntelligenceWorkspace() {
         {server.isGenuine && server.serverId && <HederaDefiStatus workspaceId={server.serverId} />}
         {server.isGenuine && server.serverId && (
           <WorldModelPanel workspaceId={server.serverId} objectiveId={model.selectedObjective?.id} focus="intelligence" />
+        )}
+        {server.isGenuine && server.serverId && (
+          <IntelligenceDecisionPanel workspaceId={server.serverId} objectiveId={model.selectedObjective?.id} focus="intelligence" />
         )}
 
         {server.isGenuine && server.serverId && model.selectedObjective && (
