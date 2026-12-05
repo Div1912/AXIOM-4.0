@@ -492,7 +492,15 @@ export async function updateWorkspaceWallet(
 // Policies -----------------------------------------------------------------------------------------------------
 
 const VALID_ALLOWED_NETWORKS = ["hedera", "unichain"] as const;
-const VALID_ALLOWED_OPS = ["balance-read", "quote-discovery", "local-swap", "settlement-transfer"] as const;
+const VALID_ALLOWED_OPS = [
+  "balance-read",
+  "quote-discovery",
+  "local-swap",
+  "settlement-transfer",
+  "cross-chain-transfer",
+  "evidence-purchase",
+  "audit-anchor",
+] as const;
 
 export function validatePolicyInput(p: FinancialPolicy) {
   if (!Number.isFinite(p.maxPerOperationUsdc) || p.maxPerOperationUsdc <= 0) {

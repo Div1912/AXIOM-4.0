@@ -83,7 +83,10 @@ export type AllowedFinancialOperation =
   | "balance-read"
   | "quote-discovery"
   | "local-swap"
-  | "settlement-transfer";
+  | "settlement-transfer"
+  | "cross-chain-transfer"
+  | "evidence-purchase"
+  | "audit-anchor";
 
 export interface FinancialPolicy {
   maxPerOperationUsdc: number;

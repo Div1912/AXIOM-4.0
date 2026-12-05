@@ -19,7 +19,7 @@ export type FinancialEnvironment = "demo" | HederaEnvironment;
 /** Matches `NetworkConfiguration.id` in `@/lib/networks`. */
 export type NetworkId = "hedera-testnet" | "hedera-mainnet" | "unichain-sepolia" | "unichain-mainnet";
 export type WorkspaceRole = "owner" | "operator" | "approver" | "viewer";
-export type ExecutionOperationKind = "local-swap" | "settlement-transfer" | "cross-chain-transfer";
+export type ExecutionOperationKind = "local-swap" | "settlement-transfer" | "cross-chain-transfer" | "uniswap-swap";
 export type CapitalState = "reserved" | "committed" | "in_flight" | "finalized" | "released";
 /** Snake-case keys of the HCS record types shown in the activity audit view. */
 export type AuditRecordType =
@@ -427,4 +427,250 @@ export interface FinancialObservationRecord extends Owned {
   source: "mirror_node" | "rpc" | "execution_receipt" | "evidence_provider" | "user";
   verification: "verified" | "unverified" | "estimate";
   observedAt: IsoTimestamp;
+}
+
+// Phase 05.03-05.08 Shared Web3 Infrastructure Contracts -------------------------------------------------------
+
+export type ApprovedOperationKind =
+  | ExecutionOperationKind
+  | "evidence-purchase";
+
+export interface UniswapQuoteResult {
+  id: string;
+  network: "unichain-sepolia" | "unichain-mainnet";
+  chainId: 1301 | 130;
+  protocol: "uniswap-v3" | "uniswap-v4" | "uniswap-trading-api";
+  router: string;
+  pool: string | null;
+  feeTier: number | null;
+  mode: "exact_input" | "exact_output";
+  tokenIn: string;
+  tokenOut: string;
+  inputDecimals: number;
+  outputDecimals: number;
+  amountIn: BaseUnits;
+  maxAmountIn: BaseUnits;
+  expectedOut: BaseUnits;
+  minOut: BaseUnits;
+  priceImpactBps: number;
+  slippageBps: number;
+  estimatedGas: BaseUnits;
+  gasPriceWei: BaseUnits;
+  estimatedNetworkFeeWei: BaseUnits;
+  allowanceRequired: boolean;
+  currentAllowance: BaseUnits;
+  simulationStatus: "succeeded" | "failed" | "unavailable";
+  simulationDetail: string;
+  quotedAt: IsoTimestamp;
+  expiresAt: IsoTimestamp;
+  calldata: `0x${string}` | null;
+  valueWei: BaseUnits;
+  provenance: string;
+}
+
+export type CrossChainTransferStatus =
+  | "queued"
+  | "source_submitted"
+  | "source_confirmed"
+  | "in_flight"
+  | "destination_confirmed"
+  | "settled"
+  | "reconciliation_required"
+  | "failed"
+  | "cancelled";
+
+export interface CrossChainRouteLeg {
+  legIndex: number;
+  network: NetworkId;
+  protocol: "uniswap-v3" | "uniswap-v4" | "usdt0-oft-v2" | "saucerswap-v2" | "saucerswap-v1";
+  kind: ExecutionOperationKind;
+  inputAsset: string;
+  outputAsset: string;
+  amountIn: BaseUnits;
+  expectedOut: BaseUnits;
+  minOut: BaseUnits;
+  estimatedFee: BaseUnits;
+  feeAsset: string;
+  available: boolean;
+  detail: string;
+}
+
+export interface CrossChainRouteQuote {
+  id: string;
+  sourceNetwork: NetworkId;
+  destinationNetwork: NetworkId;
+  supported: boolean;
+  availabilityReason: string;
+  routeKind: "hedera_local" | "cross_chain" | "mixed";
+  legs: CrossChainRouteLeg[];
+  inputAmount: BaseUnits;
+  expectedDestinationOut: BaseUnits;
+  minDestinationOut: BaseUnits;
+  estimatedBridgeFeeWei: BaseUnits;
+  estimatedDeliverySeconds: number;
+  destinationCompatibility: {
+    accountExists: boolean;
+    usdt0Associated: boolean;
+    usdcAssociated: boolean;
+    autoAssociationEnabled: boolean;
+    ready: boolean;
+    detail: string;
+  };
+  quotedAt: IsoTimestamp;
+  expiresAt: IsoTimestamp;
+}
+
+export interface CrossChainTransferRecord extends Owned {
+  objectiveId: string;
+  executionId: string | null;
+  operationId: string | null;
+  allocationId: string | null;
+  protocol: "usdt0-oft-v2";
+  sourceNetwork: NetworkId;
+  destinationNetwork: NetworkId;
+  sourceEid: number;
+  destinationEid: number;
+  sourceToken: string;
+  destinationToken: string;
+  senderAddress: string;
+  recipientAddress: string;
+  amountIn: BaseUnits;
+  minAmountOut: BaseUnits;
+  nativeFeeWei: BaseUnits;
+  lzGuid: string | null;
+  sourceTxHash: string | null;
+  destinationTxId: string | null;
+  status: CrossChainTransferStatus;
+  quotePayload: Record<string, unknown>;
+  recoveryContext: Record<string, unknown>;
+  sourceConfirmedAt: IsoTimestamp | null;
+  destinationConfirmedAt: IsoTimestamp | null;
+  updatedAt: IsoTimestamp;
+}
+
+export interface EnsResolvedProvider {
+  ensName: string;
+  normalizedName: string;
+  resolvedAddress: `0x${string}` | null;
+  reverseName: string | null;
+  reverseMatch: boolean;
+  resolverAddress: `0x${string}` | null;
+  ensStatus: "resolved" | "unresolved" | "unsupported";
+  ensVersionNote: string;
+  endpoint: string | null;
+  paymentDestination: `0x${string}` | null;
+  paymentNetwork: string | null;
+  agentContext: string | null;
+  agentRegistryRef: string | null;
+  draftStandardsUsed: string[];
+  applicationExtensions: string[];
+  checkedAt: IsoTimestamp;
+  detail: string;
+}
+
+export interface SignedEvidenceEnvelope {
+  evidenceType: string;
+  providerEns: string;
+  signerAddress: `0x${string}`;
+  signature: `0x${string}`;
+  issuedAt: IsoTimestamp;
+  expiresAt: IsoTimestamp;
+  contentHash: string;
+  schemaVersion: string;
+  payload: Record<string, unknown>;
+  provenance: string;
+}
+
+export interface X402PaymentRequirement {
+  x402Version: number;
+  scheme: "exact" | "upto";
+  network: string;
+  maxAmountRequired: BaseUnits;
+  asset: string;
+  payTo: string;
+  maxTimeoutSeconds: number;
+  resource: string;
+  description?: string;
+  extra?: Record<string, unknown>;
+}
+
+export interface X402PaymentRecord extends Owned {
+  providerId: string;
+  objectiveId: string | null;
+  evidenceId: string | null;
+  authorizationId: string | null;
+  endpoint: string;
+  scheme: "exact" | "upto";
+  network: string;
+  asset: string;
+  amount: BaseUnits;
+  payTo: string;
+  nonce: string;
+  idempotencyKey: string;
+  facilitatorUrl: string | null;
+  requirements: Record<string, unknown>;
+  paymentPayload: Record<string, unknown> | null;
+  paymentResponse: Record<string, unknown> | null;
+  txHash: string | null;
+  status: "authorized" | "verifying" | "verified" | "settling" | "settled" | "uncertain" | "failed" | "cancelled";
+  error: string | null;
+  expiresAt: IsoTimestamp;
+  updatedAt: IsoTimestamp;
+}
+
+export interface HcsTopicRecord extends Owned {
+  network: NetworkId;
+  topicId: string;
+  memo: string;
+  submitKeyRequired: boolean;
+  createdTxId: string | null;
+  verifiedAt: IsoTimestamp | null;
+  active: boolean;
+  updatedAt: IsoTimestamp;
+}
+
+export interface HcsAnchorReceipt {
+  topicId: string;
+  transactionId: string;
+  sequenceNumber: string;
+  consensusTimestamp: string;
+  messageHash: string;
+  mirrorVerified: boolean;
+  explorerUrl: string;
+  anchoredAt: IsoTimestamp;
+}
+
+export interface AgentCapabilityClaim {
+  capabilityId: string;
+  status: "configured" | "available" | "unavailable" | "unauthorized" | "unsupported" | "unverified";
+  networks: NetworkId[];
+  mutation: boolean;
+  requiresAuthorization: boolean;
+  detail: string;
+}
+
+export interface AgentIdentityRecord extends Owned {
+  environment: FinancialEnvironment;
+  controllerUserId: string;
+  controllerAccount: string;
+  hcs14Uaid: string;
+  did: string;
+  displayName: string;
+  capabilityManifest: Record<string, unknown>;
+  manifestHash: string;
+  capabilityClaims: AgentCapabilityClaim[];
+  status: "active" | "rotated" | "revoked";
+  registrationState: "local_only" | "hcs_anchored" | "erc8004_registered";
+  hcsTopicId: string | null;
+  hcsSequenceNumber: string | null;
+  hcsConsensusTimestamp: string | null;
+  hcsTransactionId: string | null;
+  erc8004ChainId: number | null;
+  erc8004Registry: string | null;
+  erc8004AgentId: string | null;
+  erc8004TxHash: string | null;
+  rotatedFromId: string | null;
+  revokedAt: IsoTimestamp | null;
+  revocationReason: string | null;
+  updatedAt: IsoTimestamp;
 }
