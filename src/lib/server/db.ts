@@ -27,7 +27,7 @@ const PG_ERRORS: Record<string, [StoreError["code"], string]> = {
 };
 
 /** Latest migration the application requires; a test keeps it equal to the newest file in db/migrations. */
-export const SCHEMA_VERSION = "0011_intelligence_engine.sql";
+export const SCHEMA_VERSION = "0012_execution_recovery.sql";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
