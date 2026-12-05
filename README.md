@@ -260,7 +260,7 @@ AXIOM-4.0/
 │
 ├── .github/
 │   └── workflows/
-│       └── ci-cd.yml                      GitHub Actions CI & Vercel preview/production CD
+│       └── ci.yml                         GitHub Actions CI verification (Vercel handles CD)
 │
 ├── public/
 │   └── logos/                             Wallet & DEX marks (HashPack, Kabila, SaucerSwap)
@@ -386,16 +386,8 @@ npm run test:smoke   # Boots next start and verifies HTTP 200 across all 21 rout
 
 ## 12. CI/CD Pipeline
 
-Automated workflows live in [.github/workflows/ci-cd.yml](.github/workflows/ci-cd.yml) and run on pushes to `main`, pull requests targeting `main`, and manual `workflow_dispatch`:
-
-1. **`quality`:** Installs via `npm ci` and runs `npm run lint`, `npm run typecheck`, and `npm test` on `ubuntu-latest` (`Node 24`).
-2. **`build_and_smoke`:** Runs after `quality`, restores `.next/cache`, builds the production bundle (`npm run build`), and verifies HTTP `200` responses across all 21 routes (`npm run test:smoke`).
-3. **`deploy_preview` / `deploy_production`:** Validates Vercel secrets, pulls the Vercel target configuration (`preview` for PRs, `production` for `main`), creates a `--prebuilt` deployment artifact, publishes the deployment URL to the GitHub Environment (`preview` / `production`), and checks production health endpoints (`/` and `/app/overview`).
-
-To enable automated Vercel deploys, add these GitHub Actions repository secrets:
-- `VERCEL_TOKEN`
-- `VERCEL_ORG_ID`
-- `VERCEL_PROJECT_ID`
+- **Continuous Integration ([ci.yml](.github/workflows/ci.yml)):** Runs a single streamlined `verify` job on pushes to `main`, pull requests targeting `main`, and manual `workflow_dispatch`—installing pinned dependencies (`npm ci`), running `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, and `npm run test:smoke` across all 21 application routes.
+- **Continuous Deployment (Vercel GitHub Integration):** Handled natively by Vercel on pull requests (Preview deployments) and merges to `main` (Production deployments) with zero duplicate CI deploy pipelines.
 
 ---
 
@@ -424,7 +416,7 @@ AXIOM 4.0 benchmarks will compare matched objectives, budgets, permissions, and 
 
 | Status | Area |
 | :--- | :--- |
-| **Complete (Frontend + Offline CI/CD)** | Onboarding flow, Overview dashboard, Intelligence Workspace, Objective Creation, Strategy Lab UI, Adversarial Digital Twin UI, Treasury Management, Execution UI, ENS Trust Center UI, Activity & Audit UI, Financial Settings, shared loading/empty/error states, ESLint/TypeScript/unit/smoke GitHub Actions CI & Vercel CD workflow |
+| **Complete (Frontend + CI/CD)** | Onboarding flow, Overview dashboard, Intelligence Workspace, Objective Creation, Strategy Lab UI, Adversarial Digital Twin UI, Treasury Management, Execution UI, ENS Trust Center UI, Activity & Audit UI, Financial Settings, shared loading/empty/error states, streamlined GitHub Actions CI ([ci.yml](.github/workflows/ci.yml)) alongside native Vercel CD |
 | **In Progress / Planned (Phase 04+)** | Backend API & persistence, Hedera/SaucerSwap live adapters, Uniswap cross-chain routing & USDT0 settlement reconciliation, live x402 payment settlement, HCS topic publishing, autonomous execution orchestration, and empirical comparative benchmarks |
 
 ---
