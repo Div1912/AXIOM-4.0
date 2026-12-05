@@ -1133,6 +1133,19 @@ export function StrategyLabView() {
               <ArrowRight className="h-3.5 w-3.5" />
             </Link>
             <Link
+              href={
+                inspectedCandidate
+                  ? `/app/activity/execution?objective=${encodeURIComponent(
+                      inspectedCandidate.objectiveId
+                    )}&strategy=${encodeURIComponent(inspectedCandidate.id)}`
+                  : `/app/activity/execution${objQuery}`
+              }
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[4px] border border-white/15 bg-black/55 px-3 font-manrope text-xs font-medium text-white transition-colors hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
+            >
+              Execution Monitor
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+            <Link
               href={`/app/intelligence${objQuery}`}
               className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[4px] bg-[#AFDDFF] px-3 font-manrope text-xs font-medium text-black transition-colors hover:bg-[#c8e8ff]"
             >

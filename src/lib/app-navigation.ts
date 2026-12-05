@@ -239,13 +239,12 @@ export const APP_ROUTES = {
   },
   "/app/activity/execution": {
     path: "/app/activity/execution",
-    title: "Execution Runs",
+    title: "Execution",
     sectionTitle: "Activity",
     sectionHref: "/app/activity",
     sectionKey: "activity",
-    phaseTag: "Phase 05.02 — Deterministic Execution Lifecycle",
-    description:
-      "Step-by-step settlement timeline, pre-signature safety checks, and execution state transitions.",
+    phaseTag: "Phase 03.09 — Cross-Chain Execution",
+    description: "Track capital to settlement.",
     layout: "table",
   },
   "/app/activity/audit": {

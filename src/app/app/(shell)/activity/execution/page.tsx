@@ -1,8 +1,13 @@
+import { Suspense } from "react";
 import type { Metadata } from "next";
-import { ApplicationSectionView } from "@/components/app-shell/PageScaffold";
+import { ExecutionWorkspaceView } from "@/components/activity/ExecutionWorkspaceView";
 
-export const metadata: Metadata = { title: "Execution Runs" };
+export const metadata: Metadata = { title: "Execution" };
 
 export default function ActivityExecutionPage() {
-  return <ApplicationSectionView route="/app/activity/execution" />;
+  return (
+    <Suspense fallback={null}>
+      <ExecutionWorkspaceView />
+    </Suspense>
+  );
 }

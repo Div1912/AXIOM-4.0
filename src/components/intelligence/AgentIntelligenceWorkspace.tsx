@@ -1061,7 +1061,13 @@ export function AgentIntelligenceWorkspace() {
                 </div>
 
                 <Link
-                  href="/app/activity/execution"
+                  href={
+                    model.selectedObjective
+                      ? `/app/activity/execution?objective=${encodeURIComponent(
+                          model.selectedObjective.id
+                        )}`
+                      : "/app/activity/execution"
+                  }
                   className="inline-flex items-center gap-1 font-manrope text-xs font-medium text-[#AFDDFF] hover:underline"
                 >
                   Open Execution Log
