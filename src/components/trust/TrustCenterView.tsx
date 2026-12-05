@@ -1,5 +1,6 @@
 "use client";
 
+import { HederaDefiStatus } from "@/components/execution/SwapPanel";
 import {
   Fragment,
   useCallback,
@@ -468,6 +469,7 @@ export function TrustCenterView({
           </nav>
         </div>
 
+        {server.isGenuine && server.serverId && <HederaDefiStatus workspaceId={server.serverId} />}
         {/* 2. Compact Provider & Evidence Metrics */}
         <section
           aria-label="Trust Center metrics"

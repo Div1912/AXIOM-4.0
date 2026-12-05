@@ -1,6 +1,7 @@
 "use client";
 
 import { AgentRunPanel } from "@/components/intelligence/AgentRunPanel";
+import { SwapPanel } from "@/components/execution/SwapPanel";
 import {
   useCallback,
   useMemo,
@@ -293,6 +294,9 @@ export function ExecutionWorkspaceView() {
 
         {server.isGenuine && server.serverId && model.selectedObjective && (
           <AgentRunPanel workspaceId={server.serverId} objectiveId={model.selectedObjective.id} compact />
+        )}
+        {server.isGenuine && server.serverId && server.summary && model.selectedObjective && (
+          <SwapPanel workspaceId={server.serverId} objectiveId={model.selectedObjective.id} wallets={server.summary.wallets} />
         )}
 
         {/* Live Network Failure Banner */}

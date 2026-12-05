@@ -159,7 +159,7 @@ test("9. concurrent task claims on separate connections lease each task to exact
   assert.deepEqual(await as(outsider, "select * from axiom_private.claim_agent_task($1, 60)", [agentRun.id]), []);
   assert.equal((await agent.cancelAgentRun(pool, owner, ws.id, agentRun.id)).status, "cancelled");
   const [{ fenced }] = await as(owner, "select count(*)::int as fenced from agent_tasks where run_id = $1 and status = 'cancelled'", [agentRun.id]);
-  assert.equal(fenced, 11);
+  assert.equal(fenced, 12); // every pipeline task, including hedera_local_conversion (05.02)
 });
 
 test("8. migration reruns are no-ops that preserve existing data", { skip }, async () => {

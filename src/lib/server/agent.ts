@@ -2,6 +2,8 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { HEDERA_NETWORKS } from "@/lib/networks";
 import { ALL_MEMBERS, StoreError, WRITERS, requireRole, requireUuid, toRecord, transaction, type Database, type Tx } from "@/lib/server/db";
+import { hederaNet, runTool } from "@/lib/server/hedera";
+import { liquidity, quoteSwap } from "@/lib/server/saucerswap";
 import { canonicalJson } from "@/lib/server/store";
 import { refreshWorkspaceBalances } from "@/lib/server/treasury";
 import type {
@@ -130,10 +132,38 @@ async function liquidityHorizon(_db: Database, { results, objective }: RunContex
   };
 }
 
+/**
+ * Read-only Hedera capability discovery for the shortfall: SaucerSwap liquidity and an exact-output quote from the
+ * settlement wallet. It prepares nothing and selects nothing; authorization and submission stay with the user.
+ */
+async function localConversion(db: Database, { run, objective, results }: RunContext): Promise<Row> {
+  const net = hederaNet(objective.network);
+  const shortfall = String(results["dynamic-liquidity-horizon"]?.shortfall ?? "0");
+  const wallet = await transaction(db, run.initiatedBy, (tx) => tx.query<{ id: string; address: string }>(
+    "select id, address from wallets where workspace_id = $1 and network = $2 and role = 'settlement' and disabled_at is null limit 1",
+    [run.workspaceId, objective.network])).then((r) => r.rows[0]);
+  try {
+    const pool = await liquidity(net, objective.assetId);
+    if (!pool.available || !wallet) return { message: "No local conversion available.", availability: "unavailable", liquidity: pool.available, wallet: Boolean(wallet) };
+    const account = await runTool(net, "get_hbar_balance_query_tool", { accountId: wallet.address });
+    const { quote } = await quoteSwap(net, { tokenOut: objective.assetId, amountOut: shortfall, slippageBps: Math.min(objective.maxSlippageBps, 100),
+      sender: wallet.address, recipient: objective.destinationAccountId });
+    return {
+      message: "Local conversion quoted.", availability: "available", protocol: quote.protocol, router: quote.router, walletId: wallet.id,
+      inputAsset: "HBAR", maxAmountIn: quote.maxAmountIn, outputAsset: quote.outputAsset, amountOut: quote.expectedOut, priceImpactBps: quote.priceImpactBps,
+      estimatedNetworkFee: quote.estimatedNetworkFee, simulation: quote.simulation.status, associationReady: quote.association.satisfied,
+      observedHbar: account.hbarBalance ?? null, quotedAt: quote.quotedAt, expiresAt: quote.expiresAt, requiresAuthorization: true,
+    };
+  } catch (err) {
+    return { message: "Local conversion unavailable.", availability: "unavailable", reason: err instanceof StoreError ? err.message : "Hedera query failed." };
+  }
+}
+
 export const PIPELINE: TaskContract[] = [
   { key: "validate_objective", stage: "anticipate", dependsOn: [], maxAttempts: 1, run: validateObjective },
   { key: "load_treasury_context", stage: "anticipate", dependsOn: ["validate_objective"], maxAttempts: 3, starting: "Loading treasury context.", run: loadTreasuryContext },
   { key: "dynamic-liquidity-horizon", stage: "anticipate", dependsOn: ["load_treasury_context"], maxAttempts: 1, run: liquidityHorizon },
+  { key: "hedera_local_conversion", stage: "investigate", dependsOn: ["dynamic-liquidity-horizon"], maxAttempts: 1, skip: noShortfall, starting: "Discovering local conversion.", run: localConversion },
   { key: "contextual-evidence-intelligence", stage: "investigate", dependsOn: ["dynamic-liquidity-horizon"], skip: noShortfall, unavailable: "Evidence unavailable." },
   { key: "intelligence-portfolio-optimizer", stage: "investigate", dependsOn: ["dynamic-liquidity-horizon"], skip: noShortfall },
   { key: "capability-qualification-engine", stage: "construct", dependsOn: ["contextual-evidence-intelligence", "intelligence-portfolio-optimizer"], skip: noShortfall },

@@ -7,6 +7,7 @@ import { randomBytes } from "node:crypto";
 import path from "node:path";
 import test from "node:test";
 import pg from "pg";
+import { PrivateKey } from "@hiero-ledger/sdk";
 import { createServerClient } from "@supabase/ssr";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { createSiweMessage, generateSiweNonce } from "viem/siwe";
@@ -385,8 +386,83 @@ test("revoked members lose API access at once and cannot rejoin private topics; 
   }
 });
 
+// Genuine Hedera Testnet swap through the API, signed only by the dedicated, bounded testnet agent account (.env.local).
+const { HEDERA_AGENT_EXECUTION, HEDERA_OPERATOR_ID: AGENT, HEDERA_OPERATOR_KEY } = process.env;
+const MIRROR = "https://testnet.mirrornode.hedera.com/api/v1";
+const agentFunds = AGENT ? await fetch(`${MIRROR}/accounts/${AGENT}`).then((r) => (r.ok ? r.json() : null), () => null) : null;
+// Opt-in only: each run submits one real (bounded, testnet) swap, so routine test runs never move funds.
+const skipSwap = skipSession || (process.env.AXIOM_LIVE_SWAP !== "1" ? "Set AXIOM_LIVE_SWAP=1 to run one real testnet swap" : false) || (HEDERA_AGENT_EXECUTION !== "testnet" || !AGENT || !HEDERA_OPERATOR_KEY ? "Dedicated testnet agent account is not configured"
+  : Number(agentFunds?.balance?.balance ?? 0) < 300_000_000 ? `Agent account ${AGENT} needs at least 3 testnet HBAR` : false);
+
+test("a genuine, explicitly authorized SaucerSwap testnet swap settles and is independently verified", { skip: skipSwap }, async () => {
+  const a = await signIn();
+  // One owner per account: release a previous run's verification of the dedicated agent account, only if a test user holds it.
+  await admin.query(`delete from verified_wallets where network = 'hedera-testnet' and account_id = $1 and user_id in
+    (select m.user_id from workspace_members m join workspaces w on w.id = m.workspace_id where w.name like '[test %')`, [AGENT]);
+  // Genuine ownership proof: the server verifies this signature against the account key on the Mirror Node.
+  const challenge = await call("/api/wallets/challenge", { cookie: a.cookie(), body: { network: "hedera-testnet", accountId: AGENT } });
+  assert.equal(challenge.status, 200, JSON.stringify(challenge.body));
+  const { id: challengeId, message } = challenge.body.data;
+  const signature = Buffer.from(PrivateKey.fromStringDer(HEDERA_OPERATOR_KEY).sign(Buffer.from(`\x19Hedera Signed Message:\n${message.length}${message}`))).toString("hex");
+  assert.equal((await call("/api/wallets/verify", { cookie: a.cookie(), body: { challengeId, signature } })).status, 200);
+
+  const now = new Date().toISOString();
+  const created = await call("/api/workspaces", { cookie: a.cookie(), body: { workspace: { id: `axiom_ws_Swap_${run}`, name: `[test ${run}] Swap`,
+    environment: "testnet", settlementNetwork: "hedera", settlementAccountId: AGENT, defaultSettlementAsset: "USDC", displayCurrency: "USD", mode: "wallet",
+    completedOnboarding: true, createdAt: now, updatedAt: now, policy: { maxPerOperationUsdc: 1, maxDailySpendUsdc: 2, maxIntelligenceBudgetUsdc: 0.1,
+      requireHumanApproval: true, allowedExecutionNetworks: ["hedera"], allowedOperations: ["balance-read", "quote-discovery", "local-swap"],
+      allowCrossChainFunding: false, boundAccountId: AGENT } } } });
+  assert.equal(created.status, 200, JSON.stringify(created.body));
+  const wsId = created.body.data.workspace.id;
+  const objective = await call(`/api/workspaces/${wsId}/objectives`, { cookie: a.cookie(), body: { name: `[test ${run}] Acquire testnet USDC`,
+    destinationAccountId: AGENT, asset: "USDC", targetAmount: "1000", deadline: new Date(Date.now() + 3_600_000).toISOString(),
+    constraints: { maxExecutionCostUsdc: 0.1, maxIntelligenceBudgetUsdc: 0.1, maxCapitalExpenditureUsdc: 1, maxSlippageBps: 100, minTreasuryReserveUsdc: 0,
+      allowCrossChainFunding: false, requireHumanApproval: true, allowedFundingSources: ["hedera_local"], allowedFundingNetworks: ["hedera"],
+      allowedFundingAssets: ["USDC", "HBAR"], executionRestrictions: "" } } });
+  assert.equal(objective.status, 200, JSON.stringify(objective.body));
+  const summary = await call(`/api/workspaces/${wsId}/treasury?refresh=1`, { cookie: a.cookie() });
+  const wallet = summary.body.data.wallets.find((w) => w.address === AGENT);
+  assert.ok(wallet?.ownershipVerifiedAt, "agent account is a verified workspace wallet");
+
+  const caps = await call(`/api/workspaces/${wsId}/hedera`, { cookie: a.cookie() });
+  assert.equal(caps.body.data.capabilities.find((c) => c.mutation).status, "configured");
+  const before = await fetch(`${MIRROR}/accounts/${AGENT}/tokens?token.id=0.0.429274`).then((r) => r.json());
+  // 1 HBAR exact input, 50 bps slippage: a small, bounded amount.
+  const quoted = await call(`/api/workspaces/${wsId}/swaps`, { cookie: a.cookie(), body: { objectiveId: objective.body.data.id, walletId: wallet.id,
+    amountIn: "100000000", slippageBps: 50 } });
+  assert.equal(quoted.status, 200, JSON.stringify(quoted.body));
+  const { strategyId, quote, checks, eligible } = quoted.body.data;
+  assert.equal(eligible, true, JSON.stringify(checks.filter((c) => !c.passed)));
+  const auth = await call(`/api/workspaces/${wsId}/swaps/${strategyId}/authorize`, { cookie: a.cookie(), body: { mode: "agent" } });
+  assert.equal(auth.status, 200, JSON.stringify(auth.body));
+  const executed = await call(`/api/workspaces/${wsId}/executions/${auth.body.data.executionId}`, { cookie: a.cookie(), body: {} });
+  assert.equal(executed.status, 200, JSON.stringify(executed.body));
+  let view = executed.body.data;
+  for (let i = 0; i < 12 && view.lifecycle !== "confirmed" && view.lifecycle !== "failed"; i++) {
+    await new Promise((r) => setTimeout(r, 5_000));
+    view = (await call(`/api/workspaces/${wsId}/executions/${view.executionId}`, { cookie: a.cookie() })).body.data;
+  }
+  console.log("SWAP EVIDENCE", JSON.stringify({ quote: { amountIn: quote.amountIn, expectedOut: quote.expectedOut, minOut: quote.minOut, priceImpactBps: quote.priceImpactBps,
+    maxNetworkFee: quote.maxNetworkFee, quotedAt: quote.quotedAt, provenance: quote.provenance }, intentHash: auth.body.data.intentHash, execution: view }));
+  assert.equal(view.lifecycle, "confirmed", view.message ?? "");
+
+  // Independent check, outside AXIOM: the Mirror Node record of this exact transaction.
+  const id = view.transactionId.replace("@", "-").replace(/\.(\d+)$/, "-$1");
+  const record = (await fetch(`${MIRROR}/transactions/${id}`).then((r) => r.json())).transactions;
+  const parent = record.find((t) => t.nonce === 0);
+  assert.equal(parent.result, "SUCCESS");
+  assert.equal(parent.entity_id, "0.0.19264");
+  const received = record.flatMap((t) => t.token_transfers ?? []).filter((t) => t.account === AGENT && t.token_id === "0.0.429274").reduce((s, t) => s + BigInt(t.amount), 0n);
+  assert.ok(received >= BigInt(quote.minOut), `received ${received} >= minOut ${quote.minOut}`);
+  assert.equal(String(received), view.received);
+  const after = await fetch(`${MIRROR}/accounts/${AGENT}/tokens?token.id=0.0.429274`).then((r) => r.json());
+  console.log("BALANCE USDC", before.tokens[0]?.balance ?? 0, "->", after.tokens[0]?.balance, "consensus", parent.consensus_timestamp, "fee", parent.charged_tx_fee);
+  const persisted = await admin.query("select kind, source, verification, observed_amount from financial_observations where execution_id = $1 order by kind", [view.executionId]);
+  assert.deepEqual(persisted.rows.map((r) => [r.kind, r.verification]), [["delivery_time", "verified"], ["execution_cost", "verified"], ["settlement_outcome", "verified"]]);
+});
+
 test("server logs contain no tokens, cookies or credentials", { skip }, () => {
-  for (const secret of [new URL(DATABASE_MIGRATION_URL).password, process.env.CRON_SECRET, "access_token", "refresh_token", "-auth-token=", "BEGIN CERTIFICATE"].filter(Boolean)) {
+  for (const secret of [new URL(DATABASE_MIGRATION_URL).password, process.env.CRON_SECRET, process.env.HEDERA_OPERATOR_KEY, "access_token", "refresh_token", "-auth-token=", "BEGIN CERTIFICATE"].filter(Boolean)) {
     assert.equal(logs.includes(secret), false);
   }
 });

@@ -93,7 +93,7 @@ async function recordAgentEvent(
   );
 }
 
-async function appendAuditInTx(
+export async function appendAuditInTx(
   tx: Tx,
   workspaceId: string,
   input: { recordType: AuditRecordType; payload: unknown; objectiveId?: string | null }
@@ -1093,6 +1093,12 @@ export interface ReservationInput {
 export function reserveCapital(db: Database, userId: string, workspaceId: string, r: ReservationInput) {
   return transaction(db, userId, async (tx) => {
     await requireRole(tx, userId, workspaceId, WRITERS);
+    return reserveInTx(tx, workspaceId, r);
+  });
+}
+
+/** Same reservation inside a caller's transaction (the wallet row lock still serializes concurrent spenders). */
+export async function reserveInTx(tx: Tx, workspaceId: string, r: ReservationInput) {
     const wallet = await tx.query("select 1 from wallets where workspace_id = $1 and id = $2 and disabled_at is null and role in ('settlement', 'funding') for update", [workspaceId, r.walletId]);
     if (!wallet.rows[0]) throw new StoreError("not_found", "Wallet not found in this workspace.");
     const snap = await tx.query<{ fresh: boolean }>(
@@ -1116,7 +1122,6 @@ export function reserveCapital(db: Database, userId: string, workspaceId: string
     );
     if (!rows[0]) throw new StoreError("conflict", "Reservation exceeds the latest observed balance.");
     return toRecord<CapitalAllocationRecord>(rows[0]);
-  });
 }
 
 // Execution ----------------------------------------------------------------------------------------------------

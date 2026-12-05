@@ -1,5 +1,6 @@
 "use client";
 
+import { HederaDefiStatus } from "@/components/execution/SwapPanel";
 import { MonitoringStatus } from "@/components/monitoring/MonitoringStatus";
 import {
   useCallback,
@@ -404,6 +405,7 @@ export function AgentIntelligenceWorkspace() {
         )}
 
         {server.isGenuine && server.serverId && <MonitoringStatus workspaceId={server.serverId} />}
+        {server.isGenuine && server.serverId && <HederaDefiStatus workspaceId={server.serverId} />}
 
         {server.isGenuine && server.serverId && model.selectedObjective && (
           <AgentRunPanel workspaceId={server.serverId} objectiveId={model.selectedObjective.id} />

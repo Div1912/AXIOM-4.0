@@ -191,15 +191,22 @@ export function ActivityAuditView({
     const eventTypeLabel = (raw: string): ActivityEventType => {
       if (raw === "objective_created" || raw === "objective_updated") return "Financial objective created";
       if (raw === "wallet_associated" || raw === "wallet_updated") return "Provider authorization changed";
-      if (raw === "policy_updated") return "Financial authorization requested";
+      if (raw === "policy_updated" || raw === "swap_authorized") return "Financial authorization requested";
+      if (raw === "swap_submitted") return "Transaction submitted";
+      if (raw === "swap_settled") return "Settlement verified";
+      if (raw === "swap_reconciliation_required" || raw === "swap_failed") return "Recovery initiated";
       return "Financial evidence acquired";
     };
     const recordTypeLabel = (raw: string): HcsRecordType => {
       if (raw === "objective_definition") return "Objective definition";
       if (raw === "financial_state_snapshot") return "Financial state snapshot";
+      if (raw === "financial_authorization") return "Financial authorization";
+      if (raw === "execution_result") return "Execution result";
       return "Independent verification";
     };
 
+    const submittedTx = (ev: { eventType: string; detail: Record<string, unknown> }) =>
+      ["swap_submitted", "swap_settled", "swap_failed"].includes(ev.eventType) && typeof ev.detail.transactionId === "string" ? ev.detail.transactionId : null;
     const persistedEvents: ActivityEventRow[] = server.activity.events.map((ev) => ({
       id: `srv-ev-${ev.id}`,
       eventType: eventTypeLabel(ev.eventType),
@@ -216,8 +223,11 @@ export function ActivityAuditView({
         sourceModule: "PostgreSQL Agent Event Log",
         policyContext: JSON.stringify(ev.detail),
         evidenceRef: ev.entityId,
-        txIdentifier: null,
-        explorerUrl: null,
+        // Only events after submission carry a transaction that can exist on the explorer.
+        txIdentifier: submittedTx(ev),
+        explorerUrl: submittedTx(ev)
+          ? `${HEDERA_NETWORKS[effectiveWorkspace.environment].explorerUrl}/transaction/${submittedTx(ev)!.replace("@", "-").replace(/\.(\d+)$/, "-$1")}`
+          : null,
       },
     }));
 

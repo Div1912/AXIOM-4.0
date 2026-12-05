@@ -1,5 +1,6 @@
 "use client";
 
+import { HederaDefiStatus } from "@/components/execution/SwapPanel";
 import { MonitoringStatus } from "@/components/monitoring/MonitoringStatus";
 import {
   Fragment,
@@ -668,6 +669,7 @@ export function TreasuryManagementView({
           )}
 
         {server.isGenuine && server.serverId && <MonitoringStatus workspaceId={server.serverId} />}
+        {server.isGenuine && server.serverId && <HederaDefiStatus workspaceId={server.serverId} />}
 
         {/* 2. Compact Treasury Metrics Strip */}
         <section

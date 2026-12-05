@@ -143,7 +143,10 @@ test("a shortfall blocks on unavailable modules instead of inventing results; du
   assert.deepEqual(cei.result, { availability: "unavailable", message: "Evidence unavailable." });
   assert.equal(view.tasks.find((t) => t.key === "intelligence-portfolio-optimizer").result.message, "Waiting for intelligence engine.");
   assert.equal(view.tasks.find((t) => t.key === "dynamic-liquidity-horizon").result.shortfall, "30000000");
-  assert.ok(view.tasks.slice(5).every((t) => t.status === "pending"), "dependents wait; nothing is fabricated");
+  const waiting = ["capability-qualification-engine", "adversarial-financial-digital-twin", "financial-debate-and-proof-engine"];
+  assert.ok(view.tasks.filter((t) => waiting.includes(t.key)).every((t) => t.status === "pending"), "dependents wait; nothing is fabricated");
+  const conversion = view.tasks.find((t) => t.key === "hedera_local_conversion");
+  assert.deepEqual([conversion.status, conversion.result.availability], ["completed", "unavailable"], "no liquidity observed, none claimed");
   assert.equal((await events(first.run)).at(-1).detail.message, "Evidence unavailable.");
 });
 

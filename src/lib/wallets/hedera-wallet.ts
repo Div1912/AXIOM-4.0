@@ -220,7 +220,7 @@ async function getOrInitConnector(
       getDAppMetadata(),
       ledgerId,
       projectId,
-      [HederaJsonRpcMethod.GetNodeAddresses, HederaJsonRpcMethod.SignMessage],
+      [HederaJsonRpcMethod.GetNodeAddresses, HederaJsonRpcMethod.SignMessage, HederaJsonRpcMethod.SignTransaction],
       [HederaSessionEvent.ChainChanged, HederaSessionEvent.AccountsChanged],
       [chainId],
       "error"
@@ -399,6 +399,19 @@ export async function verifyHederaOwnershipSignature(
           : "Unable to verify ownership signature.",
     };
   }
+}
+
+/**
+ * Signs AXIOM-prepared transaction bytes in the connected wallet without submitting them. The server checks the signed
+ * copy against the authorized intent and the account key before it submits; nothing here can change the transaction.
+ */
+export async function signHederaTransaction(accountId: string, network: HederaEnvironment, unsignedBase64: string): Promise<string> {
+  if (!activeConnector?.walletConnectClient) throw new Error("No active Hedera WalletConnect session found.");
+  const { Transaction } = await import("@hiero-ledger/sdk");
+  const bytes = Uint8Array.from(atob(unsignedBase64), (c) => c.charCodeAt(0));
+  const signed = await activeConnector.signTransaction({ signerAccountId: `hedera:${network}:${accountId}`, transactionBody: Transaction.fromBytes(bytes) });
+  if (!(signed instanceof Transaction)) throw new Error("Wallet returned no signed transaction.");
+  return btoa(String.fromCharCode(...signed.toBytes()));
 }
 
 export async function disconnectHederaSession(): Promise<void> {
