@@ -18,7 +18,11 @@ export async function proxy(request: NextRequest) {
       },
     },
   });
-  await supabase.auth.getClaims();
+  try {
+    await supabase.auth.getClaims();
+  } catch {
+    // Allow routes to handle transient Supabase Auth failures cleanly without crashing middleware.
+  }
   return response;
 }
 

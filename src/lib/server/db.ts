@@ -15,7 +15,7 @@ export class StoreError extends Error {
   }
 }
 
-// Postgres SQLSTATEs mapped to safe messages; driver text (which can include values) is never surfaced.
+// Postgres SQLSTATEs and driver/TLS/network codes mapped to safe messages; raw driver text never surfaces.
 const PG_ERRORS: Record<string, [StoreError["code"], string]> = {
   "23505": ["conflict", "A matching record already exists."],
   "23001": ["conflict", "Financial history cannot be modified or deleted."],
@@ -24,6 +24,22 @@ const PG_ERRORS: Record<string, [StoreError["code"], string]> = {
   "23502": ["invalid", "A required field is missing."],
   "22P02": ["invalid", "A field has an invalid format."],
   "42501": ["forbidden", "Workspace access denied."],
+  "42P01": ["unavailable", "Database schema migrations are missing; run npm run db:migrate."],
+  "28P01": ["unavailable", "Database rejected runtime credentials; check DATABASE_URL."],
+  "28000": ["unavailable", "Database rejected runtime credentials; check DATABASE_URL."],
+  "08001": ["unavailable", "Database connection failed; check DATABASE_URL."],
+  "08006": ["unavailable", "Database connection closed; retry shortly."],
+  "57P01": ["unavailable", "Database is restarting; retry shortly."],
+  "53300": ["unavailable", "Database has too many active connections; use Supabase pooler (:6543)."],
+  XX000: ["unavailable", "Database pooler error; check DATABASE_URL."],
+  SELF_SIGNED_CERT_IN_CHAIN: ["unavailable", "Database TLS verification failed; check DATABASE_CA_CERT."],
+  ERR_TLS_CERT_ALTNAME_INVALID: ["unavailable", "Database TLS hostname verification failed; check DATABASE_URL."],
+  ENETUNREACH: ["unavailable", "Database host unreachable over IPv4; use Supabase Transaction Pooler (:6543) in DATABASE_URL."],
+  ENOTFOUND: ["unavailable", "Database hostname not found; check DATABASE_URL."],
+  EAI_AGAIN: ["unavailable", "Database DNS lookup failed; retry shortly."],
+  ECONNREFUSED: ["unavailable", "Database refused connection; check DATABASE_URL."],
+  ETIMEDOUT: ["unavailable", "Database connection timed out; check DATABASE_URL and network access."],
+  ECONNRESET: ["unavailable", "Database connection was reset; retry shortly."],
 };
 
 /** Latest migration the application requires; a test keeps it equal to the newest file in db/migrations. */
@@ -57,7 +73,8 @@ export function getDb(): Database | null {
 export async function transaction<T>(db: Database, userId: string | null, fn: (tx: Tx) => Promise<T>): Promise<T> {
   // Every pooled connection busy past connectionTimeoutMillis is saturation, not an outage: a retryable 503.
   const client = await db.connect().catch((err) => {
-    throw POOL_TIMEOUT.test(String(err?.message)) ? new StoreError("unavailable", "Database is busy; retry shortly.") : err;
+    if (POOL_TIMEOUT.test(String(err?.message))) throw new StoreError("unavailable", "Database is busy; retry shortly.");
+    throw toStoreError(err);
   });
   let broken = false;
   try {
@@ -75,9 +92,34 @@ export async function transaction<T>(db: Database, userId: string | null, fn: (t
   }
 }
 
+function extractErrorCode(err: unknown): string {
+  if (!err || typeof err !== "object") return "";
+  const direct = (err as { code?: unknown }).code;
+  if (typeof direct === "string" && direct) return direct;
+  const causeCode = (err as { cause?: { code?: unknown } }).cause?.code;
+  if (typeof causeCode === "string" && causeCode) return causeCode;
+  const nested = (err as { errors?: Array<{ code?: unknown }> }).errors;
+  if (Array.isArray(nested)) {
+    for (const item of nested) {
+      if (typeof item?.code === "string" && item.code) return item.code;
+    }
+  }
+  return "";
+}
+
 function toStoreError(err: unknown): unknown {
-  const mapped = PG_ERRORS[(err as { code?: string })?.code ?? ""];
-  return mapped ? new StoreError(...mapped) : err;
+  if (err instanceof StoreError) return err;
+  const code = extractErrorCode(err);
+  const mapped = PG_ERRORS[code];
+  if (mapped) return new StoreError(...mapped);
+  const msg = String((err as { message?: unknown })?.message ?? "");
+  if (code.startsWith("ERR_OSSL_") || /PEM routines|certificate/i.test(msg)) {
+    return new StoreError("unavailable", "Database TLS certificate format is invalid; check DATABASE_CA_CERT.");
+  }
+  if (/AggregateError/i.test(String((err as { name?: unknown })?.name)) && /ECONN|ETIMEDOUT|ENETUNREACH/i.test(msg)) {
+    return new StoreError("unavailable", "Database connection failed; verify DATABASE_URL uses Supabase Transaction Pooler (:6543) on Vercel.");
+  }
+  return err;
 }
 
 /** snake_case row to camelCase contract; timestamps become ISO strings, numerics stay exact strings. */

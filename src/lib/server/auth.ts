@@ -14,7 +14,13 @@ export async function serverSupabase() {
     cookieOptions: AUTH_COOKIE_OPTIONS,
     cookies: {
       getAll: () => store.getAll(),
-      setAll: (list) => list.forEach(({ name, value, options }) => store.set(name, value, options)),
+      setAll: (list) => {
+        try {
+          list.forEach(({ name, value, options }) => store.set(name, value, options));
+        } catch {
+          // Ignore cookie writes when running outside mutable header context
+        }
+      },
     },
   });
 }
@@ -42,8 +48,12 @@ export function identityFromUser(
  * so signed-out or revoked sessions cannot access or modify records. getSession is never trusted.
  */
 async function verifiedIdentity(supabase: Supabase): Promise<Identity | null> {
-  const { data, error } = await supabase.auth.getUser();
-  return error ? null : identityFromUser(data.user);
+  try {
+    const { data, error } = await supabase.auth.getUser();
+    return error ? null : identityFromUser(data.user);
+  } catch {
+    throw new StoreError("unavailable", "Authentication service could not be reached; check NEXT_PUBLIC_SUPABASE_URL.");
+  }
 }
 
 /** Every protected route starts here: identity comes only from the verified session, never from the request body. */

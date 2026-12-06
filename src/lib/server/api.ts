@@ -43,7 +43,8 @@ export function route<A extends unknown[]>(handler: (req: Request, ...args: A) =
     } catch (err) {
       unstable_rethrow(err);
       if (err instanceof StoreError) return fail(err.code === "invalid" ? "bad_request" : err.code, err.message);
-      console.error(`[api] ${req.method} ${new URL(req.url).pathname} failed: ${err instanceof Error ? err.name : "unknown"}`);
+      const code = (err as { code?: unknown })?.code;
+      console.error(`[api] ${req.method} ${new URL(req.url).pathname} failed: ${err instanceof Error ? err.name : "unknown"}${typeof code === "string" ? ` (${code})` : ""}`);
       return fail("internal", "Unexpected server error.");
     }
   };

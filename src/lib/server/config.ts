@@ -21,7 +21,14 @@ const isDatabaseUrl = (v: string) => /^postgres(ql)?:\/\//.test(v) && URL.canPar
 /** Reads server configuration without throwing; invalid values are reported by variable name only. */
 export function readServerConfig(env: Env = process.env) {
   const issues: string[] = [];
-  const get = (name: string) => env[name]?.trim() || undefined;
+  const get = (name: string) => {
+    const raw = env[name]?.trim();
+    if (!raw) return undefined;
+    if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) {
+      return raw.slice(1, -1).trim() || undefined;
+    }
+    return raw;
+  };
   const url = (name: string, valid = isHttpUrl, rule = "an http(s) URL") => {
     const v = get(name);
     if (v && !valid(v)) issues.push(`${name} must be ${rule}`);
