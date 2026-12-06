@@ -619,7 +619,9 @@ export function AgentIntelligenceWorkspace() {
   const messages = threadsByKey[threadKey] ?? model.initialMessages;
 
   const hederaLoading =
-    !model.isDemo && (server.status === "loading" || model.hederaStatus === "loading");
+    !model.isDemo &&
+    (server.status === "loading" ||
+      (server.status === "ready" && (server.isRefreshing || model.hederaStatus === "loading")));
   const usdcDisplay = hederaLoading
     ? "Updating..."
     : model.availableSettlementUsdcMicro !== null

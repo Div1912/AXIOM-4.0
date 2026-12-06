@@ -238,6 +238,19 @@ export async function refreshWorkspaceBalances(
  * Deterministic BigInt treasury summary from authoritative persisted records.
  * Never double counts allocations against obligations or inflates Hedera liquidity with Unichain assets.
  */
+const ISO_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function toJsonRecord<T>(row: Record<string, unknown>): T {
+  return toRecord<T>(
+    Object.fromEntries(
+      Object.entries(row).map(([k, v]) => [
+        k,
+        typeof v === "string" && ISO_TS_RE.test(v) ? new Date(v).toISOString() : v,
+      ])
+    )
+  );
+}
+
 export async function buildWorkspaceTreasurySummary(
   db: Database,
   userId: string,
@@ -250,46 +263,68 @@ export async function buildWorkspaceTreasurySummary(
 
   return transaction(db, userId, async (tx) => {
     await requireRole(tx, userId, workspaceId, ALL_MEMBERS);
-    const wsRow = (await tx.query<Row>("select * from workspaces where id = $1", [workspaceId])).rows[0];
-    if (!wsRow) throw new StoreError("not_found", "Workspace not found.");
-    const workspace = toRecord<WorkspaceRecord>(wsRow);
+    const bundleRow = (
+      await tx.query<{
+        workspace: Row | null;
+        policy: Row | null;
+        wallets: Row[];
+        assets: Row[];
+        snapshots: Row[];
+        allocations: Row[];
+        obligations: Row[];
+        objectives: Row[];
+      }>(
+        `select
+           (select to_jsonb(w) from workspaces w where w.id = $1) as workspace,
+           (select to_jsonb(p) || jsonb_build_object(
+              'max_per_operation_usdc', p.max_per_operation_usdc::text,
+              'max_daily_spend_usdc', p.max_daily_spend_usdc::text,
+              'max_capital_expenditure_usdc', p.max_capital_expenditure_usdc::text,
+              'max_execution_cost_usdc', p.max_execution_cost_usdc::text,
+              'max_intelligence_budget_usdc', p.max_intelligence_budget_usdc::text,
+              'min_treasury_reserve_usdc', p.min_treasury_reserve_usdc::text
+            ) from financial_policies p where p.workspace_id = $1 order by p.version desc limit 1) as policy,
+           coalesce((select jsonb_agg(to_jsonb(wl) order by (wl.role = 'settlement') desc, wl.created_at asc) from wallets wl where wl.workspace_id = $1), '[]'::jsonb) as wallets,
+           coalesce((select jsonb_agg(to_jsonb(a) order by a.network, a.symbol) from assets a), '[]'::jsonb) as assets,
+           coalesce((select jsonb_agg(to_jsonb(s) || jsonb_build_object('amount', s.amount::text, 'valuation_usd', s.valuation_usd::text)) from (
+             select distinct on (wallet_id, asset_id) * from asset_snapshots where workspace_id = $1 order by wallet_id, asset_id, observed_at desc
+           ) s), '[]'::jsonb) as snapshots,
+           coalesce((select jsonb_agg(to_jsonb(ca) || jsonb_build_object('amount', ca.amount::text) order by ca.created_at) from capital_allocations ca where ca.workspace_id = $1 and ca.state in ('reserved', 'committed', 'in_flight', 'finalized')), '[]'::jsonb) as allocations,
+           coalesce((select jsonb_agg(to_jsonb(ob) || jsonb_build_object('amount', ob.amount::text) order by ob.deadline asc, ob.created_at desc) from obligations ob where ob.workspace_id = $1), '[]'::jsonb) as obligations,
+           coalesce((select jsonb_agg(to_jsonb(oj) || jsonb_build_object(
+              'target_amount', oj.target_amount::text,
+              'max_execution_cost_usdc', oj.max_execution_cost_usdc::text,
+              'max_intelligence_budget_usdc', oj.max_intelligence_budget_usdc::text,
+              'max_capital_expenditure_usdc', oj.max_capital_expenditure_usdc::text,
+              'min_treasury_reserve_usdc', oj.min_treasury_reserve_usdc::text
+            ) order by oj.deadline asc, oj.created_at desc) from objectives oj where oj.workspace_id = $1), '[]'::jsonb) as objectives`,
+        [workspaceId]
+      )
+    ).rows[0];
 
-    const policyRow = (await tx.query<Row>(
-      "select * from financial_policies where workspace_id = $1 order by version desc limit 1",
-      [workspaceId]
-    )).rows[0];
-    if (!policyRow) throw new StoreError("invalid", "Workspace financial policy missing.");
-    const policy = toRecord<FinancialPolicyRecord>(policyRow);
-
-    const wallets = (await tx.query<Row>(
-      "select * from wallets where workspace_id = $1 order by (role = 'settlement') desc, created_at asc",
-      [workspaceId]
-    )).rows.map((r) => toRecord<WalletRecord>(r));
-
-    const assetRegistry = (await tx.query<Row>("select * from assets order by network, symbol")).rows.map((r) =>
-      toRecord<{ network: NetworkId; assetId: string; symbol: string; decimals: number }>(r)
+    if (!bundleRow?.workspace) throw new StoreError("not_found", "Workspace not found.");
+    const workspace = toJsonRecord<WorkspaceRecord>(bundleRow.workspace);
+    if (!bundleRow.policy) throw new StoreError("invalid", "Workspace financial policy missing.");
+    const policy = toJsonRecord<FinancialPolicyRecord>(bundleRow.policy);
+    const wallets = (bundleRow.wallets ?? []).map((r) => toJsonRecord<WalletRecord>(r));
+    const assetRegistry = (bundleRow.assets ?? []).map((r) =>
+      toJsonRecord<{ network: NetworkId; assetId: string; symbol: string; decimals: number }>(r)
     );
-
-    const snapshots = (await tx.query<Row>(
-      `select distinct on (wallet_id, asset_id) * from asset_snapshots
-       where workspace_id = $1 order by wallet_id, asset_id, observed_at desc`,
-      [workspaceId]
-    )).rows.map((r) => toRecord<{ walletId: string; network: NetworkId; assetId: string; amount: string; valuationUsd: string | null; source: "mirror_node" | "rpc"; observedAt: string; detail?: { tokenAssociated?: unknown } | null }>(r));
-
-    const allocations = (await tx.query<Row>(
-      "select * from capital_allocations where workspace_id = $1 and state in ('reserved', 'committed', 'in_flight', 'finalized') order by created_at",
-      [workspaceId]
-    )).rows.map((r) => toRecord<CapitalAllocationRecord>(r));
-
-    const obligations = (await tx.query<Row>(
-      "select * from obligations where workspace_id = $1 order by deadline asc, created_at desc",
-      [workspaceId]
-    )).rows.map((r) => toRecord<ObligationRecord>(r));
-
-    const objectives = (await tx.query<Row>(
-      "select * from objectives where workspace_id = $1 order by deadline asc, created_at desc",
-      [workspaceId]
-    )).rows.map((r) => toRecord<ObjectiveRecord>(r));
+    const snapshots = (bundleRow.snapshots ?? []).map((r) =>
+      toJsonRecord<{
+        walletId: string;
+        network: NetworkId;
+        assetId: string;
+        amount: string;
+        valuationUsd: string | null;
+        source: "mirror_node" | "rpc";
+        observedAt: string;
+        detail?: { tokenAssociated?: unknown } | null;
+      }>(r)
+    );
+    const allocations = (bundleRow.allocations ?? []).map((r) => toJsonRecord<CapitalAllocationRecord>(r));
+    const obligations = (bundleRow.obligations ?? []).map((r) => toJsonRecord<ObligationRecord>(r));
+    const objectives = (bundleRow.objectives ?? []).map((r) => toJsonRecord<ObjectiveRecord>(r));
 
     const snapMap = new Map(snapshots.map((s) => [`${s.walletId}:${s.assetId}`, s]));
     const activeWallets = wallets.filter((w) => !w.disabledAt);

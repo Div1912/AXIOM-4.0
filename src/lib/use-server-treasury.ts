@@ -91,11 +91,23 @@ export function useServerTreasury(
         };
       }
 
+      const fetchSummaryWithRetry = async () => {
+        const first = await fetchTreasurySummary(serverId);
+        if ("error" in first && first.error.code === "unavailable") {
+          await new Promise((r) => setTimeout(r, 600));
+          return fetchTreasurySummary(serverId);
+        }
+        return first;
+      };
+
       const [sumRes, polRes, actRes] = await Promise.all([
-        fetchTreasurySummary(serverId),
+        fetchSummaryWithRetry(),
         includePolicies
           ? apiRequest<{ active: FinancialPolicyRecord | null; versions: FinancialPolicyRecord[] }>(
-              `/api/workspaces/${serverId}/policies`
+              `/api/workspaces/${serverId}/policies`,
+              undefined,
+              "GET",
+              25_000
             )
           : Promise.resolve(null),
         includeActivity ? fetchWorkspaceActivity(serverId) : Promise.resolve(null),

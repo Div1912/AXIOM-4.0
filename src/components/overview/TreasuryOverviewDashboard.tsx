@@ -157,7 +157,8 @@ export function TreasuryOverviewDashboard() {
 
   const hederaLoading =
     !model.isDemo &&
-    (server.status === "loading" || server.isRefreshing || model.hederaStatus === "loading");
+    (server.status === "loading" ||
+      (server.status === "ready" && (server.isRefreshing || model.hederaStatus === "loading")));
   const hederaUnavailable =
     !model.isDemo &&
     !hederaLoading &&

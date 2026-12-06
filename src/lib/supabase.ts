@@ -37,7 +37,9 @@ function describeTimeoutError(path: string, isRead: boolean): string {
     return "Financial intelligence request timed out waiting for external network quotes. Retry to refresh.";
   }
   if (/\/treasury(\/|$|\?)/.test(path)) {
-    return "Treasury balance read timed out waiting for Mirror Node or RPC. Retry shortly.";
+    return isRead
+      ? "Treasury workspace read timed out while waiting for the server. Retry shortly."
+      : "Treasury balance refresh timed out waiting for Mirror Node or RPC. Retry shortly.";
   }
   return isRead
     ? "Read request was interrupted before the server responded. Retry shortly."

@@ -100,7 +100,7 @@ export async function resolveServerWorkspaceId(
   if (existing) return existing;
 
   const promise = (async () => {
-    const res = await apiRequest<ServerWorkspaceEntry[]>("/api/workspaces?view=records");
+    const res = await apiRequest<ServerWorkspaceEntry[]>("/api/workspaces?view=records", undefined, "GET", 25_000);
     if (!("data" in res)) return null;
     for (const row of res.data) {
       rememberServerWorkspaceId(userId, row.id, row.id);
@@ -120,7 +120,7 @@ export const fetchTreasurySummary = (serverId: string, refresh = false) =>
     `/api/workspaces/${serverId}/treasury${refresh ? "?refresh=1" : ""}`,
     undefined,
     "GET",
-    refresh ? 30_000 : 15_000
+    30_000
   );
 
 function executeRefreshTreasuryBalances(serverId: string) {

@@ -4,8 +4,8 @@ import { cookies } from "next/headers";
 import { createServerClient } from "@supabase/ssr";
 import { isValidHederaAccountId } from "@/lib/networks";
 import { readServerConfig } from "@/lib/server/config";
-import { type Database, StoreError, getDb } from "@/lib/server/db";
-import { ensureUser, listVerifiedWallets } from "@/lib/server/store";
+import { type Database, StoreError, getDb, transaction } from "@/lib/server/db";
+import { ensureUser } from "@/lib/server/store";
 import { AUTH_COOKIE_OPTIONS } from "@/lib/supabase";
 
 export const WALLET_SESSION_COOKIE = "axiom_wallet_session";
@@ -319,20 +319,21 @@ export async function optionalUser(req: Request, dbOverride?: Database) {
 
   const db = dbOverride ?? getDb();
   if (!db) throw new StoreError("unavailable", "Database is not configured.");
-  const userId = await ensureUser(db, walletSession.ref);
-  if (userId !== walletSession.sub) return null;
 
-  // Enforce DB-backed ownership proof: the wallet must still exist in verified_wallets under RLS for this userId.
-  const wallets = await listVerifiedWallets(db, userId);
-  const proven = wallets.some(
-    (w) => w.network === walletSession.network && w.accountId === walletSession.accountId
-  );
-  if (!proven) return null;
+  // Enforce DB-backed ownership proof in one RLS-scoped roundtrip (user_id = axiom_private.current_user_id()).
+  const provenRows = await transaction(db, walletSession.sub, async (tx) => {
+    const { rows } = await tx.query<{ ok: number }>(
+      "select 1 as ok from public.verified_wallets where network = $1 and account_id = $2 limit 1",
+      [walletSession.network, walletSession.accountId]
+    );
+    return rows;
+  });
+  if (provenRows.length === 0) return null;
 
   return {
     db,
     identity: { id: walletSession.ref, email: null, provider: "hedera" } satisfies Identity,
-    userId,
+    userId: walletSession.sub,
   };
 }
 
