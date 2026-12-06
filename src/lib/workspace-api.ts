@@ -106,7 +106,8 @@ export const refreshTreasuryBalances = (serverId: string) =>
   apiRequest<{ summary: TreasurySummary; snapshotsRecorded: number; observationErrors: string[] }>(
     `/api/workspaces/${serverId}/treasury`,
     {},
-    "POST"
+    "POST",
+    35_000
   );
 
 export const fetchWorkspaceWallets = (serverId: string) =>
@@ -512,7 +513,12 @@ export const fetchWorkspaceWorldModel = (
   if (opts?.includeLiquidity === false) qs.set("liquidity", "0");
   if (opts?.cache) qs.set("cache", "1");
   const s = qs.toString();
-  return apiRequest<UnifiedFinancialWorldSnapshot>(`/api/workspaces/${serverId}/world-model${s ? `?${s}` : ""}`);
+  return apiRequest<UnifiedFinancialWorldSnapshot>(
+    `/api/workspaces/${serverId}/world-model${s ? `?${s}` : ""}`,
+    undefined,
+    "GET",
+    35_000
+  );
 };
 
 export const triggerWorkspaceWorldAction = (
@@ -525,7 +531,8 @@ export const triggerWorkspaceWorldAction = (
 ) => apiRequest<UnifiedFinancialWorldSnapshot | FinancialStateSnapshot | AdaptiveModelSnapshot | Record<string, unknown>>(
   `/api/workspaces/${serverId}/world-model`,
   body,
-  "POST"
+  "POST",
+  35_000
 );
 
 export const fetchWorkspaceSnapshotLineage = (serverId: string, snapshotId: string) =>
@@ -569,7 +576,7 @@ export const evaluateWorkspaceObjectiveIntelligence = (
     decision: FinancialDecisionRecord;
     horizon: DynamicLiquidityHorizonResult;
     persistedStrategyIds: Record<string, string>;
-  }>(`/api/workspaces/${serverId}/intelligence`, body, "POST");
+  }>(`/api/workspaces/${serverId}/intelligence`, body, "POST", 45_000);
 
 export const fetchWorkspaceDemonstrations = (serverId: string) =>
   apiRequest<Record<string, unknown>>(

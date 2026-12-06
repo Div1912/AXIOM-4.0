@@ -296,8 +296,10 @@ export function AgentIntelligenceWorkspace() {
   const availableDisplay = hederaLoading
     ? "Querying..."
     : model.availableSettlementUsdcMicro !== null
-      ? `${formatMicroUsd(model.availableSettlementUsdcMicro)} USDC`
-      : "Unavailable";
+      ? `${formatMicroUsd(model.availableSettlementUsdcMicro)} USDC${
+          model.availableNativeHbarLabel ? ` · ${model.availableNativeHbarLabel}` : ""
+        }`
+      : model.availableNativeHbarLabel ?? "Unavailable";
 
   const handleFormSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -559,6 +561,9 @@ export function AgentIntelligenceWorkspace() {
                   <strong className={hederaFailed ? "text-[var(--axiom-danger)]" : "text-white"}>
                     {availableDisplay}
                   </strong>
+                  {model.availableSettlementUsdcMicro === ZERO &&
+                    (model.availableHederaHbarTinybars ?? ZERO) > ZERO &&
+                    " (HBAR held natively; swappable to USDC via SaucerSwap V1)"}
                   {model.externalUnichainUsdcMicro !== null &&
                     ` · External Unichain sourcing: ${formatMicroUsd(model.externalUnichainUsdcMicro)} (not counted toward Hedera completion)`}
                 </p>

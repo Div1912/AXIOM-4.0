@@ -248,6 +248,13 @@ export async function buildUnifiedFinancialWorldModel(
     : state.objectives[0] ?? null;
 
   const includeLiquidity = options.includeLiquidity ?? true;
+  const cacheKey = `${validWorkspaceId}:${targetObjective?.id ?? "workspace"}:${state.revisionHash}:${includeLiquidity ? "liq" : "noliq"}`;
+  if (options.useCache && !options.persistSnapshot) {
+    const hit = snapshotCache.get(cacheKey);
+    if (hit && hit.expiresAtMs > nowMs && hit.snapshot.freshness.overall === "fresh") {
+      return { snapshot: hit.snapshot, digitalTwinInputs: hit.digitalTwinInputs };
+    }
+  }
 
   // Evaluate independent domains in parallel (each manages its own short read tx / external reads cleanly).
   const [liquidity, evidence, adaptive] = await Promise.all([
@@ -311,14 +318,6 @@ export async function buildUnifiedFinancialWorldModel(
   }
 
   const freshness = deriveStaleDomains(state, liquidity, temporal, evidence, nowMs, maxFreshnessMs);
-
-  const cacheKey = `${validWorkspaceId}:${targetObjective?.id ?? "workspace"}:${state.revisionHash}:${includeLiquidity ? "liq" : "noliq"}`;
-  if (options.useCache && !options.persistSnapshot && freshness.overall === "fresh") {
-    const hit = snapshotCache.get(cacheKey);
-    if (hit && hit.expiresAtMs > nowMs && hit.snapshot.freshness.overall === "fresh") {
-      return { snapshot: hit.snapshot, digitalTwinInputs: hit.digitalTwinInputs };
-    }
-  }
 
   const dependencies = buildDependencyEdges(state, evidence, adaptive, risk);
   const limitations = Array.from(

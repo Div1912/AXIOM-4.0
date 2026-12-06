@@ -28,7 +28,7 @@ export const getSupabase = () => initSupabase();
 export async function apiRequest<T>(
   path: string,
   body?: unknown,
-  method: "POST" | "PATCH" | "DELETE" = "POST",
+  method: "GET" | "POST" | "PATCH" | "DELETE" = "POST",
   timeoutMs = 15_000
 ): Promise<ApiResponse<T>> {
   const controller = new AbortController();

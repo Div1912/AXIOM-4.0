@@ -153,6 +153,8 @@ export interface IntelligenceWorkspaceModel {
   hederaStatus: QueryDataStatus | "simulated";
   unichainStatus: QueryDataStatus | "not_configured" | "simulated";
   availableSettlementUsdcMicro: bigint | null;
+  availableHederaHbarTinybars?: bigint | null;
+  availableNativeHbarLabel?: string | null;
   externalUnichainUsdcMicro: bigint | null;
   objectives: FinancialObjective[];
   selectedObjective: FinancialObjective | null;
@@ -585,6 +587,8 @@ export function buildIntelligenceWorkspaceModel(params: {
       hederaStatus: "simulated",
       unichainStatus: hasUnichain ? "simulated" : "not_configured",
       availableSettlementUsdcMicro: availHederaMicro,
+      availableHederaHbarTinybars: BigInt("84250000000"),
+      availableNativeHbarLabel: "842.50 HBAR",
       externalUnichainUsdcMicro: extUnichainMicro,
       objectives,
       selectedObjective: selected,
@@ -803,12 +807,19 @@ export function buildIntelligenceWorkspaceModel(params: {
       }
     : null;
 
+  const availableNativeHbarLabel =
+    hederaInspection?.status === "ready" && hederaInspection.hbarBalance !== null
+      ? `${hederaInspection.hbarBalance} HBAR`
+      : null;
+
   return {
     isDemo: false,
     agentAvailability: "backend_unavailable",
     hederaStatus,
     unichainStatus,
     availableSettlementUsdcMicro: availHederaMicro,
+    availableHederaHbarTinybars: availHederaTinybars,
+    availableNativeHbarLabel,
     externalUnichainUsdcMicro: extUnichainMicro,
     objectives,
     selectedObjective,

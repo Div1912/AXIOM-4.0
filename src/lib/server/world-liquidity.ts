@@ -828,7 +828,7 @@ async function defaultQuoteOftBridgeMainnet(input: {
   hederaEvmAddress: string | null;
 }): Promise<OftBridgeQuoteResult> {
   const unichainRpcUrl = resolveUnichainRpcUrl("unichain-mainnet");
-  const uniClient = createPublicClient({ transport: http(unichainRpcUrl, { timeout: 10_000 }) });
+  const uniClient = createPublicClient({ transport: http(unichainRpcUrl, { timeout: 8_000, retryCount: 0 }) });
 
   const recipientEvm = (input.hederaEvmAddress ?? evmAddress(input.recipientAccountId)).toLowerCase() as `0x${string}`;
   const recipientBytes32 = padHex(recipientEvm, { size: 32 }).toLowerCase() as `0x${string}`;
@@ -899,7 +899,7 @@ async function defaultQuoteSaucerV2Mainnet(amountUsdt0Str: BaseUnits): Promise<S
   const quoterEvm = evmAddress(SAUCERSWAP_V2_MAINNET.quoterV2) as `0x${string}`;
   const cfg = readServerConfig();
   const hederaJsonRpcUrl = cfg.hedera.network === "mainnet" ? cfg.hedera.jsonRpcUrl : "https://mainnet.hashio.io/api";
-  const rpcClient = createPublicClient({ transport: http(hederaJsonRpcUrl, { timeout: 10_000 }) });
+  const rpcClient = createPublicClient({ transport: http(hederaJsonRpcUrl, { timeout: 8_000, retryCount: 0 }) });
 
   let pool: `0x${string}` | null = null;
   try {
@@ -1122,41 +1122,9 @@ async function evaluateHederaLocalCandidate(params: {
   }
 
   const blockers: string[] = [...authCheck.blockers];
-  let pool: SaucerV1PoolQuote | null = null;
-  let poolReadError: string | null = null;
 
-  try {
-    if (adapters?.saucerV1?.getPool) {
-      pool = await adapters.saucerV1.getPool({
-        network: targetNetwork as "hedera-testnet" | "hedera-mainnet",
-        tokenOut: targetAsset.assetId,
-      });
-    } else if (!adapters?.saucerV1?.quoteSwap) {
-      const livePool = await saucerV1Liquidity(hNet, targetAsset.assetId);
-      pool = {
-        available: livePool.available,
-        pool: livePool.pool,
-        reserveIn: livePool.reserveIn,
-        reserveOut: livePool.reserveOut,
-        feeBps: livePool.feeBps,
-      };
-    }
-  } catch (err) {
-    poolReadError = err instanceof Error ? err.message : "SaucerSwap V1 pool query failed.";
-    blockers.push(poolReadError);
-  }
-
-  // Destination token access check (without surprise live Mirror call when mocked adapters omit hederaAccess).
-  let recipientAccess: HederaTokenAccessResult | null = null;
-  let accessUnverified = false;
-  if (adapters?.hederaAccess?.inspectTokenAccess) {
-    try {
-      recipientAccess = await adapters.hederaAccess.inspectTokenAccess(hNet, recipientAccount, targetAsset.assetId);
-    } catch (err) {
-      accessUnverified = true;
-      blockers.push(`Destination USDC token access check failed: ${err instanceof Error ? err.message : "unavailable"}.`);
-    }
-  } else if (stateSnapshot) {
+  let cachedRecipientAccess: HederaTokenAccessResult | null = null;
+  if (!adapters?.hederaAccess?.inspectTokenAccess && stateSnapshot) {
     const destLedger = stateSnapshot.ledgers.find(
       (l) =>
         l.asset.network === targetNetwork &&
@@ -1165,23 +1133,93 @@ async function evaluateHederaLocalCandidate(params: {
         l.tokenAssociated !== null
     );
     if (destLedger) {
-      recipientAccess = { exists: true, associated: Boolean(destLedger.tokenAssociated), autoAssociation: false };
+      cachedRecipientAccess = { exists: true, associated: Boolean(destLedger.tokenAssociated), autoAssociation: false };
     }
   }
 
-  if (!recipientAccess && !accessUnverified) {
-    if (!hasMockedAdapters) {
+  const [poolOutcome, accessOutcome] = await Promise.all([
+    (async (): Promise<{ pool: SaucerV1PoolQuote | null; poolReadError: string | null }> => {
       try {
-        recipientAccess = await hederaInspectTokenAccess(hNet, recipientAccount, targetAsset.assetId);
+        if (adapters?.saucerV1?.getPool) {
+          return {
+            pool: await adapters.saucerV1.getPool({
+              network: targetNetwork as "hedera-testnet" | "hedera-mainnet",
+              tokenOut: targetAsset.assetId,
+            }),
+            poolReadError: null,
+          };
+        }
+        if (!adapters?.saucerV1?.quoteSwap) {
+          const livePool = await saucerV1Liquidity(hNet, targetAsset.assetId);
+          return {
+            pool: {
+              available: livePool.available,
+              pool: livePool.pool,
+              reserveIn: livePool.reserveIn,
+              reserveOut: livePool.reserveOut,
+              feeBps: livePool.feeBps,
+            },
+            poolReadError: null,
+          };
+        }
+        return { pool: null, poolReadError: null };
       } catch (err) {
-        accessUnverified = true;
-        blockers.push(`Destination USDC token access check failed: ${err instanceof Error ? err.message : "unavailable"}.`);
+        return {
+          pool: null,
+          poolReadError: err instanceof Error ? err.message : "SaucerSwap V1 pool query failed.",
+        };
       }
-    } else {
-      accessUnverified = true;
-      blockers.push("Destination Hedera USDC token association was not verified by adapters or stateSnapshot.");
-    }
-  }
+    })(),
+    (async (): Promise<{
+      recipientAccess: HederaTokenAccessResult | null;
+      accessUnverified: boolean;
+      errorMsg: string | null;
+    }> => {
+      if (adapters?.hederaAccess?.inspectTokenAccess) {
+        try {
+          return {
+            recipientAccess: await adapters.hederaAccess.inspectTokenAccess(hNet, recipientAccount, targetAsset.assetId),
+            accessUnverified: false,
+            errorMsg: null,
+          };
+        } catch (err) {
+          return {
+            recipientAccess: null,
+            accessUnverified: true,
+            errorMsg: `Destination USDC token access check failed: ${err instanceof Error ? err.message : "unavailable"}.`,
+          };
+        }
+      }
+      if (cachedRecipientAccess) {
+        return { recipientAccess: cachedRecipientAccess, accessUnverified: false, errorMsg: null };
+      }
+      if (!hasMockedAdapters) {
+        try {
+          return {
+            recipientAccess: await hederaInspectTokenAccess(hNet, recipientAccount, targetAsset.assetId),
+            accessUnverified: false,
+            errorMsg: null,
+          };
+        } catch (err) {
+          return {
+            recipientAccess: null,
+            accessUnverified: true,
+            errorMsg: `Destination USDC token access check failed: ${err instanceof Error ? err.message : "unavailable"}.`,
+          };
+        }
+      }
+      return {
+        recipientAccess: null,
+        accessUnverified: true,
+        errorMsg: "Destination Hedera USDC token association was not verified by adapters or stateSnapshot.",
+      };
+    })(),
+  ]);
+
+  const { pool, poolReadError } = poolOutcome;
+  if (poolReadError) blockers.push(poolReadError);
+  const { recipientAccess, accessUnverified, errorMsg: accessErrorMsg } = accessOutcome;
+  if (accessErrorMsg) blockers.push(accessErrorMsg);
 
   const associationSatisfied = Boolean(
     recipientAccess && recipientAccess.exists && (recipientAccess.associated || recipientAccess.autoAssociation)
