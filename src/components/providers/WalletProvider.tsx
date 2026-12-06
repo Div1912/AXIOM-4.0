@@ -11,7 +11,7 @@ import {
 } from "react";
 import type { EthereumWallet, SupabaseClient } from "@supabase/supabase-js";
 import { getEvmChainLabel } from "@/lib/networks";
-import { apiRequest, getSupabase } from "@/lib/supabase";
+import { apiRequest, getSupabase, initSupabase } from "@/lib/supabase";
 import {
   connectEvmProvider,
   connectWalletConnectEvm,
@@ -84,19 +84,55 @@ interface AuthState {
 }
 type AuthAction = (supabase: SupabaseClient) => Promise<{ error: { message: string } | null }>;
 
+interface PublicAuthConfig {
+  configured: boolean;
+  url: string | null;
+  publishableKey: string | null;
+  missingVars: string[];
+  databaseConfigured: boolean;
+  walletConnectConfigured: boolean;
+}
+
 /**
  * Session state comes from the server (/api/auth/session verifies the JWT), not from the browser cookie, and is
  * refreshed whenever Supabase reports a sign-in, sign-out or failed token refresh.
  */
 function useAuth() {
+  const [supabaseReady, setSupabaseReady] = useState<boolean>(() => Boolean(getSupabase()));
   const [auth, setAuth] = useState<AuthState>(() =>
     getSupabase()
       ? { status: "loading", session: null, message: null }
-      : { status: "unavailable", session: null, message: "Sign-in is not configured." }
+      : { status: "loading", session: null, message: null }
   );
   const lastAuthedUserRef = useRef<string | null>(null);
 
+  const ensureSupabaseConfigured = useCallback(async (): Promise<SupabaseClient | null> => {
+    const existing = getSupabase();
+    if (existing) {
+      return existing;
+    }
+    const cfgRes = await apiRequest<PublicAuthConfig>("/api/auth/config");
+    if ("data" in cfgRes && cfgRes.data.configured && cfgRes.data.url && cfgRes.data.publishableKey) {
+      const initialized = initSupabase(cfgRes.data.url, cfgRes.data.publishableKey);
+      if (initialized) {
+        setSupabaseReady(true);
+        return initialized;
+      }
+    }
+    const missing = "data" in cfgRes ? cfgRes.data.missingVars : ["NEXT_PUBLIC_SUPABASE_URL", "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY"];
+    const dbMissing = "data" in cfgRes && !cfgRes.data.databaseConfigured ? ["DATABASE_URL"] : [];
+    const allMissing = [...missing, ...dbMissing];
+    const msg =
+      allMissing.length > 0
+        ? `Sign-in is not configured. Missing: ${allMissing.join(", ")}.`
+        : "Sign-in is not configured.";
+    setAuth({ status: "unavailable", session: null, message: msg });
+    return null;
+  }, []);
+
   const refresh = useCallback(async () => {
+    const client = await ensureSupabaseConfigured();
+    if (!client) return;
     const res = await apiRequest<SessionData>("/api/auth/session");
     if ("data" in res) {
       const nextUid = res.data.user.userId;
@@ -117,32 +153,42 @@ function useAuth() {
         }
         return prev.status === "authenticated"
           ? { status: "expired", session: null, message: "Session expired." }
-          : { status: "signed_out", session: null, message: prev.message };
+          : { status: "signed_out", session: null, message: prev.status === "loading" ? null : prev.message };
       }
       return { status: "unavailable", session: null, message: res.error.message };
     });
-  }, []);
+  }, [ensureSupabaseConfigured]);
 
   // INITIAL_SESSION fires on subscribe, so the first server check needs no separate call.
+  // If NEXT_PUBLIC_* env vars were not inlined at build time, bootstrap public auth config dynamically.
   useEffect(() => {
     const supabase = getSupabase();
-    if (!supabase) return;
+    if (!supabase || !supabaseReady) {
+      let cancelled = false;
+      void (async () => {
+        const client = await ensureSupabaseConfigured();
+        if (cancelled || !client) return;
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }
     const sub = supabase.auth.onAuthStateChange((event) => {
       if (["INITIAL_SESSION", "SIGNED_IN", "SIGNED_OUT", "USER_UPDATED"].includes(event)) void refresh();
     });
     return () => sub.data.subscription.unsubscribe();
-  }, [refresh]);
+  }, [ensureSupabaseConfigured, refresh, supabaseReady]);
 
   const attempt = useCallback(async (action: AuthAction, success?: string) => {
-    const supabase = getSupabase();
-    if (!supabase) return setAuth((a) => ({ ...a, message: "Sign-in is not configured." }));
+    const supabase = await ensureSupabaseConfigured();
+    if (!supabase) return;
     setAuth((a) => ({ ...a, status: "authenticating", message: null }));
     const error = await action(supabase).then(
       (r) => r.error?.message,
       (e: unknown) => (e instanceof Error ? e.message : "Sign-in failed.")
     );
     if (error || success) setAuth((a) => ({ ...a, status: "signed_out", message: error ?? success ?? null }));
-  }, []);
+  }, [ensureSupabaseConfigured]);
 
   return {
     ...auth,
@@ -665,8 +711,12 @@ export function WalletProvider({ children }: { children: ReactNode }) {
           hedera: {
             ...hedera,
             verifiedOwnership: Boolean(
+              hedera.network &&
+              hedera.accountId &&
               auth.session?.wallets.some(
-                (w) => w.network === `hedera-${hedera.network}` && w.accountId === hedera.accountId
+                (w) =>
+                  w.network === `hedera-${hedera.network}` &&
+                  w.accountId.trim() === hedera.accountId?.trim()
               )
             ),
           },

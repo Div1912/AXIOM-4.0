@@ -114,6 +114,12 @@ async function reconcile(tx: Tx, workspaceId: string, found: Found[], evaluated:
   }
 }
 
+const schedulerTx = <T>(db: Database, fn: (tx: Tx) => Promise<T>): Promise<T> =>
+  transaction(db, null, async (tx) => {
+    await tx.query("select set_config('axiom.scheduler_auth', 'sweep', true)");
+    return fn(tx);
+  });
+
 /** One monitoring pass with the enabling member's current authority. Returns false when the check failed. */
 async function checkWorkspace(db: Database, workspaceId: string, userId: string) {
   try {
@@ -136,7 +142,7 @@ async function checkWorkspace(db: Database, workspaceId: string, userId: string)
     return true;
   } catch (err) {
     if (err instanceof StoreError && err.code === "forbidden") {
-      await transaction(db, null, (tx) => tx.query("select axiom_private.suspend_monitoring($1, $2)",
+      await schedulerTx(db, (tx) => tx.query("select axiom_private.suspend_monitoring($1, $2)",
         [workspaceId, "Monitoring stopped: the enabling member lost write access."]));
       return false;
     }
@@ -154,7 +160,7 @@ async function checkWorkspace(db: Database, workspaceId: string, userId: string)
  */
 export async function runSweep(db: Database, dispatchId: string | null) {
   const started = Date.now();
-  const lease = await transaction(db, null, (tx) => tx.query<{ dispatch_id: string | null }>(
+  const lease = await schedulerTx(db, (tx) => tx.query<{ dispatch_id: string | null }>(
     `update scheduler_state set lease_until = now() + make_interval(secs => $1), last_started_at = now()
      where name = 'sweep' and (lease_until is null or lease_until < now()) returning dispatch_id`, [SWEEP_LEASE_SECONDS]));
   if (!lease.rows[0]) return { skipped: true as const };
@@ -165,24 +171,24 @@ export async function runSweep(db: Database, dispatchId: string | null) {
     const tasks = await processDueTasks(db);
     const executionSweep = await sweepProductionExecutionPlans(db);
     while (checked + failures < MONITOR_BATCH && Date.now() - started < SWEEP_BUDGET_MS) {
-      const due = (await transaction(db, null, (tx) => tx.query<{ workspace_id: string; enabled_by: string }>(
+      const due = (await schedulerTx(db, (tx) => tx.query<{ workspace_id: string; enabled_by: string }>(
         "select * from axiom_private.claim_monitoring(1)"))).rows[0];
       if (!due) break;
       if (await checkWorkspace(db, due.workspace_id, due.enabled_by)) checked++;
       else failures++;
     }
-    const backlog = (await transaction(db, null, (tx) => tx.query<{ due_tasks: number; next_task_at: Date | null; next_check_at: Date | null }>(
+    const backlog = (await schedulerTx(db, (tx) => tx.query<{ due_tasks: number; next_task_at: Date | null; next_check_at: Date | null }>(
       "select * from axiom_private.sweep_backlog()"))).rows[0];
     const candidates = [backlog.due_tasks ? new Date() : null, backlog.next_task_at, backlog.next_check_at].filter((d): d is Date => Boolean(d));
     const nextEligibleAt = candidates.length ? new Date(Math.min(...candidates.map((d) => d.getTime()))) : null;
     const result = { scheduled, expired: tasks.expired, processed: tasks.processed, deferred: backlog.due_tasks, checked, failures, nextEligibleAt, executionSweep };
-    await transaction(db, null, (tx) => tx.query(
+    await schedulerTx(db, (tx) => tx.query(
       `update scheduler_state set lease_until = null, last_duration_ms = $1, tasks_processed = $2, tasks_deferred = $3, failures = $4,
          next_eligible_at = $5, last_error = $6, last_succeeded_at = case when $7 then now() else last_succeeded_at end where name = 'sweep'`,
       [Date.now() - started, tasks.processed, backlog.due_tasks, failures, nextEligibleAt, failures ? `${failures} monitoring check(s) failed.` : null, scheduled]));
     return result;
   } catch (err) {
-    await transaction(db, null, (tx) => tx.query(
+    await schedulerTx(db, (tx) => tx.query(
       "update scheduler_state set lease_until = null, last_duration_ms = $1, failures = failures + 1, last_error = 'Sweep failed.' where name = 'sweep'",
       [Date.now() - started])).catch(() => undefined);
     throw err;
@@ -194,7 +200,7 @@ export async function schedulerStatus(db: Database | null): Promise<{ status: Sc
   if (!readServerConfig().cron.secret) return { status: "disabled", detail: "CRON_SECRET is not configured.", lastSucceededAt: null };
   if (!db) return { status: "unverified", detail: "Database is not configured.", lastSucceededAt: null };
   try {
-    const s = (await transaction(db, null, (tx) => tx.query<{ last_succeeded_at: Date | null; last_dispatched_at: Date | null }>(
+    const s = (await schedulerTx(db, (tx) => tx.query<{ last_succeeded_at: Date | null; last_dispatched_at: Date | null }>(
       "select last_succeeded_at, last_dispatched_at from scheduler_state where name = 'sweep'"))).rows[0];
     const last = s?.last_succeeded_at ?? null;
     const lastSucceededAt = last?.toISOString() ?? null;

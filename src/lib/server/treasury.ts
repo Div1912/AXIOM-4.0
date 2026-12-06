@@ -11,6 +11,7 @@ import {
   type Database,
 } from "@/lib/server/db";
 import { auditRecordHash } from "@/lib/server/store";
+import { clearWorldModelCache } from "@/lib/server/world-model";
 import { fetchHederaAccountTransactions, inspectHederaAccount, type HederaTransactionFeed } from "@/lib/wallets/hedera-mirror";
 import { inspectUnichainAccount } from "@/lib/wallets/unichain-rpc";
 import type {
@@ -52,6 +53,7 @@ interface PendingSnapshot {
   valuationUsd: string | null;
   source: "mirror_node" | "rpc";
   observedAt: string;
+  detail: Record<string, unknown>;
 }
 
 /**
@@ -94,7 +96,10 @@ export async function refreshWorkspaceBalances(
           hEnv === cfg.hedera.network
             ? cfg.hedera.mirrorUrl
             : HEDERA_NETWORKS[hEnv].rpcOrMirrorUrl;
-        const insp = await inspectHederaAccount(wallet.address, hEnv, mirrorUrl);
+        const insp = await inspectHederaAccount(wallet.address, hEnv, {
+          mirrorUrlOverride: mirrorUrl,
+          forceFresh: true,
+        });
         if (insp.status !== "ready") {
           if (insp.status === "error") unavailable.add(wallet.network);
           observationErrors.push(insp.error ?? `Hedera inspection unavailable for ${wallet.address}.`);
@@ -111,6 +116,7 @@ export async function refreshWorkspaceBalances(
             valuationUsd: null,
             source: "mirror_node",
             observedAt,
+            detail: { tokenAssociated: true, associatedTokenCount: insp.associatedTokenCount },
           });
         }
         const usdcBaseUnits = insp.usdcBaseUnits;
@@ -124,6 +130,7 @@ export async function refreshWorkspaceBalances(
             valuationUsd: formatScaledDecimal(BigInt(usdcBaseUnits), 6),
             source: "mirror_node",
             observedAt,
+            detail: { tokenAssociated: insp.usdcAssociated },
           });
         }
         return;
@@ -147,6 +154,7 @@ export async function refreshWorkspaceBalances(
           valuationUsd: null,
           source: "rpc",
           observedAt,
+          detail: { tokenAssociated: true },
         });
       }
       if (insp.usdcBaseUnits && /^\d+$/.test(insp.usdcBaseUnits)) {
@@ -162,6 +170,7 @@ export async function refreshWorkspaceBalances(
           valuationUsd: formatScaledDecimal(BigInt(insp.usdcBaseUnits), 6),
           source: "rpc",
           observedAt,
+          detail: { tokenAssociated: true },
         });
       }
     })
@@ -172,9 +181,9 @@ export async function refreshWorkspaceBalances(
       await requireRole(tx, userId, workspaceId, WRITERS);
       for (const snap of pending) {
         await tx.query(
-          `insert into asset_snapshots (workspace_id, wallet_id, network, asset_id, amount, valuation_usd, source, observed_at)
-           values ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [workspaceId, snap.walletId, snap.network, snap.assetId, snap.amount, snap.valuationUsd, snap.source, snap.observedAt]
+          `insert into asset_snapshots (workspace_id, wallet_id, network, asset_id, amount, valuation_usd, source, observed_at, detail)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)`,
+          [workspaceId, snap.walletId, snap.network, snap.assetId, snap.amount, snap.valuationUsd, snap.source, snap.observedAt, JSON.stringify(snap.detail ?? {})]
         );
       }
       await tx.query(
@@ -218,6 +227,9 @@ export async function refreshWorkspaceBalances(
     });
   }
 
+  if (pending.length > 0) {
+    clearWorldModelCache(workspaceId);
+  }
   const summary = await buildWorkspaceTreasurySummary(db, userId, workspaceId, { observationErrors });
   return { summary, snapshotsRecorded: pending.length, observationErrors, unavailableNetworks: [...unavailable] };
 }
@@ -262,7 +274,7 @@ export async function buildWorkspaceTreasurySummary(
       `select distinct on (wallet_id, asset_id) * from asset_snapshots
        where workspace_id = $1 order by wallet_id, asset_id, observed_at desc`,
       [workspaceId]
-    )).rows.map((r) => toRecord<{ walletId: string; network: NetworkId; assetId: string; amount: string; valuationUsd: string | null; source: "mirror_node" | "rpc"; observedAt: string }>(r));
+    )).rows.map((r) => toRecord<{ walletId: string; network: NetworkId; assetId: string; amount: string; valuationUsd: string | null; source: "mirror_node" | "rpc"; observedAt: string; detail?: { tokenAssociated?: unknown } | null }>(r));
 
     const allocations = (await tx.query<Row>(
       "select * from capital_allocations where workspace_id = $1 and state in ('reserved', 'committed', 'in_flight', 'finalized') order by created_at",
@@ -332,6 +344,10 @@ export async function buildWorkspaceTreasurySummary(
           observedAt: snap?.observedAt ?? null,
           stale,
           availability,
+          tokenAssociated:
+            snap && typeof snap.detail?.tokenAssociated === "boolean"
+              ? snap.detail.tokenAssociated
+              : null,
           reservedAmount: resAmt.toString(),
           committedAmount: commAmt.toString(),
           inFlightAmount: infAmt.toString(),

@@ -410,11 +410,9 @@ export async function inspectErc8004Registries(input: {
     throw new StoreError("invalid", "ERC-8004 inspection network must be 'mainnet' or 'sepolia'.");
   }
 
-  let rpcUrl = ERC8004_DEFAULT_RPCS[input.network];
-  if (input.rpcUrl !== undefined) {
-    const validated = await assertExternalHttpsUrl(input.rpcUrl);
-    rpcUrl = validated.toString();
-  }
+  const rawRpcUrl = input.rpcUrl !== undefined ? input.rpcUrl : ERC8004_DEFAULT_RPCS[input.network];
+  const validatedRpc = await assertExternalHttpsUrl(rawRpcUrl);
+  const rpcUrl = validatedRpc.toString();
 
   let tokenIdStr: string | null = null;
   if (input.agentTokenId !== undefined && input.agentTokenId !== null && String(input.agentTokenId).trim() !== "") {
@@ -425,7 +423,19 @@ export async function inspectErc8004Registries(input: {
   const inspectedAt = new Date().toISOString();
 
   const client = createPublicClient({
-    transport: http(rpcUrl, { timeout: 8_000 }),
+    transport: http(rpcUrl, {
+      timeout: 8_000,
+      fetchOptions: { redirect: "manual" },
+      onFetchResponse: async (res) => {
+        if (res.status >= 300 && res.status < 400) {
+          await res.body?.cancel().catch(() => {});
+          throw new StoreError(
+            "forbidden",
+            "HTTP redirects from external ERC-8004 RPC endpoints are blocked by SSRF policy."
+          );
+        }
+      },
+    }),
   });
 
   try {
@@ -564,7 +574,14 @@ export async function inspectErc8004Registries(input: {
       reachable: true,
       error: null,
     };
-  } catch {
+  } catch (err) {
+    let cur: unknown = err;
+    for (let i = 0; i < 6 && cur && typeof cur === "object"; i++) {
+      if (cur instanceof StoreError && (cur.code === "forbidden" || cur.code === "invalid")) {
+        throw cur;
+      }
+      cur = (cur as { cause?: unknown }).cause;
+    }
     return {
       erc8004Status: "draft_erc8004_live_registry",
       standardNotice: ERC8004_STANDARD_NOTICE,

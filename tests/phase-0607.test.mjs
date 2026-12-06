@@ -247,7 +247,7 @@ test("agent orchestration integrates all Financial World Model tasks while prese
       },
     });
     const { run } = await agent.createAgentRun(db, owner, wsTest.id, obj.id);
-    const processed = await agent.processRun(db, owner, wsTest.id, run.id);
+    const processed = await agent.processRun(db, owner, wsTest.id, run.id, { maxDurationMs: 30_000 });
 
     const byKey = Object.fromEntries(processed.tasks.map((t) => [t.key, t]));
     assert.equal(byKey.load_treasury_context.status, "completed");

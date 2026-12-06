@@ -429,9 +429,17 @@ async function verifyRecordAuthenticity(
   );
 
   if (!hasFullEnvelope) {
+    const missingFields: string[] = [];
+    if (!rawPayload) missingFields.push("payload");
+    if (!schemaVersion) missingFields.push("schema_version");
+    if (!acquiredIso) missingFields.push("acquired_at");
+    if (!expiresIso) missingFields.push("expires_at");
+    if (!provenance) missingFields.push("provenance");
+    if (!evidenceType) missingFields.push("evidence_type");
+    if (!providerEns) missingFields.push("ens_name");
     return {
-      valid: true,
-      reason: "Verified recorded signature format, ENS-resolved signer match, and content_hash.",
+      valid: false,
+      reason: `Incomplete signed evidence envelope metadata (${missingFields.join(", ")}); cannot verify EIP-191 signature.`,
     };
   }
 

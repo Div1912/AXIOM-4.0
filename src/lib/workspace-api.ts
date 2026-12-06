@@ -295,18 +295,31 @@ export function toHederaInspectionFromSummary(summary: TreasurySummary): HederaA
   const usdcObs = summary.assets.find(
     (a) => a.network === net.id && a.assetId === net.usdcAsset.identifier && a.walletAddress === ws.settlementAccountId
   );
-  const ready = Boolean(hbarObs?.amount !== null || usdcObs?.amount !== null);
+  const hasHbar = hbarObs?.amount !== null && hbarObs?.amount !== undefined;
+  const hasUsdc = usdcObs?.amount !== null && usdcObs?.amount !== undefined;
+  const ready = hasHbar || hasUsdc;
+  const usdcAssociated =
+    typeof usdcObs?.tokenAssociated === "boolean"
+      ? usdcObs.tokenAssociated
+      : hasUsdc
+        ? true
+        : null;
   return {
     accountId: ws.settlementAccountId,
     network: hEnv,
     status: ready ? "ready" : (summary.calculationInputs.observationErrors.length > 0 ? "error" : "unavailable"),
     existsOnNetwork: ready ? true : null,
     evmAddress: null,
-    hbarBalance: hbarObs?.amount ? formatIntegerTokenUnits(BigInt(hbarObs.amount), 8, 4) : null,
-    usdcBalance: usdcObs?.amount ? formatIntegerTokenUnits(BigInt(usdcObs.amount), 6, 2) : null,
+    hbarBalance: hasHbar && hbarObs?.amount ? formatIntegerTokenUnits(BigInt(hbarObs.amount), 8, 4) : null,
+    usdcBalance:
+      usdcAssociated === false
+        ? null
+        : hasUsdc && usdcObs?.amount
+          ? formatIntegerTokenUnits(BigInt(usdcObs.amount), 6, 2)
+          : null,
     hbarTinybars: hbarObs?.amount ?? null,
     usdcBaseUnits: usdcObs?.amount ?? null,
-    usdcAssociated: usdcObs?.amount !== null ? true : null,
+    usdcAssociated,
     associatedTokenCount: null,
     otherTokens: [],
     fetchedAt: usdcObs?.observedAt ?? hbarObs?.observedAt ?? null,

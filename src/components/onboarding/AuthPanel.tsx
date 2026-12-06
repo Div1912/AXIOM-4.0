@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Loader2, LogOut, Mail, Wallet } from "lucide-react";
+import { Loader2, LogOut, Mail, RefreshCw, Wallet } from "lucide-react";
 import { useWallets } from "@/components/providers/WalletProvider";
 
 const BUTTON =
@@ -30,39 +30,42 @@ export function AuthPanel({ onConnectEvm }: { onConnectEvm?: () => void }) {
           <LogOut className="h-3 w-3" />
           Sign out
         </button>
+      ) : auth.status === "unavailable" ? (
+        <button type="button" disabled={busy} onClick={() => void auth.refresh()} className={BUTTON}>
+          <RefreshCw className="h-3 w-3" />
+          Retry
+        </button>
       ) : (
-        auth.status !== "unavailable" && (
-          <form
-            className="flex flex-wrap items-center gap-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void auth.signInWithEmail(email.trim());
-            }}
+        <form
+          className="flex flex-wrap items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void auth.signInWithEmail(email.trim());
+          }}
+        >
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => (wallets.evm.connected ? void auth.signInWithEvm() : onConnectEvm?.())}
+            className={BUTTON}
           >
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => (wallets.evm.connected ? void auth.signInWithEvm() : onConnectEvm?.())}
-              className={BUTTON}
-            >
-              <Wallet className="h-3 w-3" />
-              {wallets.evm.connected ? "Sign in with EVM wallet" : "Connect EVM wallet"}
-            </button>
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@company.com"
-              aria-label="Email address"
-              className="min-h-[32px] w-44 rounded-[3px] border border-white/15 bg-black/60 px-2.5 font-manrope text-[11px] text-white placeholder:text-white/40 focus:border-[#AFDDFF]/60 focus:outline-none"
-            />
-            <button type="submit" disabled={busy} className={BUTTON}>
-              <Mail className="h-3 w-3" />
-              Email link
-            </button>
-          </form>
-        )
+            <Wallet className="h-3 w-3" />
+            {wallets.evm.connected ? "Sign in with EVM wallet" : "Connect EVM wallet"}
+          </button>
+          <input
+            type="email"
+            required
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="you@company.com"
+            aria-label="Email address"
+            className="min-h-[32px] w-44 rounded-[3px] border border-white/15 bg-black/60 px-2.5 font-manrope text-[11px] text-white placeholder:text-white/40 focus:border-[#AFDDFF]/60 focus:outline-none"
+          />
+          <button type="submit" disabled={busy} className={BUTTON}>
+            <Mail className="h-3 w-3" />
+            Email link
+          </button>
+        </form>
       )}
     </div>
   );

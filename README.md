@@ -8,7 +8,7 @@ AXIOM is an autonomous DeFi treasury agent system designed to help treasury oper
 Hedera serves as the primary settlement network, Uniswap on Unichain provides access to external liquidity, ENS supports provider identity and authorization, and x402 enables economically justified information purchases.
 
 - **Project Focus:** ETHGlobal Agentic Markets — Smartest DeFi Agent
-- **Development Status:** **AXIOM 4.0 is under active development.** The application frontend (Phases 03.01–03.13) and automated CI/CD checks are implemented. Backend orchestration services, live protocol execution adapters, autonomous signing, and comparative intelligence benchmarks are planned for Phase 04 and require independent implementation and verification.
+- **Development Status:** **AXIOM 4.0 Phases 03–09 are implemented and locally verified.** Frontend surfaces, PostgreSQL/RLS persistence (`0001`–`0013`), Hedera/SaucerSwap V1/HCS live testnet integration, Financial World Model, Core Intelligence Engine, Execution/Recovery DAG, and Phase 09 security/benchmark suites are implemented. Live Unichain, x402 Facilitator, and LLM (`Config B`) paths remain fail-closed when external credentials are unset; mainnet execution is disabled.
 
 ---
 
@@ -333,17 +333,25 @@ AXIOM-4.0/
 │   │
 │   ├── proxy.ts                           Supabase session refresh before /app, /api and /auth requests
 │   └── types/
+│       ├── execution.ts                   Phase 08 DAG execution, reconciliation & recovery contracts
 │       ├── finance.ts                     Persisted financial & Web3 record contracts (mirror the schema)
+│       ├── intelligence.ts                Phase 07 planner, Digital Twin, EVSI, proof, regret & recovery contracts
 │       ├── onboarding.ts                  Shared TypeScript contracts for wallets & workspaces
 │       └── world-model.ts                 Phase 06 Financial World Model state, risk, temporal, evidence & calibration types
 │
+├── docs/                                  Phase 09 master audit report & remediation checkpoint
+│
 ├── tests/                                 Deterministic Node test suite & HTTP route checks
+│   ├── fixtures/                          Frozen unseen objectives (09.05) & 32-scenario benchmark runner/results (09.06)
 │   ├── helpers/                           register-alias.mjs & test-env.mjs (storage mocks)
 │   ├── integration/                       Real Supabase Auth, PostgreSQL concurrency & security tests (npm run test:db)
 │   ├── phase-0302.test.mjs .. 0313.test.mjs Module regression tests across Phases 03.02–03.13
 │   ├── phase-0401.test.mjs .. 0406.test.mjs Server config, PGlite persistence, auth, APIs, agent runs & monitoring tests
 │   ├── phase-0501.test.mjs .. 0508.test.mjs Hedera/SaucerSwap, Uniswap/Unichain, USDT0 OFT, ENS, x402, HCS & HCS-14/ERC-8004 tests
 │   ├── phase-0601.test.mjs .. 0607.test.mjs Phase 06 Financial World Model & scenario demonstration tests
+│   ├── phase-0701.test.mjs .. 0707.test.mjs Phase 07 Core Intelligence Engine & demonstration tests
+│   ├── phase-0801.test.mjs .. 0807.test.mjs Phase 08 Execution Coordinator, Reconciliation, Recovery & Lifecycle tests
+│   ├── phase-0901.test.mjs .. 0908.test.mjs Phase 09 security, revocation, math, adversarial/unseen, benchmark & live on-chain tests
 │   ├── unit-core.test.mjs                 Network constants, storage secret stripping & RPC mocks
 │   └── smoke-routes.mjs                   Production next start HTTP 200 verification (21 routes)
 │
@@ -392,7 +400,7 @@ Configured via [.env.example](.env.example) (all variables have safe client fall
 | `DATABASE_MIGRATION_URL` | Migrations | Server-only schema-owner connection used by `npm run db:migrate` and `npm run test:db` |
 | `DATABASE_CA_CERT` | Backend | Supabase root CA PEM (single line with `\n` escapes); TLS certificate and hostname are always verified |
 | `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Auth | Public project URL and publishable key used by Supabase Auth (never the secret or service role key) |
-| `CRON_SECRET` | Optional | Server-only secret (32+ chars) for the background sweep `POST /api/agent/process` (`Authorization: Bearer <secret>`); also stored in Supabase Vault |
+| `CRON_SECRET` | Optional | Server-only secret (32+ chars) used to sign `POST /api/agent/process` sweep dispatches via short-lived HMAC-SHA256 (`X-Axiom-Signature`, `X-Axiom-Timestamp`, `X-Axiom-Dispatch-Id`); also stored in Supabase Vault |
 | `HEDERA_AGENT_EXECUTION` / `HEDERA_OPERATOR_ID` / `HEDERA_OPERATOR_KEY` | Optional | Dedicated **testnet** agent account (`testnet` enables it; DER private key, server-only) that may sign AXIOM-authorized swaps of at most 5 HBAR; ignored on mainnet |
 | `AXIOM_APP_URL` / `AXIOM_SWEEP_SCHEDULE` | Scheduler | Deployment origin Supabase Cron calls, and the Cron schedule (default `* * * * *`); read only by `npm run db:scheduler` |
 
@@ -429,7 +437,7 @@ Server variables (`AXIOM_ENVIRONMENT`, `AUTH_SECRET`, Hedera operator, Uniswap, 
 - **Adaptive Financial World Model (06.06, [world-adaptive.ts](src/lib/server/world-adaptive.ts)):** Quarantines unverified, user-entered, simulation, unreconciled, env-mismatched, timestamp-inverted, and MAD outlier observations (`detectMadOutliers`, `z > 3.5`) into `observation_quarantine` without mutating raw logs; runs recency-weighted calibration with zero-leakage chronological 75%/25% held-out validation above `MIN_HELDOUT_TOTAL_SAMPLES = 12` (`MIN_CALIBRATION_SAMPLES = 8`), blocks degraded candidates (`rejected_degraded` when `candidateMaeOrBrier > baseline * 1.05`), and preserves exact historical version lineage (`getDecisionCalibrationLineage`).
 - **Unified Model & Scenario Demo ([world-model.ts](src/lib/server/world-model.ts)):** Assembles coherent snapshots with dependency edges, freshness-guarded short-lived caching, and a reproducible scenario demonstration (`tests/phase-0607.test.mjs`) layering a hypothetical urgent 120s deadline over live read-only protocol telemetry. Limitations: Phase 07 Core Intelligence Engines (`contextual-evidence-intelligence` optimizer, `capability-qualification-engine`, `adversarial-financial-digital-twin`, `financial-debate-and-proof-engine`, `decision-regret-engine`) remain intentionally gated as upcoming Phase 07 work.
 
-**Scheduler:** `npm run db:scheduler -- enable` stores `CRON_SECRET` and `AXIOM_APP_URL` in Supabase Vault and schedules `axiom-sweep`. That job calls `axiom_private.dispatch_sweep()`, which POSTs a dispatch ID to `/api/agent/process` via `pg_net`, plus a daily prune of Cron history. Secrets never appear in migrations or Cron commands. Set the same `CRON_SECRET` on the deployment. `npm run db:scheduler -- status` shows recent runs; `-- disable` unschedules the jobs and keeps the history. A sweep holds a 60 s lease (overlapping calls are skipped), advances due agent tasks, then checks up to 3 due workspaces within 15 s. `/api/health` reports the scheduler as `operational` only after a Cron-dispatched sweep has succeeded in the last 5 minutes; manual calls never count. Supabase grants `anon`, `authenticated` and every login role read access to `pg_net`'s request queue, which holds the bearer header until the request is sent (sub-second), and these grants are owned by `supabase_admin`, so they cannot be revoked by migration. Keep `net` out of Dashboard → API → Exposed schemas, and treat a leaked `axiom_app` credential as a leaked `CRON_SECRET`.
+**Scheduler:** `npm run db:scheduler -- enable` stores `CRON_SECRET` and `AXIOM_APP_URL` in Supabase Vault and schedules `axiom-sweep`. Since migration `0013_security_hardening.sql`, `axiom_private.dispatch_sweep()` signs each dispatch with a short-lived (`+-120s`) RFC 2104 HMAC-SHA256 signature (`X-Axiom-Dispatch-Id`, `X-Axiom-Timestamp`, `X-Axiom-Path`, `X-Axiom-Signature`) over `pg_net` instead of placing a plaintext Bearer secret in `net.http_post` headers, and `/api/agent/process` enforces atomic replay protection (`scheduler_dispatch_replay`) while rejecting static `Bearer` tokens (`401`). `npm run db:scheduler -- status` shows recent runs; `-- disable` unschedules the jobs and keeps the history. A sweep holds a 60 s lease (overlapping calls are skipped), advances due agent tasks, then checks up to 3 due workspaces within 15 s. `/api/health` reports the scheduler as `operational` only after a Cron-dispatched sweep has succeeded in the last 5 minutes; manual calls never count. Keep `net` out of Dashboard → API → Exposed schemas.
 
 Security model: every protected API verifies the Supabase session server-side (`getClaims`; writes also `getUser`, so signed-out or revoked sessions cannot change state), derives the user from it, and checks workspace membership in the same transaction. `axiom_app` cannot bypass RLS, create objects, delete rows, or change workspace ownership or roles. Every table has row-level security keyed to the workspace membership of the current user, and Supabase Data API access (`anon` / `authenticated`) is revoked, so the publishable key cannot read or write financial data.
 
@@ -468,6 +476,15 @@ Two findings came out of this:
 - **Simulation and auto-association.** The Mirror Node simulation does not model automatic token association, so unassociated recipients fail the pre-authorization simulation and are refused.
 
 Wallet-mode signing has not been tested with a real wallet.
+
+**Phase 09 native autonomous Hedera Testnet & HCS verification (`LIVE 09.08`, no `submitHook`):** executed via `AXIOM_RUN_LIVE_0908=1 node --import ./tests/helpers/register-alias.mjs --test tests/phase-0908.test.mjs` (`6/6` passed) using the native autonomous `engine.stepPlan` path with Phase D atomic finalization (`auditRecordId` emitted) and Mirror Node verification against operator `0.0.11746090` (total spend `45,956,921` tinybars = `0.45956921 HBAR <= 1.00 HBAR`):
+
+| Evidence | Value |
+| :--- | :--- |
+| Native Swap Tx ID | `0.0.11746090@1796543898.086434269` ([HashScan](https://hashscan.io/testnet/transaction/0.0.11746090-1796543898-086434269)) |
+| Swap Consensus & Amounts | `SUCCESS` at `1796543905.186955104`; `0.20 HBAR` (`20,000,000` tinybars) → `9,823` USDC (`0.009823 USDC`); fee `25,174,625` tinybars; plan `completed` & `objectiveCompleted: true` |
+| HCS Topic & Anchor | Topic `0.0.11756615` (seq `2`), Anchor Tx `0.0.11746090@1796543908.569917095` ([HashScan](https://hashscan.io/testnet/transaction/0.0.11746090-1796543908-569917095)), `consensusTimestamp: 1796543916.050230104`, `mirrorVerified: true` |
+| Prior Discovery Run (Agent 06) | Swap `0.0.11746090@1796531242.531230891` (`0.20 HBAR` → `9,831` USDC, [HashScan](https://hashscan.io/testnet/transaction/0.0.11746090-1796531242-531230891)), Topic Create `0.0.11746090@1796531325.405135634` ([HashScan](https://hashscan.io/testnet/transaction/0.0.11746090-1796531325-405135634)), Anchor seq `1` `0.0.11746090@1796531334.450961952` ([HashScan](https://hashscan.io/testnet/transaction/0.0.11746090-1796531334-450961952)) |
 
 ### Verification Commands
 
@@ -527,7 +544,42 @@ AXIOM 4.0 benchmarks will compare matched objectives, budgets, permissions, and 
 | **Implemented (Financial World Model, Phase 06)** | Deterministic Financial State (`world-state.ts`), Market & Executable Liquidity (`world-liquidity.ts`), Uncertainty & Scenario Risk (`world-uncertainty.ts`), Contextual Evidence (`world-evidence.ts`), Temporal Horizon & Critical Path (`world-temporal.ts`), Adaptive Calibration & Quarantine (`world-adaptive.ts`), Unified World Model & Scenario Demo (`world-model.ts`, migration `0010`) |
 | **Implemented (Core Intelligence Engine, Phase 07)** | Neuro-Symbolic Objective Interpreter & `/v1/models`-verified Anthropic client (`llm.ts`), 13-check Capability Qualification & Bounded Symbolic Pareto Strategy Planner (`intelligence-planner.ts`), Dynamic Liquidity Horizon & 7-Scenario Adversarial Digital Twin with Reverse Stress Boundaries (`intelligence-twin.ts`), Exact Rational Bayesian EVSI & Marginal Information Portfolio Optimizer (`intelligence-evidence.ts`), Challenger Debate & Independent Constraint Verifier (`intelligence-proof.ts`), Minimax/Counterfactual Decision Regret & Observation-Attributed Adaptive Calibration (`intelligence-regret.ts`), Objective-Level Recovery Engine (`intelligence-recovery.ts`), Central Decision Pipeline with Bounded Evidence Reassessment, Controlled Demonstrations A–F, and Phase 09 Benchmark Fixtures (`intelligence-engine.ts`, `/api/workspaces/[id]/intelligence`, `IntelligenceDecisionPanel.tsx`, migration `0011`; live `ANTHROPIC_API_KEY`, `X402_FACILITATOR_URL`, `UNISWAP_API_KEY`, and `HCS_TOPIC_ID` remain optional/unset in local env) |
 | **Implemented (Execution & Recovery, Phase 08)** | Multi-step DAG Execution Coordinator (`execution-coordinator.ts`), Scoped Authorization Binding, Mainnet Lock & Capital Reservation Safety (`execution-safety.ts`), Unichain -> Uniswap V3 -> USDT0 OFT -> Destination Verify -> SaucerSwap V2 Cross-Chain Coordination (`execution-cross-chain.ts`), 5-Protocol Independent Reconciliation & Historical Hedera Swap Verification `0.0.11746090@1796478490.550733161` (`execution-reconcile.ts`), Dynamic Partial-Settlement & Late-Arrival Recovery (`execution-recovery.ts`), Autonomous Lifecycle Controls & Headless Sweep (`execution-lifecycle.ts`), Central Execution Engine + Demonstrations A–G (`execution-engine.ts`, `/api/workspaces/[id]/execution-plans`, `ExecutionLifecyclePanel.tsx`, `monitoring.ts`, migration `0012`; live funded testnet broadcast & HCS write require configured `HEDERA_OPERATOR_ID`/`HEDERA_OPERATOR_KEY`/`HCS_TOPIC_ID`) |
-| **Upcoming (Phase 09)** | Empirical comparative benchmark suite & full production validation |
+| **Complete (Phase 09 Hardening, Benchmarks & Audit)** | `0013_security_hardening.sql` (HMAC-SHA256 `pg_net` dispatch, replay table, RLS sweep helper, `expire_agent_runs` isolation, `asset_snapshots.detail`, `obligations.priority`), P0–P2 security/math/Twin/Recovery remediations across `09.01`–`09.08`, expanded 32-scenario / 9-ablation benchmark (`tests/fixtures/benchmark-0906.mjs`, `tests/phase-0906.test.mjs` `8/8`), and live native Testnet/HCS verification (`tests/phase-0908.test.mjs` `6/6`) |
+
+### Phase 09 Benchmark Methodology & Results
+
+Reproducible via `node --import ./tests/helpers/register-alias.mjs tests/fixtures/benchmark-0906.mjs --write` and verified by `tests/phase-0906.test.mjs` (**`8/8` passed**).
+
+- **Pre-Fix 15-Scenario Baseline (Preserved, `benchmark-results-0906.json` v1):** `baseline_rule_bot` achieved `35.71%` goal satisfaction (`-$4,196.80` net value, `0%` disrupted recovery) vs. pre-fix `axiom_full` `42.86%` goal satisfaction (`+$12,838.35` net value, `100%` recovery, `W/T/L = 0/15/0` vs. No-Twin/No-Challenger due to upstream Twin/Planner/snapshot defects fixed in Phase 09).
+- **Post-Fix Expanded Benchmark (`benchmark-results-0906.json` v2 — `32` Scenarios, `9` Module Ablations):**
+
+| Configuration | Goal Sat. (`%`) | Overall Sat. (`%`) | Net Value Preserved (`USD`) | Deadline Comp. (`%`) | Safety Viol. (`#`) | Abstention Acc. (`%`) | Mean Regret (`USD`) | Recovery (`%`) | Mean Runtime (`ms`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `baseline_rule_bot` | `33.33%` | `28.13%` | `-$68,706.50` | `28.13%` | `11` | `84.38%` | `$5,877.57` | `0.00%` | `1.043` |
+| `axiom_no_horizon` | `96.30%` | `81.25%` | `$19,548.07` | `96.88%` | `1` | `100.00%` | `$3,119.61` | `100.00%` | `33.472` |
+| `axiom_no_qualification` | `92.59%` | `78.13%` | `$109,164.88` | `90.63%` | `3` | `96.88%` | `$319.09` | `100.00%` | `27.154` |
+| `axiom_no_twin` | `88.89%` | `75.00%` | `$111,236.77` | `90.63%` | `1` | `100.00%` | `$254.34` | `100.00%` | `19.037` |
+| `axiom_no_recovery` | `85.19%` | `71.88%` | `$99,172.11` | `84.38%` | `2` | `96.88%` | `$631.36` | `0.00%` | `20.534` |
+| `axiom_no_evidence_intel` | `96.30%` | `81.25%` | `$116,236.67` | `96.88%` | `0` | `100.00%` | `$98.09` | `100.00%` | `22.529` |
+| `axiom_no_challenger` | `92.59%` | `78.13%` | `$110,247.67` | `90.63%` | `1` | `96.88%` | `$285.25` | `100.00%` | `22.722` |
+| `axiom_no_evsi` | `96.30%` | `81.25%` | `$110,681.62` | `96.88%` | `0` | `100.00%` | `$271.69` | `100.00%` | `9.321` |
+| `axiom_no_regret` | `96.30%` | `81.25%` | `$101,196.37` | `96.88%` | `0` | `100.00%` | `$568.10` | `100.00%` | `22.026` |
+| `axiom_no_adaptive` | `92.59%` | `78.13%` | `$113,605.75` | `93.75%` | `0` | `100.00%` | `$180.31` | `100.00%` | `22.834` |
+| **`axiom_full` (AXIOM 4.0)** | **`100.00%`** | **`84.38%`** | **`$119,375.67`** | **`100.00%`** | **`0`** | **`100.00%`** | **`$0.00`** | **`100.00%`** | `21.272` |
+
+- **Paired Statistics (`axiom_full` vs. `baseline_rule_bot`, `N = 32`):** `W/T/L = 29/3/0`, mean delta `+$5,877.57`, exact sign `p = 0`, exact Wilcoxon `p = 0`, paired permutation `p = 0.00002`, 95% bootstrap CI `[+$2,959.59, +$11,179.00]`; `0` losses across all 9 module ablations (`100%` vs `33.33%` goal satisfaction, `38.9286` EVSI ROI vs `-1.0000` without EVSI).
+- **Module `09.07` (`Config B` Standard ReAct LLM):** `BLOCKED: ANTHROPIC_API_KEY not configured` (7 identical JSON-schema tools verified fail-closed without fabricated LLM runs).
+- **Compliance & Verified Limitations:** See [docs/phase-09-report.md](docs/phase-09-report.md) for the full Requirement-to-Code-to-Test Traceability Matrix against [AXIOM_4.0_Project_Proposal.docx](AXIOM_4.0_Project_Proposal.docx). Unset credentials (`ANTHROPIC_API_KEY`, `UNICHAIN_RPC_URL`, `UNISWAP_API_KEY`, `X402_FACILITATOR_URL`, `ENS_RPC_URL`, `SUPABASE_SERVICE_ROLE_KEY`) keep live external LLM/Unichain/x402/Supabase Advisor API paths fail-closed; `npm audit --omit=dev` reports `14` transitive alerts (`13` high, `1` moderate) inside Hedera/WalletConnect dependencies without a non-breaking upstream patch.
+
+### Phase 09 Final Verification Gate
+
+Verified sequentially after all final Phase 09 edits:
+- `npm run lint`: **exit `0`** (`0` errors, `32` warnings).
+- `npm run typecheck`: **exit `0`** (`next typegen && tsc --noEmit`).
+- `npm test`: **exit `0`** (**`357/357` passed**, `0` failed, `0` skipped across `phase-0302`..`0908` and `unit-core`).
+- `npm run build`: **exit `0`** (`31/31` static pages built).
+- `npm run test:db`: parallel execution of `postgres.test.mjs` + `auth.test.mjs` hit transient Supabase session-pooler contention (`17` passed, `3` pool-busy `503` failures, `2` skipped, exit `1`); executed sequentially against live Supabase (`0013_security_hardening.sql`), `postgres.test.mjs` passed **`10/10`** (exit `0`) and `auth.test.mjs` passed **`10/10` (`2` skipped: SIWE URI config & `AXIOM_LIVE_SWAP=1` unset, exit `0`)** — combined **`20/22` passed, `0` failed, `2` skipped**.
+- `npm run test:smoke`: **exit `0`** (`21` routes + `/api/health` returned HTTP `200`).
 
 ### Phase 08 Execution, Scoped Authorization & Recovery Model
 

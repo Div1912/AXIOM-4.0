@@ -375,6 +375,101 @@ function validateResumeOrStartPreconditions(ctx: LoadedPlanContext, actionLabel:
   }
 }
 
+async function getWriterApproverCountInTx(tx: Tx, workspaceId: string): Promise<number> {
+  const { rows } = await tx.query<{ cnt: number }>(
+    `select count(distinct user_id)::int as cnt
+     from workspace_members
+     where workspace_id = $1 and role in ('owner', 'approver', 'operator')`,
+    [workspaceId]
+  );
+  return Number(rows[0]?.cnt ?? 0);
+}
+
+async function validatePlanStartAuthorizationInTx(tx: Tx, ctx: LoadedPlanContext, userId: string): Promise<void> {
+  const explicitAuthIds = Array.from(
+    new Set(
+      ctx.operations
+        .map((op) => op.authorizationId)
+        .filter((id): id is string => typeof id === "string" && id.length > 0)
+    )
+  );
+  const hasMissingOpAuth = ctx.operations.some((op) => !op.authorizationId);
+  const authorizers = new Set<string>();
+
+  if (explicitAuthIds.length > 0) {
+    const { rows: authRows } = await tx.query<{
+      id: string;
+      authorized_by: string;
+      revoked_at: Date | string | null;
+      unexpired: boolean;
+    }>(
+      `select id, authorized_by, revoked_at, (expires_at > now()) as unexpired
+       from authorizations
+       where workspace_id = $1 and id = any($2::uuid[])`,
+      [ctx.plan.workspaceId, explicitAuthIds]
+    );
+    if (authRows.length !== explicitAuthIds.length) {
+      throw new StoreError("conflict", "Execution plan references a missing authorization.");
+    }
+    for (const a of authRows) {
+      if (a.revoked_at !== null) {
+        throw new StoreError("conflict", "Execution plan authorization has been revoked.");
+      }
+      if (!a.unexpired) {
+        throw new StoreError("conflict", "Execution plan authorization has expired.");
+      }
+      authorizers.add(String(a.authorized_by));
+    }
+  }
+
+  if (explicitAuthIds.length === 0 || hasMissingOpAuth) {
+    const planAuth = (
+      await tx.query<{
+        id: string;
+        authorized_by: string;
+        revoked_at: Date | string | null;
+        unexpired: boolean;
+      }>(
+        `select id, authorized_by, revoked_at, (expires_at > now()) as unexpired
+         from authorizations
+         where workspace_id = $1
+           and (plan_id = $2 or (plan_id is null and objective_id = $3 and strategy_id = $4))
+         order by created_at desc
+         limit 1`,
+        [ctx.plan.workspaceId, ctx.plan.id, ctx.plan.objectiveId, ctx.plan.strategyId]
+      )
+    ).rows[0];
+    if (!planAuth) {
+      throw new StoreError("conflict", "No active authorization exists for this execution plan.");
+    }
+    if (planAuth.revoked_at !== null) {
+      throw new StoreError("conflict", "Execution plan authorization has been revoked.");
+    }
+    if (!planAuth.unexpired) {
+      throw new StoreError("conflict", "Execution plan authorization has expired.");
+    }
+    authorizers.add(String(planAuth.authorized_by));
+  }
+
+  const writerApproverCount = await getWriterApproverCountInTx(tx, ctx.plan.workspaceId);
+  if (writerApproverCount > 1 && authorizers.size > 0 && Array.from(authorizers).every((a) => a === userId)) {
+    throw new StoreError(
+      "forbidden",
+      "Separation of duties: authorizer cannot start or execute their own authorization in a multi-member workspace."
+    );
+  }
+}
+
+async function nextAttemptNumberInTx(tx: Tx, workspaceId: string, operationId: string): Promise<number> {
+  const { rows } = await tx.query<{ next_attempt: number }>(
+    `select coalesce(max(attempt_number), 0) + 1 as next_attempt
+     from execution_submission_attempts
+     where workspace_id = $1 and operation_id = $2`,
+    [workspaceId, operationId]
+  );
+  return Number(rows[0]?.next_attempt ?? 1);
+}
+
 async function recordSubmissionAttempt(
   tx: Tx,
   input: {
@@ -453,6 +548,7 @@ export async function controlExecutionPlan(
           throw new StoreError("conflict", `Only authorized execution plans can be started (current: ${plan.status}).`);
         }
         validateResumeOrStartPreconditions(ctx, "start");
+        await validatePlanStartAuthorizationInTx(tx, ctx, userId);
 
         const { rows } = await tx.query<Row>(
           `update execution_plans
@@ -796,8 +892,13 @@ async function claimReadyOperationsInTx(
   workspaceId: string,
   planId: string,
   workerId: string,
-  limit: number
-): Promise<{ claimed: ExecutionPlanOperationRecord[]; staleSubmittingRecovered: ExecutionPlanOperationRecord[] }> {
+  limit: number,
+  separation?: { userId: string; objectiveId: string; strategyId: string; enforce: boolean }
+): Promise<{
+  claimed: ExecutionPlanOperationRecord[];
+  staleSubmittingRecovered: ExecutionPlanOperationRecord[];
+  blockedBySeparation: boolean;
+}> {
   // First, any stale 'submitting' lease whose fence expired must NEVER be auto-resubmitted; promote to reconciliation_required.
   const staleRes = await tx.query<Row>(
     `update execution_plan_operations
@@ -814,6 +915,11 @@ async function claimReadyOperationsInTx(
     [workspaceId, planId]
   );
 
+  const enforceSep = Boolean(separation?.enforce);
+  const sepUserId = separation?.userId ?? null;
+  const sepObjId = separation?.objectiveId ?? null;
+  const sepStratId = separation?.strategyId ?? null;
+
   // Claim DAG-ready operations whose dependencies are all 'confirmed' and which have never attempted broadcast.
   const claimRes = await tx.query<Row>(
     `with candidate as (
@@ -825,6 +931,26 @@ async function claimReadyOperationsInTx(
          and op.submission_count = 0
          and op.tx_reference is null
          and (op.lease_expires_at is null or op.lease_expires_at < now())
+         and (
+           not $7::boolean
+           or not exists (
+             select 1 from authorizations a
+             where a.workspace_id = $1
+               and a.id = coalesce(
+                 op.authorization_id,
+                 (
+                   select a2.id from authorizations a2
+                   where a2.workspace_id = $1
+                     and a2.revoked_at is null
+                     and a2.expires_at > now()
+                     and (a2.plan_id = op.plan_id or (a2.plan_id is null and a2.objective_id = $9::uuid and a2.strategy_id = $10::uuid))
+                   order by a2.created_at desc
+                   limit 1
+                 )
+               )
+               and a.authorized_by = $8::uuid
+           )
+         )
          and not exists (
            select 1
            from execution_plan_operations dep
@@ -844,17 +970,64 @@ async function claimReadyOperationsInTx(
      from candidate c
      where op.id = c.id
      returning op.*`,
-    [workspaceId, planId, CLAIMABLE_READY_OP_STATUSES, limit, workerId, LEASE_SECONDS]
+    [
+      workspaceId,
+      planId,
+      CLAIMABLE_READY_OP_STATUSES,
+      limit,
+      workerId,
+      LEASE_SECONDS,
+      enforceSep,
+      sepUserId,
+      sepObjId,
+      sepStratId,
+    ]
   );
+
+  let blockedBySeparation = false;
+  if (claimRes.rows.length === 0 && enforceSep && sepUserId) {
+    const { rows: sepRows } = await tx.query<{ id: string }>(
+      `select op.id
+       from execution_plan_operations op
+       where op.workspace_id = $1
+         and op.plan_id = $2
+         and op.status = any($3::text[])
+         and op.submission_count = 0
+         and op.tx_reference is null
+         and (op.lease_expires_at is null or op.lease_expires_at < now())
+         and exists (
+           select 1 from authorizations a
+           where a.workspace_id = $1
+             and a.id = coalesce(
+               op.authorization_id,
+               (
+                 select a2.id from authorizations a2
+                 where a2.workspace_id = $1
+                   and a2.revoked_at is null
+                   and a2.expires_at > now()
+                   and (a2.plan_id = op.plan_id or (a2.plan_id is null and a2.objective_id = $4::uuid and a2.strategy_id = $5::uuid))
+                 order by a2.created_at desc
+                 limit 1
+               )
+             )
+             and a.authorized_by = $6::uuid
+         )
+       limit 1`,
+      [workspaceId, planId, CLAIMABLE_READY_OP_STATUSES, sepObjId, sepStratId, sepUserId]
+    );
+    blockedBySeparation = sepRows.length > 0;
+  }
 
   return {
     claimed: claimRes.rows.map((r) => toRecord<ExecutionPlanOperationRecord>(r)),
     staleSubmittingRecovered: staleRes.rows.map((r) => toRecord<ExecutionPlanOperationRecord>(r)),
+    blockedBySeparation,
   };
 }
 
 interface SigningPrecheckResult {
   allowed: boolean;
+  separationBlocked?: boolean;
   mode: "agent" | "wallet";
   signerAccount: string;
   code?: string;
@@ -863,6 +1036,7 @@ interface SigningPrecheckResult {
 
 async function validateOperationSigningAuthority(
   tx: Tx,
+  userId: string,
   ctx: LoadedPlanContext,
   op: ExecutionPlanOperationRecord,
   hasInjectedSubmit: boolean
@@ -898,10 +1072,21 @@ async function validateOperationSigningAuthority(
     : undefined;
 
   const scopePayload = (authRow?.scope_payload as Record<string, unknown> | undefined) ?? {};
+  const bindingPayload =
+    scopePayload.binding && typeof scopePayload.binding === "object" && !Array.isArray(scopePayload.binding)
+      ? (scopePayload.binding as Record<string, unknown>)
+      : {};
+  const opSigners =
+    scopePayload.operationSigners &&
+    typeof scopePayload.operationSigners === "object" &&
+    !Array.isArray(scopePayload.operationSigners)
+      ? (scopePayload.operationSigners as Record<string, unknown>)
+      : {};
   const expectedEffects = op.expectedEffects ?? {};
   const planPayload = ctx.plan.payload ?? {};
 
   const rawMode =
+    bindingPayload.mode ??
     scopePayload.mode ??
     expectedEffects.mode ??
     planPayload.mode ??
@@ -909,7 +1094,9 @@ async function validateOperationSigningAuthority(
   const mode: "agent" | "wallet" = rawMode === "agent" ? "agent" : "wallet";
 
   const signerAccount = String(
-    scopePayload.signerAccount ??
+    bindingPayload.signerAccount ??
+      scopePayload.signerAccount ??
+      opSigners[op.id] ??
       expectedEffects.signerAccount ??
       walletRow?.address ??
       planPayload.signerAccount ??
@@ -964,6 +1151,18 @@ async function validateOperationSigningAuthority(
       signerAccount,
       code: "operation_not_authorized",
       reason: `Operation kind ${op.kind} is not included in approved authorization scope.`,
+    };
+  }
+
+  const writerApproverCount = await getWriterApproverCountInTx(tx, ctx.plan.workspaceId);
+  if (writerApproverCount > 1 && String(authRow.authorized_by) === userId) {
+    return {
+      allowed: false,
+      separationBlocked: true,
+      mode,
+      signerAccount,
+      code: "separation_of_duties_required",
+      reason: "Authorizer cannot self-execute their own authorization in a multi-member workspace.",
     };
   }
 
@@ -1402,45 +1601,97 @@ export async function stepExecutionLifecycle(
       // Transition authorized -> executing and claim ready operations inside a short TX.
       let claimedOps: ExecutionPlanOperationRecord[] = [];
       let staleRecovered: ExecutionPlanOperationRecord[] = [];
+      let separationBlocked = false;
 
       if (deps.claimReadyOps) {
-        await transaction(db, userId, async (tx) => {
+        const preClaimSepCheck = await transaction(db, userId, async (tx) => {
           const ctx = await loadPlanContext(tx, userId, validWorkspaceId, validPlanId, { lockPlan: true });
+          const writerApproverCount = await getWriterApproverCountInTx(tx, validWorkspaceId);
+          if (writerApproverCount > 1) {
+            const { rows: authRows } = await tx.query<{ authorized_by: string }>(
+              `select distinct authorized_by from authorizations
+               where workspace_id = $1 and revoked_at is null and expires_at > now()
+                 and (plan_id = $2 or (plan_id is null and objective_id = $3 and strategy_id = $4))`,
+              [validWorkspaceId, validPlanId, ctx.plan.objectiveId, ctx.plan.strategyId]
+            );
+            if (authRows.length > 0 && authRows.every((r) => String(r.authorized_by) === userId)) {
+              return { blocked: true };
+            }
+          }
           if (ctx.plan.status === "authorized") {
             await tx.query(
               "update execution_plans set status = 'executing', updated_at = now() where workspace_id = $1 and id = $2",
               [validWorkspaceId, validPlanId]
             );
+            if (["created", "investigating", "planning", "verifying", "awaiting_authorization"].includes(ctx.objective.status)) {
+              await tx.query(
+                "update objectives set status = 'executing', updated_at = now() where workspace_id = $1 and id = $2",
+                [validWorkspaceId, ctx.plan.objectiveId]
+              );
+            }
             await transitionRunStage(tx, ctx.activeRun, "execute");
           }
+          return { blocked: false };
         });
-        claimedOps = (
-          await deps.claimReadyOps({
-            db,
-            userId,
-            workspaceId: validWorkspaceId,
-            plan: preAdvanceCtx.plan,
-            workerId,
-            limit: remainingSteps,
-          })
-        ).slice(0, remainingSteps);
+        separationBlocked = preClaimSepCheck.blocked;
+        if (!separationBlocked) {
+          claimedOps = (
+            await deps.claimReadyOps({
+              db,
+              userId,
+              workspaceId: validWorkspaceId,
+              plan: preAdvanceCtx.plan,
+              workerId,
+              limit: remainingSteps,
+            })
+          ).slice(0, remainingSteps);
+        }
       } else {
         const claimResult = await transaction(db, userId, async (tx) => {
           const ctx = await loadPlanContext(tx, userId, validWorkspaceId, validPlanId, { lockPlan: true });
           if (ctx.policy.permissions?.executionPaused || ctx.plan.status === "paused") {
-            return { claimed: [], staleSubmittingRecovered: [] };
+            return { claimed: [], staleSubmittingRecovered: [], blockedBySeparation: false };
           }
-          if (ctx.plan.status === "authorized") {
+          const writerApproverCount = await getWriterApproverCountInTx(tx, validWorkspaceId);
+          const res = await claimReadyOperationsInTx(tx, validWorkspaceId, validPlanId, workerId, remainingSteps, {
+            userId,
+            objectiveId: ctx.plan.objectiveId,
+            strategyId: ctx.plan.strategyId,
+            enforce: writerApproverCount > 1,
+          });
+          if (ctx.plan.status === "authorized" && res.claimed.length > 0) {
             await tx.query(
               "update execution_plans set status = 'executing', updated_at = now() where workspace_id = $1 and id = $2",
               [validWorkspaceId, validPlanId]
             );
+            if (["created", "investigating", "planning", "verifying", "awaiting_authorization"].includes(ctx.objective.status)) {
+              await tx.query(
+                "update objectives set status = 'executing', updated_at = now() where workspace_id = $1 and id = $2",
+                [validWorkspaceId, ctx.plan.objectiveId]
+              );
+            }
             await transitionRunStage(tx, ctx.activeRun, "execute");
           }
-          return claimReadyOperationsInTx(tx, validWorkspaceId, validPlanId, workerId, remainingSteps);
+          return res;
         });
         claimedOps = claimResult.claimed;
         staleRecovered = claimResult.staleSubmittingRecovered;
+        separationBlocked = claimResult.blockedBySeparation;
+      }
+
+      if (separationBlocked && claimedOps.length === 0) {
+        await transaction(db, userId, async (tx) => {
+          const ctx = await loadPlanContext(tx, userId, validWorkspaceId, validPlanId);
+          await emitLifecycleEvent(tx, validWorkspaceId, {
+            objectiveId: ctx.plan.objectiveId,
+            run: ctx.activeRun,
+            stage: "execute",
+            eventType: "execution_blocked_by_separation_of_duties",
+            entityType: "objective",
+            entityId: ctx.plan.objectiveId,
+            detail: { planId: validPlanId, actorUserId: userId },
+          });
+        });
       }
 
       if (staleRecovered.length > 0) {
@@ -1459,6 +1710,7 @@ export async function stepExecutionLifecycle(
             return {
               ok: false as const,
               paused: true,
+              separationBlocked: false,
               mode: "wallet" as const,
               signerAccount: "",
               code: "execution_paused",
@@ -1468,6 +1720,7 @@ export async function stepExecutionLifecycle(
           }
           const signing = await validateOperationSigningAuthority(
             tx,
+            userId,
             ctx,
             claimedOp,
             Boolean(deps.submitOperation)
@@ -1476,6 +1729,7 @@ export async function stepExecutionLifecycle(
             return {
               ok: false as const,
               paused: false,
+              separationBlocked: Boolean(signing.separationBlocked),
               mode: signing.mode,
               signerAccount: signing.signerAccount,
               code: signing.code ?? "precheck_rejected",
@@ -1492,19 +1746,19 @@ export async function stepExecutionLifecycle(
         });
 
         if (!precheck.ok) {
-          await transaction(db, userId, async (tx) => {
-            if (precheck.paused) {
-              // Release lease cleanly without submitting.
+          if (precheck.paused || precheck.separationBlocked) {
+            await transaction(db, userId, async (tx) => {
+              // Release lease cleanly without submitting or blocking the operation.
               await tx.query(
                 `update execution_plan_operations
                  set lease_owner = null, lease_expires_at = null, updated_at = now()
                  where workspace_id = $1 and id = $2 and fence = $3`,
                 [validWorkspaceId, claimedOp.id, claimedOp.fence]
               );
-              return;
-            }
-            const attemptNumber = claimedOp.submissionCount + 1;
-            const intentHash = buildOperationIntentHash(precheck.ctx.plan, claimedOp, attemptNumber);
+            });
+            continue;
+          }
+          await transaction(db, userId, async (tx) => {
             await tx.query(
               `update execution_plan_operations
                set status = 'blocked', lease_owner = null, lease_expires_at = null,
@@ -1518,6 +1772,8 @@ export async function stepExecutionLifecycle(
                 JSON.stringify({ blockedCode: precheck.code, blockedReason: precheck.reason }),
               ]
             );
+            const attemptNumber = await nextAttemptNumberInTx(tx, validWorkspaceId, claimedOp.id);
+            const intentHash = buildOperationIntentHash(precheck.ctx.plan, claimedOp, attemptNumber);
             await recordSubmissionAttempt(tx, {
               workspaceId: validWorkspaceId,
               planId: validPlanId,
@@ -1565,8 +1821,6 @@ export async function stepExecutionLifecycle(
           });
           if (!safety.safe) {
             await transaction(db, userId, async (tx) => {
-              const attemptNumber = claimedOp.submissionCount + 1;
-              const intentHash = buildOperationIntentHash(precheck.ctx.plan, claimedOp, attemptNumber);
               await tx.query(
                 `update execution_plan_operations
                  set status = 'blocked', lease_owner = null, lease_expires_at = null,
@@ -1580,6 +1834,8 @@ export async function stepExecutionLifecycle(
                   JSON.stringify({ safetyCode: safety.code ?? "safety_rejected", safetyReason: safety.reason ?? "Safety check failed." }),
                 ]
               );
+              const attemptNumber = await nextAttemptNumberInTx(tx, validWorkspaceId, claimedOp.id);
+              const intentHash = buildOperationIntentHash(precheck.ctx.plan, claimedOp, attemptNumber);
               await recordSubmissionAttempt(tx, {
                 workspaceId: validWorkspaceId,
                 planId: validPlanId,
@@ -1618,9 +1874,7 @@ export async function stepExecutionLifecycle(
         }
 
         // Persist intent durably BEFORE calling external submitOperation.
-        const attemptNumber = claimedOp.submissionCount + 1;
-        const intentHash = buildOperationIntentHash(precheck.ctx.plan, claimedOp, attemptNumber);
-        const prepared = await transaction(db, userId, async (tx) => {
+        const preparedTx = await transaction(db, userId, async (tx) => {
           const freshCtx = await loadPlanContext(tx, userId, validWorkspaceId, validPlanId);
           if (freshCtx.policy.permissions?.executionPaused || freshCtx.plan.status === "paused") {
             await tx.query(
@@ -1631,6 +1885,19 @@ export async function stepExecutionLifecycle(
             );
             return null;
           }
+          const lockedOp = (
+            await tx.query<{ id: string }>(
+              `select id from execution_plan_operations
+               where workspace_id = $1 and id = $2 and fence = $3
+                 and status = any($4::text[]) and submission_count = $5
+               for update`,
+              [validWorkspaceId, claimedOp.id, claimedOp.fence, CLAIMABLE_READY_OP_STATUSES, claimedOp.submissionCount]
+            )
+          ).rows[0];
+          if (!lockedOp) return null;
+
+          const attemptNumber = await nextAttemptNumberInTx(tx, validWorkspaceId, claimedOp.id);
+          const intentHash = buildOperationIntentHash(freshCtx.plan, claimedOp, attemptNumber);
           const { rows } = await tx.query<Row>(
             `update execution_plan_operations
              set status = 'submitting',
@@ -1651,10 +1918,16 @@ export async function stepExecutionLifecycle(
               claimedOp.submissionCount,
             ]
           );
-          return rows[0] ? toRecord<ExecutionPlanOperationRecord>(rows[0]) : null;
+          if (!rows[0]) return null;
+          return {
+            op: toRecord<ExecutionPlanOperationRecord>(rows[0]),
+            attemptNumber,
+            intentHash,
+          };
         });
 
-        if (!prepared) continue;
+        if (!preparedTx) continue;
+        const { op: prepared, attemptNumber, intentHash } = preparedTx;
 
         if (!deps.submitOperation) {
           // Without an injected submit callback, leave prepared/ready state safe without pretending broadcast.
@@ -1800,9 +2073,11 @@ export async function stepExecutionLifecycle(
             const nextOpStatus: PlanOperationStatus = submitResult.recoveryRequired
               ? "reconciliation_required"
               : (submitResult.status ?? "blocked");
+            const rollbackPrecheckSubmissionCount = !submitResult.recoveryRequired;
             await tx.query(
               `update execution_plan_operations
                set status = $3,
+                   submission_count = case when $6::boolean then greatest(0, submission_count - 1) else submission_count end,
                    reconciliation_status = $4,
                    reconciliation_evidence = reconciliation_evidence || $5::jsonb,
                    lease_owner = null, lease_expires_at = null, fence = fence + 1, updated_at = now()
@@ -1813,6 +2088,7 @@ export async function stepExecutionLifecycle(
                 nextOpStatus,
                 nextOpStatus === "reconciliation_required" ? "reconciliation_required" : "failed",
                 JSON.stringify({ submitRejectedReason: submitResult.reason ?? null }),
+                rollbackPrecheckSubmissionCount,
               ]
             );
             await recordSubmissionAttempt(tx, {
@@ -1919,7 +2195,13 @@ export async function stepExecutionLifecycle(
       lockPlan: true,
       lockOps: true,
     });
-    if (TERMINAL_PLAN_STATUSES.has(ctx.plan.status)) {
+    const hasCompletionAudit =
+      typeof ctx.plan.payload?.completionAuditRecordId === "string" &&
+      ctx.objective.status === "completed";
+    if (
+      TERMINAL_PLAN_STATUSES.has(ctx.plan.status) &&
+      (ctx.plan.status !== "completed" || hasCompletionAudit)
+    ) {
       const existingAuditId =
         typeof ctx.plan.payload?.completionAuditRecordId === "string"
           ? ctx.plan.payload.completionAuditRecordId
@@ -2022,24 +2304,35 @@ export async function stepExecutionLifecycle(
     );
 
     // Record calibrated observation ONLY for executed & confirmed plan (never unexecuted counterfactuals).
-    await tx.query(
-      `insert into financial_observations
-       (workspace_id, kind, execution_id, network, asset_id, estimated_amount, observed_amount, detail, source, verification, observed_at)
-       values ($1, 'model_calibration', null, $2, $3, $4, $5, $6, 'execution_receipt', 'verified', now())`,
-      [
-        validWorkspaceId,
-        ctx.objective.network,
-        ctx.objective.assetId,
-        ctx.objective.targetAmount,
-        metrics.confirmedSettled,
-        JSON.stringify({
-          planId: ctx.plan.id,
-          confirmedOperationIds: metrics.confirmedOperationIds,
-          actualFeesUsdc: metrics.actualFeesUsdc,
-          counterfactualsExcluded: true,
-        }),
-      ]
-    );
+    const existingPlanCalibration = (
+      await tx.query<{ id: string }>(
+        `select id from financial_observations
+         where workspace_id = $1 and kind = 'model_calibration' and source = 'execution_receipt'
+           and detail->>'planId' = $2
+         limit 1`,
+        [validWorkspaceId, ctx.plan.id]
+      )
+    ).rows[0];
+    if (!existingPlanCalibration) {
+      await tx.query(
+        `insert into financial_observations
+         (workspace_id, kind, execution_id, network, asset_id, estimated_amount, observed_amount, detail, source, verification, observed_at)
+         values ($1, 'model_calibration', null, $2, $3, $4, $5, $6, 'execution_receipt', 'verified', now())`,
+        [
+          validWorkspaceId,
+          ctx.objective.network,
+          ctx.objective.assetId,
+          ctx.objective.targetAmount,
+          metrics.confirmedSettled,
+          JSON.stringify({
+            planId: ctx.plan.id,
+            confirmedOperationIds: metrics.confirmedOperationIds,
+            actualFeesUsdc: metrics.actualFeesUsdc,
+            counterfactualsExcluded: true,
+          }),
+        ]
+      );
+    }
 
     await transitionRunStage(tx, ctx.activeRun, "evaluate", {
       reason: "All plan operations confirmed and objective settled.",
@@ -2198,44 +2491,19 @@ export async function sweepActiveExecutionPlans(
   const maxPlans = Math.max(1, Math.min(options?.maxPlans ?? DEFAULT_SWEEP_PLANS, MAX_SWEEP_PLANS));
   const workerId = options?.workerId?.trim() || "background-sweep";
 
-  const { rows } = await db.query<{
-    plan_id: string;
-    workspace_id: string;
-    plan_status: ExecutionPlanStatus;
-    policy_paused: boolean;
-    actor_user_id: string | null;
-  }>(
-    `select p.id as plan_id,
-            p.workspace_id,
-            p.status as plan_status,
-            coalesce((
-              select (fp.permissions->>'executionPaused')::boolean
-              from financial_policies fp
-              where fp.workspace_id = p.workspace_id
-              order by fp.version desc limit 1
-            ), false) as policy_paused,
-            coalesce(
-              nullif(p.payload->>'actorUserId', '')::uuid,
-              nullif(p.payload->>'initiatedBy', '')::uuid,
-              (
-                select r.initiated_by
-                from agent_runs r
-                where r.workspace_id = p.workspace_id and r.objective_id = p.objective_id
-                order by r.created_at desc limit 1
-              ),
-              (
-                select wm.user_id
-                from workspace_members wm
-                where wm.workspace_id = p.workspace_id and wm.role in ('owner', 'operator')
-                order by case wm.role when 'owner' then 0 else 1 end, wm.created_at asc limit 1
-              )
-            ) as actor_user_id
-     from execution_plans p
-     where p.status = any($1::text[])
-     order by p.updated_at asc
-     limit $2`,
-    [ACTIVE_SWEEP_PLAN_STATUSES, maxPlans]
-  );
+  const { rows } = await transaction(db, null, async (tx) => {
+    await tx.query("select set_config('axiom.scheduler_auth', 'sweep', true)");
+    return tx.query<{
+      plan_id: string;
+      workspace_id: string;
+      plan_status: ExecutionPlanStatus;
+      policy_paused: boolean;
+      actor_user_id: string | null;
+    }>(
+      "select * from axiom_private.list_active_execution_plans_for_sweep($1::text[], $2::integer)",
+      [ACTIVE_SWEEP_PLAN_STATUSES, maxPlans]
+    );
+  });
 
   let plansScanned = 0;
   let opsAdvanced = 0;

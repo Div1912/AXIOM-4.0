@@ -16,12 +16,46 @@ interface MirrorAccountResponse {
 
 interface MirrorTokenRelationship {
   token_id?: string;
-  balance?: number;
+  balance?: number | string;
   decimals?: number;
 }
 
 interface MirrorAccountTokensResponse {
   tokens?: MirrorTokenRelationship[];
+  links?: {
+    next?: string | null;
+  };
+}
+
+export interface InspectHederaOptions {
+  mirrorUrlOverride?: string;
+  forceFresh?: boolean;
+}
+
+const MIRROR_FRESH_HEADERS: Record<string, string> = {
+  Accept: "application/json",
+  "Cache-Control": "no-cache, no-store, max-age=0",
+  Pragma: "no-cache",
+};
+
+function mirrorFetchInit(signal: AbortSignal, _forceFresh = true): RequestInit {
+  void _forceFresh;
+  return {
+    cache: "no-store",
+    headers: MIRROR_FRESH_HEADERS,
+    signal,
+  };
+}
+
+function parseTokenRawBalance(balance: number | string | undefined): { num: number; baseUnits: string } {
+  if (typeof balance === "string") {
+    const trimmed = balance.trim();
+    const num = Number(trimmed);
+    if (/^\d+$/.test(trimmed)) return { num: Number.isFinite(num) ? num : 0, baseUnits: trimmed };
+    return { num: Number.isFinite(num) ? num : 0, baseUnits: Number.isFinite(num) ? Math.trunc(num).toString() : "0" };
+  }
+  const num = typeof balance === "number" && Number.isFinite(balance) ? balance : 0;
+  return { num, baseUnits: Math.trunc(num).toString() };
 }
 
 function formatTinybarsToHbar(tinybars: number): string {
@@ -44,8 +78,12 @@ function formatTokenUnits(rawBalance: number, decimals: number): string {
 export async function inspectHederaAccount(
   accountId: string,
   network: HederaEnvironment,
-  mirrorUrlOverride?: string
+  mirrorOrOptions?: string | InspectHederaOptions
 ): Promise<HederaAccountInspection> {
+  const mirrorUrlOverride =
+    typeof mirrorOrOptions === "string" ? mirrorOrOptions : mirrorOrOptions?.mirrorUrlOverride;
+  const forceFresh =
+    typeof mirrorOrOptions === "string" ? true : (mirrorOrOptions?.forceFresh ?? true);
   const trimmed = accountId.trim();
   const netConfig = HEDERA_NETWORKS[network];
 
@@ -71,18 +109,16 @@ export async function inspectHederaAccount(
 
   try {
     const base = (mirrorUrlOverride ?? netConfig.rpcOrMirrorUrl).replace(/\/$/, "");
-    const [accountRes, tokensRes] = await Promise.all([
-      fetch(`${base}/api/v1/accounts/${encodeURIComponent(trimmed)}`, {
-        headers: { Accept: "application/json" },
-        signal: controller.signal,
-      }),
+    const encodedAccount = encodeURIComponent(trimmed);
+    const usdcTokenId = netConfig.usdcAsset.identifier;
+    const reqInit = mirrorFetchInit(controller.signal, forceFresh);
+    const [accountRes, usdcTokenRes, tokensRes] = await Promise.all([
+      fetch(`${base}/api/v1/accounts/${encodedAccount}`, reqInit),
       fetch(
-        `${base}/api/v1/accounts/${encodeURIComponent(trimmed)}/tokens?limit=100`,
-        {
-          headers: { Accept: "application/json" },
-          signal: controller.signal,
-        }
+        `${base}/api/v1/accounts/${encodedAccount}/tokens?token.id=${encodeURIComponent(usdcTokenId)}`,
+        reqInit
       ),
+      fetch(`${base}/api/v1/accounts/${encodedAccount}/tokens?limit=100`, reqInit),
     ]);
 
     if (accountRes.status === 404) {
@@ -123,42 +159,52 @@ export async function inspectHederaAccount(
     let associatedTokenCount: number | null = null;
     const otherTokens: HederaTokenSummary[] = [];
 
+    const listJson = tokensRes.ok
+      ? ((await tokensRes.json()) as MirrorAccountTokensResponse)
+      : null;
+    const list = listJson && Array.isArray(listJson.tokens) ? listJson.tokens : [];
     if (tokensRes.ok) {
-      const tokensJson =
-        (await tokensRes.json()) as MirrorAccountTokensResponse;
-      const list = Array.isArray(tokensJson.tokens) ? tokensJson.tokens : [];
       associatedTokenCount = list.length;
+    }
 
-      const usdcRel = list.find(
-        (t) => t.token_id === netConfig.usdcAsset.identifier
-      );
+    let usdcRel: MirrorTokenRelationship | undefined;
+    if (usdcTokenRes.ok) {
+      const usdcJson = (await usdcTokenRes.json()) as MirrorAccountTokensResponse;
+      const usdcMatches = Array.isArray(usdcJson.tokens) ? usdcJson.tokens : [];
+      usdcRel = usdcMatches.find((t) => t.token_id === usdcTokenId) ?? usdcMatches[0];
+    }
+    if (!usdcRel && tokensRes.ok) {
+      usdcRel = list.find((t) => t.token_id === usdcTokenId);
+    }
 
-      if (usdcRel) {
-        usdcAssociated = true;
-        const decimals =
-          typeof usdcRel.decimals === "number"
-            ? usdcRel.decimals
-            : netConfig.usdcAsset.decimals;
-        const rawBal = typeof usdcRel.balance === "number" ? usdcRel.balance : 0;
-        usdcBalance = formatTokenUnits(rawBal, decimals);
-        usdcBaseUnits = Math.trunc(rawBal).toString();
-      } else {
-        usdcAssociated = false;
-        usdcBalance = null;
-        usdcBaseUnits = "0";
-      }
+    if (usdcRel) {
+      // An existing token relationship with balance 0 is still associated on Hedera HTS.
+      usdcAssociated = true;
+      const decimals =
+        typeof usdcRel.decimals === "number"
+          ? usdcRel.decimals
+          : netConfig.usdcAsset.decimals;
+      const parsedBal = parseTokenRawBalance(usdcRel.balance);
+      usdcBalance = formatTokenUnits(parsedBal.num, decimals);
+      usdcBaseUnits = parsedBal.baseUnits;
+    } else if (usdcTokenRes.ok || (tokensRes.ok && !listJson?.links?.next)) {
+      usdcAssociated = false;
+      usdcBalance = null;
+      usdcBaseUnits = "0";
+    }
 
+    if (tokensRes.ok) {
       for (const t of list.slice(0, 6)) {
-        if (!t.token_id || t.token_id === netConfig.usdcAsset.identifier) {
+        if (!t.token_id || t.token_id === usdcTokenId) {
           continue;
         }
         const dec = typeof t.decimals === "number" ? t.decimals : 0;
-        const raw = typeof t.balance === "number" ? t.balance : 0;
+        const parsedOther = parseTokenRawBalance(t.balance);
         otherTokens.push({
           tokenId: t.token_id,
           symbol: t.token_id,
           decimals: dec,
-          balanceFormatted: formatTokenUnits(raw, dec),
+          balanceFormatted: formatTokenUnits(parsedOther.num, dec),
         });
       }
     }
@@ -259,7 +305,7 @@ export async function fetchHederaAccountTransactions(
       `${base}/api/v1/transactions?account.id=${encodeURIComponent(
         trimmed
       )}&limit=${limit}&order=desc`,
-      { headers: { Accept: "application/json" }, signal: controller.signal }
+      mirrorFetchInit(controller.signal, true)
     );
     if (!res.ok) {
       return {

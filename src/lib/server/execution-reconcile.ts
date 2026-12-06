@@ -2535,6 +2535,14 @@ async function evaluateObjectiveSettlementInTx(
   const destinationAccount = String(objRow.destination_account_id);
   const targetNetwork = String(objRow.network) as NetworkId;
   const targetAssetId = String(objRow.asset_id);
+  const deadlineMs =
+    objRow.deadline instanceof Date
+      ? objRow.deadline.getTime()
+      : objRow.deadline !== null && objRow.deadline !== undefined
+        ? Date.parse(String(objRow.deadline))
+        : NaN;
+  const hasValidDeadline = Number.isFinite(deadlineMs);
+  const deadlineIso = hasValidDeadline ? new Date(deadlineMs).toISOString() : null;
 
   const destWallet = (
     await tx.query<Row>(
@@ -2547,13 +2555,21 @@ async function evaluateObjectiveSettlementInTx(
 
   let snapshotBalance: BaseUnits | null = null;
   let snapshotObservedMs = 0;
+  let postDeadlineSnapshotBalance: BaseUnits | null = null;
   if (destWallet) {
     const snapRow = (
       await tx.query<Row>(
-        `select amount, observed_at from asset_snapshots
-         where workspace_id = $1 and wallet_id = $2 and network = $3 and asset_id = $4
-         order by observed_at desc, created_at desc limit 1`,
-        [workspaceId, destWallet.id, targetNetwork, targetAssetId]
+        hasValidDeadline
+          ? `select amount, observed_at from asset_snapshots
+             where workspace_id = $1 and wallet_id = $2 and network = $3 and asset_id = $4
+               and observed_at <= $5::timestamptz
+             order by observed_at desc, created_at desc limit 1`
+          : `select amount, observed_at from asset_snapshots
+             where workspace_id = $1 and wallet_id = $2 and network = $3 and asset_id = $4
+             order by observed_at desc, created_at desc limit 1`,
+        hasValidDeadline
+          ? [workspaceId, destWallet.id, targetNetwork, targetAssetId, deadlineIso]
+          : [workspaceId, destWallet.id, targetNetwork, targetAssetId]
       )
     ).rows[0];
     if (snapRow) {
@@ -2562,10 +2578,22 @@ async function evaluateObjectiveSettlementInTx(
         snapRow.observed_at instanceof Date
           ? snapRow.observed_at.getTime()
           : Date.parse(String(snapRow.observed_at));
+    } else if (hasValidDeadline) {
+      const lateSnapRow = (
+        await tx.query<Row>(
+          `select amount from asset_snapshots
+           where workspace_id = $1 and wallet_id = $2 and network = $3 and asset_id = $4
+           order by observed_at desc, created_at desc limit 1`,
+          [workspaceId, destWallet.id, targetNetwork, targetAssetId]
+        )
+      ).rows[0];
+      if (lateSnapRow) {
+        postDeadlineSnapshotBalance = parseExactBaseUnits(lateSnapRow.amount, "snapshot.amount", true);
+      }
     }
   }
 
-  // Only verified destination-settlement operations delivering targetAssetId on targetNetwork to destinationAccount count!
+  // Only verified destination-settlement operations delivering targetAssetId on targetNetwork to destinationAccount at <= deadline count!
   const planOps = (
     await tx.query<Row>(
       `select o.*
@@ -2580,6 +2608,7 @@ async function evaluateObjectiveSettlementInTx(
 
   let confirmedAcquiredByExecutions: BaseUnits = "0";
   let acquiredAfterSnapshot: BaseUnits = "0";
+  let lateSettledAmount: BaseUnits = "0";
   const countedTxRefs = new Set<string>();
   const countedOpIds = new Set<string>();
 
@@ -2603,8 +2632,13 @@ async function evaluateObjectiveSettlementInTx(
     }
     countedOpIds.add(op.id);
 
-    confirmedAcquiredByExecutions = exactAdd(confirmedAcquiredByExecutions, op.actualOutputAmount);
     const confirmedMs = op.confirmedAt ? Date.parse(op.confirmedAt) : Date.parse(op.updatedAt);
+    if (hasValidDeadline && (!Number.isFinite(confirmedMs) || confirmedMs > deadlineMs)) {
+      lateSettledAmount = exactAdd(lateSettledAmount, op.actualOutputAmount);
+      continue;
+    }
+
+    confirmedAcquiredByExecutions = exactAdd(confirmedAcquiredByExecutions, op.actualOutputAmount);
     if (snapshotBalance !== null && Number.isFinite(confirmedMs) && confirmedMs > snapshotObservedMs) {
       acquiredAfterSnapshot = exactAdd(acquiredAfterSnapshot, op.actualOutputAmount);
     }
@@ -2635,13 +2669,23 @@ async function evaluateObjectiveSettlementInTx(
     if (!amt || BigInt(amt) <= ZERO) continue;
     if (txId) countedTxRefs.add(`${targetNetwork}::${txId}`);
 
-    confirmedAcquiredByExecutions = exactAdd(confirmedAcquiredByExecutions, amt);
     const obsMs =
       row.observed_at instanceof Date ? row.observed_at.getTime() : Date.parse(String(row.observed_at));
+    if (hasValidDeadline && (!Number.isFinite(obsMs) || obsMs > deadlineMs)) {
+      lateSettledAmount = exactAdd(lateSettledAmount, amt);
+      continue;
+    }
+
+    confirmedAcquiredByExecutions = exactAdd(confirmedAcquiredByExecutions, amt);
     if (snapshotBalance !== null && Number.isFinite(obsMs) && obsMs > snapshotObservedMs) {
       acquiredAfterSnapshot = exactAdd(acquiredAfterSnapshot, amt);
     }
   }
+
+  const hasLateSettlement = BigInt(lateSettledAmount) > ZERO || postDeadlineSnapshotBalance !== null;
+  const lateNote = hasLateSettlement
+    ? ` Post-deadline settlement excluded from timely completion (lateSettledAmount=${lateSettledAmount}${postDeadlineSnapshotBalance !== null ? `, postDeadlineSnapshot=${postDeadlineSnapshotBalance}` : ""}).`
+    : "";
 
   if (snapshotBalance === null) {
     const acquiredCoversTarget = BigInt(confirmedAcquiredByExecutions) >= BigInt(targetAmount);
@@ -2652,9 +2696,9 @@ async function evaluateObjectiveSettlementInTx(
       confirmedAcquiredByExecutions,
       remainingShortfall: acquiredCoversTarget ? "0" : null,
       completed: acquiredCoversTarget,
-      detail: acquiredCoversTarget
+      detail: (acquiredCoversTarget
         ? `Confirmed destination settlement acquisitions (${confirmedAcquiredByExecutions} ${targetAssetId} at ${destinationAccount}) satisfy targetAmount ${targetAmount} (no baseline snapshot recorded).`
-        : `No confirmed balance snapshot for ${destinationAccount} (${targetNetwork} ${targetAssetId}); confirmed destination acquisitions=${confirmedAcquiredByExecutions}.`,
+        : `No confirmed balance snapshot for ${destinationAccount} (${targetNetwork} ${targetAssetId}); confirmed destination acquisitions=${confirmedAcquiredByExecutions}.`) + lateNote,
     };
   }
 
@@ -2669,9 +2713,9 @@ async function evaluateObjectiveSettlementInTx(
     confirmedAcquiredByExecutions,
     remainingShortfall,
     completed,
-    detail: completed
+    detail: (completed
       ? `Confirmed destination balance ${currentConfirmedBalance} of ${targetAssetId} at ${destinationAccount} meets targetAmount ${targetAmount} (shortfall 0).`
-      : `Confirmed destination balance ${currentConfirmedBalance} of ${targetAssetId} at ${destinationAccount} leaves remaining shortfall ${remainingShortfall} toward target ${targetAmount} (intermediate swaps/bridges/HCS excluded).`,
+      : `Confirmed destination balance ${currentConfirmedBalance} of ${targetAssetId} at ${destinationAccount} leaves remaining shortfall ${remainingShortfall} toward target ${targetAmount} (intermediate swaps/bridges/HCS excluded).`) + lateNote,
   };
 }
 
@@ -2905,20 +2949,42 @@ async function persistObservationsIdempotently(
     feeAssetId: ev?.feeAssetId ?? null,
   };
 
-  if (canAttachVerifiedExecution && op.executionId) {
+  let effectiveExecId = op.executionId;
+  let attachedExecConfirmed = canAttachVerifiedExecution;
+  if (proof.verified && !effectiveExecId) {
+    effectiveExecId = await ensureDagExecutionIdInTx(tx, workspaceId, op, observedAtIso);
+    if (effectiveExecId) {
+      attachedExecConfirmed = await ensureLegacyOperationConfirmed(
+        tx,
+        workspaceId,
+        { ...op, executionId: effectiveExecId },
+        ev?.txReference ?? op.txReference,
+        observedAtIso,
+        ev?.actualFeeAmount ?? null,
+        ev?.feeAssetId ?? null
+      );
+    }
+  }
+
+  const effectiveDetail =
+    effectiveExecId && !sharedDetail.executionId
+      ? { ...sharedDetail, executionId: effectiveExecId }
+      : sharedDetail;
+
+  if (attachedExecConfirmed && effectiveExecId) {
     if (ev?.actualOutputAmount !== null && ev?.actualOutputAmount !== undefined) {
       await insertDeduplicatedObservation(tx, {
         workspaceId,
         operationId: op.id,
         kind: "settlement_outcome",
-        executionId: op.executionId,
+        executionId: effectiveExecId,
         network: op.network,
         assetId: ev.outputAssetId ?? op.outputAssetId ?? op.inputAssetId,
         estimatedAmount: op.expectedOutputAmount,
         observedAmount: ev.actualOutputAmount,
         estimatedSeconds: null,
         observedSeconds: null,
-        detail: sharedDetail,
+        detail: effectiveDetail,
         observedAtIso,
         source,
         verification: "verified",
@@ -2930,14 +2996,14 @@ async function persistObservationsIdempotently(
         workspaceId,
         operationId: op.id,
         kind: "execution_cost",
-        executionId: op.executionId,
+        executionId: effectiveExecId,
         network: op.network,
         assetId: ev.feeAssetId,
         estimatedAmount: null,
         observedAmount: ev.actualFeeAmount,
         estimatedSeconds: null,
         observedSeconds: null,
-        detail: sharedDetail,
+        detail: effectiveDetail,
         observedAtIso,
         source,
         verification: "verified",
@@ -2955,14 +3021,14 @@ async function persistObservationsIdempotently(
         workspaceId,
         operationId: op.id,
         kind: "delivery_time",
-        executionId: op.executionId,
+        executionId: effectiveExecId,
         network: op.network,
         assetId: null,
         estimatedAmount: null,
         observedAmount: null,
         estimatedSeconds: 5,
         observedSeconds,
-        detail: sharedDetail,
+        detail: effectiveDetail,
         observedAtIso,
         source,
         verification: "verified",
@@ -2985,13 +3051,123 @@ async function persistObservationsIdempotently(
     estimatedSeconds: null,
     observedSeconds: null,
     detail: {
-      ...sharedDetail,
+      ...effectiveDetail,
       observationCategory: proof.verified ? "reconciled_outcome" : "reverted_outcome",
     },
     observedAtIso,
     source,
     verification: proof.verified ? "verified" : "unverified",
   });
+}
+
+async function ensureDagExecutionIdInTx(
+  tx: Tx,
+  workspaceId: string,
+  op: ExecutionPlanOperationRecord,
+  fallbackStartedAtIso: string
+): Promise<string | null> {
+  if (op.executionId) return op.executionId;
+
+  const existingRow = (
+    await tx.query<{ op_exec_id: string | null; plan_exec_id: string | null }>(
+      `select
+         (select execution_id from execution_plan_operations where workspace_id = $1 and id = $2) as op_exec_id,
+         (select id from executions where workspace_id = $1 and (plan_id = $3 or idempotency_key = $4) limit 1) as plan_exec_id`,
+      [workspaceId, op.id, op.planId, `plan:${op.planId}`]
+    )
+  ).rows[0];
+
+  const existingExecId = existingRow?.op_exec_id ?? existingRow?.plan_exec_id ?? null;
+  if (existingExecId) {
+    await tx.query(
+      `update execution_plan_operations
+       set execution_id = coalesce(execution_id, $3), updated_at = now()
+       where workspace_id = $1 and id = $2`,
+      [workspaceId, op.id, existingExecId]
+    );
+    return existingExecId;
+  }
+
+  const planRow = (
+    await tx.query<{
+      objective_id: string;
+      strategy_id: string;
+      decision_id: string;
+      recovery_revision: number;
+    }>(
+      `select objective_id, strategy_id, decision_id, recovery_revision
+       from execution_plans
+       where workspace_id = $1 and id = $2`,
+      [workspaceId, op.planId]
+    )
+  ).rows[0];
+  if (!planRow) return null;
+
+  const authRow = op.authorizationId
+    ? (
+        await tx.query<{ id: string; objective_id: string; strategy_id: string }>(
+          `select id, objective_id, strategy_id
+           from authorizations
+           where workspace_id = $1 and id = $2`,
+          [workspaceId, op.authorizationId]
+        )
+      ).rows[0]
+    : (
+        await tx.query<{ id: string; objective_id: string; strategy_id: string }>(
+          `select id, objective_id, strategy_id
+           from authorizations
+           where workspace_id = $1 and plan_id = $2
+           order by created_at desc
+           limit 1`,
+          [workspaceId, op.planId]
+        )
+      ).rows[0];
+
+  if (
+    !authRow ||
+    String(authRow.objective_id) !== String(planRow.objective_id) ||
+    String(authRow.strategy_id) !== String(planRow.strategy_id)
+  ) {
+    return null;
+  }
+
+  let createdExecId: string | null = null;
+  await tx.query("savepoint ensure_dag_execution");
+  try {
+    const ins = await tx.query<{ id: string }>(
+      `insert into executions (
+         workspace_id, objective_id, strategy_id, authorization_id,
+         decision_id, plan_id, recovery_revision, status, idempotency_key, started_at
+       ) values ($1, $2, $3, $4, $5, $6, $7, 'executing', $8, coalesce($9::timestamptz, now()))
+       on conflict (workspace_id, idempotency_key) do update set updated_at = now()
+       returning id`,
+      [
+        workspaceId,
+        planRow.objective_id,
+        planRow.strategy_id,
+        authRow.id,
+        planRow.decision_id,
+        op.planId,
+        planRow.recovery_revision,
+        `plan:${op.planId}`,
+        op.submittedAt ?? fallbackStartedAtIso,
+      ]
+    );
+    createdExecId = ins.rows[0]?.id ?? null;
+    await tx.query("release savepoint ensure_dag_execution");
+  } catch {
+    await tx.query("rollback to savepoint ensure_dag_execution");
+  }
+
+  if (createdExecId) {
+    await tx.query(
+      `update execution_plan_operations
+       set execution_id = coalesce(execution_id, $3), updated_at = now()
+       where workspace_id = $1 and id = $2`,
+      [workspaceId, op.id, createdExecId]
+    );
+  }
+  return createdExecId;
 }
 
 async function updatePlanSummaryInTx(
@@ -3030,11 +3206,16 @@ async function updatePlanSummaryInTx(
   const remainingShortfall =
     evalStatus.remainingShortfall ?? exactSubFloorZero(evalStatus.targetAmount, evalStatus.confirmedAcquiredByExecutions);
 
+  // Never mark execution_plans.status = 'completed' prematurely before Phase D writes final_settlement
+  // audit_records, updates objectives.status = 'completed', and triggers HCS/regret evaluation.
   let nextPlanStatus: ExecutionPlanRecord["status"] = currentPlanStatus;
-  if (evalStatus.completed && !hasReconciliationRequired && !hasInFlight) {
-    nextPlanStatus = "completed";
-  } else if (hasReconciliationRequired && ["executing", "authorized"].includes(currentPlanStatus)) {
+  if (hasReconciliationRequired && ["executing", "authorized"].includes(currentPlanStatus)) {
     nextPlanStatus = "recovering";
+  } else if (
+    ["authorized", "recovering"].includes(currentPlanStatus) &&
+    (hasInFlight || (evalStatus.completed && !hasReconciliationRequired))
+  ) {
+    nextPlanStatus = "executing";
   }
 
   await tx.query(
@@ -3463,6 +3644,16 @@ export async function reconcileOperationOutcome(
           [validWorkspaceId, lockedOp.allocationId]
         );
       } else if (decision.nextStatus === "confirmed") {
+        const finalizedExecRef =
+          execRef ??
+          (decision.proof.verified
+            ? await ensureDagExecutionIdInTx(
+                tx,
+                validWorkspaceId,
+                lockedOp,
+                confirmedTimestampIso ?? nowIso
+              )
+            : null);
         const inputSpent = bigIntOrZero(ev?.actualInputAmount ?? "0");
         const feeSpent =
           ev?.feeAssetId && ev.feeAssetId === lockedOp.inputAssetId
@@ -3477,7 +3668,7 @@ export async function reconcileOperationOutcome(
                  amount = $3,
                  updated_at = now()
              where workspace_id = $1 and id = $2 and state in ('reserved', 'committed', 'in_flight')`,
-            [validWorkspaceId, lockedOp.allocationId, totalFinalized.toString(), execRef]
+            [validWorkspaceId, lockedOp.allocationId, totalFinalized.toString(), finalizedExecRef]
           );
         } else {
           await tx.query(
@@ -3486,7 +3677,7 @@ export async function reconcileOperationOutcome(
                  execution_id = coalesce(execution_id, $3),
                  updated_at = now()
              where workspace_id = $1 and id = $2 and state in ('reserved', 'committed', 'in_flight')`,
-            [validWorkspaceId, lockedOp.allocationId, execRef]
+            [validWorkspaceId, lockedOp.allocationId, finalizedExecRef]
           );
         }
       }

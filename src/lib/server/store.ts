@@ -44,15 +44,26 @@ const read = (db: Database, userId: string | null, text: string, params: unknown
 /** Fresh observations only: an older snapshot can no longer authorize a reservation. */
 const SNAPSHOT_MAX_AGE = "5 minutes";
 
-const usdc = (value: number | undefined): string | null => {
+const usdc = (value: number | undefined, allowSubMicroToZero = false): string | null => {
   if (value === undefined) return null;
-  const units = Number.isFinite(value) ? usdcFromNumber(value) : null;
+  const units = Number.isFinite(value) ? usdcFromNumber(value, allowSubMicroToZero) : null;
   if (units === null) throw new StoreError("invalid", "USDC amounts must be non-negative decimals.");
   return units.toString();
 };
 
 /** Policy floats are rounded to the nearest USDC base unit (0.1 + 0.2 becomes exactly 300000). */
-const usdcFromNumber = (value: number) => decimalToBaseUnits(value.toFixed(6), 6);
+const usdcFromNumber = (value: number, allowSubMicroToZero = false): string | null => {
+  if (!Number.isFinite(value) || value < 0) return null;
+  const converted = decimalToBaseUnits(value.toFixed(6), 6);
+  if (converted === null) return null;
+  if (!allowSubMicroToZero && value > 0 && BigInt(converted) <= BigInt(0)) {
+    throw new StoreError(
+      "invalid",
+      "Positive USDC amounts must be at least 0.000001 USDC (1 base unit) and cannot truncate to 0."
+    );
+  }
+  return converted.toString();
+};
 
 /** Base-unit inputs must be plain digit strings (no signs, decimals or exponents). */
 const units = (value: string): string => {
@@ -506,20 +517,44 @@ export function validatePolicyInput(p: FinancialPolicy) {
   if (!Number.isFinite(p.maxPerOperationUsdc) || p.maxPerOperationUsdc <= 0) {
     throw new StoreError("invalid", "Max spending per operation must be > 0 USDC.");
   }
+  const perOpMicro = BigInt(usdc(p.maxPerOperationUsdc) ?? "0");
+  if (perOpMicro <= BigInt(0)) {
+    throw new StoreError("invalid", "Max spending per operation must be >= 0.000001 USDC.");
+  }
   if (!Number.isFinite(p.maxDailySpendUsdc) || p.maxDailySpendUsdc < p.maxPerOperationUsdc) {
     throw new StoreError("invalid", "Max daily spending must be >= max per operation.");
   }
-  if (p.maxCapitalExpenditureUsdc !== undefined && (!Number.isFinite(p.maxCapitalExpenditureUsdc) || p.maxCapitalExpenditureUsdc <= 0 || p.maxCapitalExpenditureUsdc > p.maxDailySpendUsdc)) {
-    throw new StoreError("invalid", "Max capital expenditure must be > 0 and <= max daily spend.");
+  const dailyMicro = BigInt(usdc(p.maxDailySpendUsdc) ?? "0");
+  if (dailyMicro < perOpMicro) {
+    throw new StoreError("invalid", "Max daily spending must be >= max per operation.");
   }
-  if (p.maxExecutionCostUsdc !== undefined && (!Number.isFinite(p.maxExecutionCostUsdc) || p.maxExecutionCostUsdc <= 0 || p.maxExecutionCostUsdc > p.maxPerOperationUsdc)) {
-    throw new StoreError("invalid", "Max execution cost must be > 0 and <= max per operation.");
+  if (p.maxCapitalExpenditureUsdc !== undefined) {
+    if (!Number.isFinite(p.maxCapitalExpenditureUsdc) || p.maxCapitalExpenditureUsdc <= 0 || p.maxCapitalExpenditureUsdc > p.maxDailySpendUsdc) {
+      throw new StoreError("invalid", "Max capital expenditure must be > 0 and <= max daily spend.");
+    }
+    const capExMicro = BigInt(usdc(p.maxCapitalExpenditureUsdc) ?? "0");
+    if (capExMicro <= BigInt(0) || capExMicro > dailyMicro) {
+      throw new StoreError("invalid", "Max capital expenditure must be > 0 and <= max daily spend.");
+    }
+  }
+  if (p.maxExecutionCostUsdc !== undefined) {
+    if (!Number.isFinite(p.maxExecutionCostUsdc) || p.maxExecutionCostUsdc <= 0 || p.maxExecutionCostUsdc > p.maxPerOperationUsdc) {
+      throw new StoreError("invalid", "Max execution cost must be > 0 and <= max per operation.");
+    }
+    const execMicro = BigInt(usdc(p.maxExecutionCostUsdc) ?? "0");
+    if (execMicro <= BigInt(0) || execMicro > perOpMicro) {
+      throw new StoreError("invalid", "Max execution cost must be > 0 and <= max per operation.");
+    }
   }
   if (!Number.isFinite(p.maxIntelligenceBudgetUsdc) || p.maxIntelligenceBudgetUsdc < 0) {
     throw new StoreError("invalid", "Max intelligence budget cannot be negative.");
   }
-  if (p.minTreasuryReserveUsdc !== undefined && (!Number.isFinite(p.minTreasuryReserveUsdc) || p.minTreasuryReserveUsdc < 0)) {
-    throw new StoreError("invalid", "Minimum treasury reserve cannot be negative.");
+  usdc(p.maxIntelligenceBudgetUsdc);
+  if (p.minTreasuryReserveUsdc !== undefined) {
+    if (!Number.isFinite(p.minTreasuryReserveUsdc) || p.minTreasuryReserveUsdc < 0) {
+      throw new StoreError("invalid", "Minimum treasury reserve cannot be negative.");
+    }
+    usdc(p.minTreasuryReserveUsdc);
   }
   if (p.maxSlippageBps !== undefined && (!Number.isInteger(p.maxSlippageBps) || p.maxSlippageBps < 0 || p.maxSlippageBps > 10000)) {
     throw new StoreError("invalid", "Max slippage bps must be an integer between 0 and 10000.");
@@ -532,7 +567,7 @@ export function validatePolicyInput(p: FinancialPolicy) {
   }
 }
 
-async function insertPolicy(tx: Tx, workspaceId: string, userId: string, p: FinancialPolicy, strict = false) {
+async function insertPolicy(tx: Tx, workspaceId: string, userId: string, p: FinancialPolicy, strict = true) {
   if (strict) validatePolicyInput(p);
   const permissions = {
     allowCrossChainFunding: Boolean(p.allowCrossChainFunding),
@@ -551,7 +586,7 @@ async function insertPolicy(tx: Tx, workspaceId: string, userId: string, p: Fina
      select $1, coalesce(max(version), 0) + 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
      from financial_policies where workspace_id = $1 returning *`,
     [workspaceId, usdc(p.maxPerOperationUsdc), usdc(p.maxDailySpendUsdc), usdc(p.maxCapitalExpenditureUsdc),
-      usdc(p.maxExecutionCostUsdc), usdc(p.maxIntelligenceBudgetUsdc), usdc(p.minTreasuryReserveUsdc), p.maxSlippageBps ?? null,
+      usdc(p.maxExecutionCostUsdc), usdc(p.maxIntelligenceBudgetUsdc, !strict), usdc(p.minTreasuryReserveUsdc, !strict), p.maxSlippageBps ?? null,
       p.requireHumanApproval, p.allowedExecutionNetworks, p.allowedOperations, JSON.stringify(permissions), p.boundAccountId, userId]
   );
   return toRecord<FinancialPolicyRecord>(rows[0]);
@@ -605,6 +640,7 @@ export interface ObligationInput {
   destinationAccountId: string;
   deadline: string;
   objectiveId?: string | null;
+  priority?: number;
 }
 
 export async function listObligations(
@@ -632,6 +668,10 @@ export async function createObligation(db: Database, userId: string, workspaceId
   if (!isValidHederaAccountId(input.destinationAccountId.trim())) throw new StoreError("invalid", "Destination Hedera account ID must match 0.0.x.");
   if (!(Date.parse(input.deadline) > Date.now())) throw new StoreError("invalid", "Obligation deadline must be in the future.");
   const linkedObjId = input.objectiveId ? requireUuid(input.objectiveId, "objective") : null;
+  const rawPriority = input.priority ?? 50;
+  if (!Number.isInteger(rawPriority) || rawPriority < 1 || rawPriority > 100) {
+    throw new StoreError("invalid", "Obligation priority must be an integer between 1 and 100.");
+  }
 
   return transaction(db, userId, async (tx) => {
     const ws = await requireRole(tx, userId, workspaceId, WRITERS);
@@ -641,15 +681,15 @@ export async function createObligation(db: Database, userId: string, workspaceId
       if (!obj.rows[0]) throw new StoreError("invalid", "Linked objective does not belong to this workspace.");
     }
     const { rows } = await tx.query<Row>(
-      `insert into obligations (workspace_id, network, name, asset_id, amount, destination_account_id, deadline, objective_id)
-       values ($1, $2, $3, $4, $5, $6, $7, $8) returning *`,
-      [workspaceId, ws.settlement_network, name, aid, units(input.amount), input.destinationAccountId.trim(), input.deadline, linkedObjId]
+      `insert into obligations (workspace_id, network, name, asset_id, amount, destination_account_id, deadline, objective_id, priority)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning *`,
+      [workspaceId, ws.settlement_network, name, aid, units(input.amount), input.destinationAccountId.trim(), input.deadline, linkedObjId, rawPriority]
     );
     await recordAgentEvent(tx, workspaceId, {
       objectiveId: linkedObjId,
       stage: "anticipate",
       eventType: "obligation_created",
-      detail: { obligationId: rows[0].id, name, assetId: aid, amount: units(input.amount) },
+      detail: { obligationId: rows[0].id, name, assetId: aid, amount: units(input.amount), priority: rawPriority },
     });
     return toRecord<ObligationRecord>(rows[0]);
   });
@@ -693,18 +733,22 @@ export async function updateObligation(
       const obj = await tx.query("select 1 from objectives where workspace_id = $1 and id = $2", [workspaceId, nextObjId]);
       if (!obj.rows[0]) throw new StoreError("invalid", "Linked objective does not belong to this workspace.");
     }
+    const nextPriority = patch.priority !== undefined ? patch.priority : Number(current.priority ?? 50);
+    if (!Number.isInteger(nextPriority) || nextPriority < 1 || nextPriority > 100) {
+      throw new StoreError("invalid", "Obligation priority must be an integer between 1 and 100.");
+    }
 
     const { rows } = await tx.query<Row>(
       `update obligations set name = $2, asset_id = $3, amount = $4, destination_account_id = $5,
-         deadline = $6, status = $7, objective_id = $8, updated_at = now()
+         deadline = $6, status = $7, objective_id = $8, priority = $9, updated_at = now()
        where id = $1 returning *`,
-      [id, nextName, nextAssetId, nextAmount, nextDest, nextDeadline, nextStatus, nextObjId]
+      [id, nextName, nextAssetId, nextAmount, nextDest, nextDeadline, nextStatus, nextObjId, nextPriority]
     );
     await recordAgentEvent(tx, workspaceId, {
       objectiveId: nextObjId,
       stage: "anticipate",
       eventType: nextStatus === "cancelled" ? "obligation_cancelled" : "obligation_updated",
-      detail: { obligationId: id, status: nextStatus, amount: nextAmount },
+      detail: { obligationId: id, status: nextStatus, amount: nextAmount, priority: nextPriority },
     });
     return toRecord<ObligationRecord>(rows[0]);
   });
@@ -732,6 +776,9 @@ async function validateObjectiveAgainstPolicy(
   o: ObjectiveInput,
   status: ObjectiveStatus
 ) {
+  if (!o.constraints || typeof o.constraints !== "object") {
+    throw new StoreError("invalid", "Objective constraints are required.");
+  }
   if (o.name.trim().length < 2 || o.name.trim().length > 160) {
     throw new StoreError("invalid", "Objective name must be 2 to 160 characters.");
   }
@@ -940,6 +987,36 @@ export function updateObjective(
     if (!current) throw new StoreError("not_found", "Objective not found in this workspace.");
 
     const currStatus = current.status as ObjectiveStatus;
+    const blockingPlan = (
+      await tx.query<{ id: string; status: string }>(
+        `select ep.id, ep.status
+         from execution_plans ep
+         where ep.workspace_id = $1
+           and ep.objective_id = $2
+           and (
+             ep.status in ('executing', 'recovering', 'paused')
+             or exists (
+               select 1 from execution_plan_operations op
+               where op.workspace_id = $1
+                 and op.plan_id = ep.id
+                 and (
+                   op.submission_count > 0
+                   or op.status in ('submitting', 'submitted', 'confirming', 'confirmed', 'reconciliation_required', 'failed')
+                 )
+             )
+           )
+         limit 1
+         for update of ep`,
+        [workspaceId, id]
+      )
+    ).rows[0];
+    if (blockingPlan) {
+      throw new StoreError(
+        "conflict",
+        `Cannot update objective while execution plan ${blockingPlan.id} is in status '${blockingPlan.status}' or has submitted operations.`
+      );
+    }
+
     const hasTermEdits =
       patch.name !== undefined ||
       patch.description !== undefined ||
@@ -951,11 +1028,56 @@ export function updateObjective(
       patch.amountInterpretation !== undefined ||
       patch.associatedObligationIds !== undefined;
 
+    const currConstraints = (current.constraints as Record<string, unknown>) ?? {};
+    const currAsset: SettlementAsset = current.asset_id === "HBAR" ? "HBAR" : "USDC";
+    const currentDeadlineIso =
+      current.deadline instanceof Date ? current.deadline.toISOString() : String(current.deadline);
+    const mergedInput: ObjectiveInput = {
+      name: patch.name ?? (current.name as string),
+      description: patch.description ?? (current.description as string),
+      destinationAccountId: patch.destinationAccountId ?? (current.destination_account_id as string),
+      asset: patch.asset ?? currAsset,
+      targetAmount: patch.targetAmount ?? (current.target_amount as string),
+      amountInterpretation: patch.amountInterpretation ?? ((currConstraints.amountInterpretation as "target_total_balance" | "additional_amount") ?? "target_total_balance"),
+      associatedObligationIds: patch.associatedObligationIds ?? ((currConstraints.associatedObligationIds as string[]) ?? []),
+      deadline: patch.deadline ?? currentDeadlineIso,
+      constraints: patch.constraints ?? {
+        maxExecutionCostUsdc: Number(current.max_execution_cost_usdc) / 1e6,
+        maxIntelligenceBudgetUsdc: Number(current.max_intelligence_budget_usdc) / 1e6,
+        maxCapitalExpenditureUsdc: Number(current.max_capital_expenditure_usdc) / 1e6,
+        minTreasuryReserveUsdc: Number(current.min_treasury_reserve_usdc) / 1e6,
+        maxSlippageBps: current.max_slippage_bps as number,
+        allowCrossChainFunding: Boolean(currConstraints.allowCrossChainFunding),
+        requireHumanApproval: Boolean(currConstraints.requireHumanApproval ?? true),
+        allowedFundingSources: (currConstraints.allowedFundingSources as ObjectiveConstraints["allowedFundingSources"]) ?? ["hedera_local"],
+        allowedFundingNetworks: (currConstraints.allowedFundingNetworks as ObjectiveConstraints["allowedFundingNetworks"]) ?? ["hedera"],
+        allowedFundingAssets: (currConstraints.allowedFundingAssets as ObjectiveConstraints["allowedFundingAssets"]) ?? ["USDC"],
+        executionRestrictions: String(currConstraints.executionRestrictions ?? ""),
+      },
+    };
+
     if (!hasTermEdits && patch.status && patch.status !== currStatus) {
       const allowedFrom = (Object.keys(OBJECTIVE_FLOW) as ObjectiveStatus[]).filter((s) => OBJECTIVE_FLOW[s].includes(patch.status!));
+      if (!allowedFrom.includes(currStatus)) {
+        throw new StoreError("conflict", `Objective cannot move to ${patch.status} from ${currStatus}.`);
+      }
+      let nextConstraintsJson: string | null = null;
+      if (currStatus === "draft" && patch.status === "created") {
+        const policy = await validateObjectiveAgainstPolicy(tx, workspaceId, mergedInput, "created");
+        nextConstraintsJson = JSON.stringify({
+          ...currConstraints,
+          policyId: policy.id,
+          policyVersion: policy.version,
+        });
+      }
       const { rows } = await tx.query<Row>(
-        "update objectives set status = $3, updated_at = now() where workspace_id = $1 and id = $2 and status = any($4) returning *",
-        [workspaceId, id, patch.status, allowedFrom]
+        `update objectives
+         set status = $3,
+             constraints = coalesce($5::jsonb, constraints),
+             updated_at = now()
+         where workspace_id = $1 and id = $2 and status = any($4)
+         returning *`,
+        [workspaceId, id, patch.status, allowedFrom, nextConstraintsJson]
       );
       if (!rows[0]) throw new StoreError("conflict", `Objective cannot move to ${patch.status} from ${currStatus}.`);
       const updated = toRecord<ObjectiveRecord>(rows[0]);
@@ -975,32 +1097,6 @@ export function updateObjective(
     if (["executing", "recovering", "completed", "failed", "cancelled"].includes(currStatus)) {
       throw new StoreError("conflict", `Cannot modify objective terms when status is ${currStatus}.`);
     }
-
-    const currConstraints = (current.constraints as Record<string, unknown>) ?? {};
-    const currAsset: SettlementAsset = current.asset_id === "HBAR" ? "HBAR" : "USDC";
-    const mergedInput: ObjectiveInput = {
-      name: patch.name ?? (current.name as string),
-      description: patch.description ?? (current.description as string),
-      destinationAccountId: patch.destinationAccountId ?? (current.destination_account_id as string),
-      asset: patch.asset ?? currAsset,
-      targetAmount: patch.targetAmount ?? (current.target_amount as string),
-      amountInterpretation: patch.amountInterpretation ?? ((currConstraints.amountInterpretation as "target_total_balance" | "additional_amount") ?? "target_total_balance"),
-      associatedObligationIds: patch.associatedObligationIds ?? ((currConstraints.associatedObligationIds as string[]) ?? []),
-      deadline: patch.deadline ?? (current.deadline as Date).toISOString(),
-      constraints: patch.constraints ?? {
-        maxExecutionCostUsdc: Number(current.max_execution_cost_usdc) / 1e6,
-        maxIntelligenceBudgetUsdc: Number(current.max_intelligence_budget_usdc) / 1e6,
-        maxCapitalExpenditureUsdc: Number(current.max_capital_expenditure_usdc) / 1e6,
-        minTreasuryReserveUsdc: Number(current.min_treasury_reserve_usdc) / 1e6,
-        maxSlippageBps: current.max_slippage_bps as number,
-        allowCrossChainFunding: Boolean(currConstraints.allowCrossChainFunding),
-        requireHumanApproval: Boolean(currConstraints.requireHumanApproval ?? true),
-        allowedFundingSources: (currConstraints.allowedFundingSources as ObjectiveConstraints["allowedFundingSources"]) ?? ["hedera_local"],
-        allowedFundingNetworks: (currConstraints.allowedFundingNetworks as ObjectiveConstraints["allowedFundingNetworks"]) ?? ["hedera"],
-        allowedFundingAssets: (currConstraints.allowedFundingAssets as ObjectiveConstraints["allowedFundingAssets"]) ?? ["USDC"],
-        executionRestrictions: String(currConstraints.executionRestrictions ?? ""),
-      },
-    };
 
     const nextStatus: ObjectiveStatus =
       currStatus === "draft" ? (patch.status === "created" ? "created" : "draft") : "created";
@@ -1238,6 +1334,11 @@ export function importLocalWorkspace(db: Database, userId: string, local: LocalW
   const { workspace: w } = local;
   if (w?.mode !== "wallet") return Promise.reject(new StoreError("invalid", "Demo workspaces are simulations and are not imported."));
   if (typeof w.policy !== "object" || !w.policy) return Promise.reject(new StoreError("invalid", "A financial policy is required."));
+  try {
+    validatePolicyInput(w.policy);
+  } catch (err) {
+    return Promise.reject(err);
+  }
   const mine = <T extends { workspaceId: string; mode: string; environment: string }>(items: T[] = []) =>
     items.filter((i) => i.workspaceId === w.id && i.mode === "wallet" && i.environment === w.environment);
 
@@ -1269,9 +1370,31 @@ export function importLocalWorkspace(db: Database, userId: string, local: LocalW
     };
 
     for (const o of mine(local.objectives)) {
-      await attempt(() => insertObjective(tx, workspaceId, network, { name: o.name, description: o.description,
-        destinationAccountId: o.settlementAccountId, asset: o.asset, targetAmount: o.targetAmountBaseUnits, deadline: o.deadlineIso,
-        constraints: o.constraints }, IMPORTABLE_STATUS.includes(o.status) ? o.status : "created", o.id));
+      await attempt(async () => {
+        const targetStatus = IMPORTABLE_STATUS.includes(o.status) ? o.status : "created";
+        const objInput: ObjectiveInput = {
+          name: o.name,
+          description: o.description,
+          destinationAccountId: o.settlementAccountId,
+          asset: o.asset,
+          targetAmount: o.targetAmountBaseUnits,
+          deadline: o.deadlineIso,
+          constraints: o.constraints,
+        };
+        const policy =
+          targetStatus !== "draft"
+            ? await validateObjectiveAgainstPolicy(tx, workspaceId, objInput, targetStatus)
+            : undefined;
+        return insertObjective(
+          tx,
+          workspaceId,
+          network,
+          objInput,
+          targetStatus,
+          o.id,
+          policy ? { policyId: policy.id, policyVersion: policy.version } : undefined
+        );
+      });
     }
     for (const o of mine(local.obligations)) {
       await attempt(async () => (await tx.query(

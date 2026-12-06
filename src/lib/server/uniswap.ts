@@ -286,6 +286,40 @@ export function unichainEnvironmentFromWorkspace(env: string): UnichainEnvironme
   return env === "mainnet" ? "unichain-mainnet" : "unichain-sepolia";
 }
 
+function assertUnichainRpcSyntax(rawUrl: string, env: UnichainEnvironment): string {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    throw new StoreError("invalid", `Configured RPC URL for ${env} is invalid.`);
+  }
+  if (url.protocol !== "https:") {
+    throw new StoreError("invalid", `Configured RPC URL for ${env} must use HTTPS.`);
+  }
+  if (url.username || url.password) {
+    throw new StoreError("invalid", `Configured RPC URL for ${env} must not contain credentials.`);
+  }
+  const bareHost = url.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (
+    !bareHost ||
+    bareHost === "localhost" ||
+    bareHost.endsWith(".localhost") ||
+    bareHost.endsWith(".local") ||
+    bareHost.endsWith(".internal") ||
+    bareHost.endsWith(".arpa") ||
+    /^\d+$/.test(bareHost) ||
+    /^0x[0-9a-f]+$/i.test(bareHost) ||
+    /^\d{1,3}(?:\.\d{1,3}){3}$/.test(bareHost) ||
+    bareHost.includes(":")
+  ) {
+    throw new StoreError(
+      "forbidden",
+      `Configured RPC URL for ${env} targets an internal or direct-IP host blocked by SSRF protection.`
+    );
+  }
+  return url.toString();
+}
+
 export function resolveUnichainRpcUrl(env: UnichainEnvironment): string {
   assertUnichainEnvironment(env);
   const specific =
@@ -293,21 +327,20 @@ export function resolveUnichainRpcUrl(env: UnichainEnvironment): string {
       ? process.env.UNICHAIN_MAINNET_RPC_URL?.trim()
       : process.env.UNICHAIN_SEPOLIA_RPC_URL?.trim();
   if (specific) {
-    if (!/^https?:\/\//.test(specific) || !URL.canParse(specific)) {
-      throw new StoreError("invalid", `Configured RPC URL for ${env} is invalid.`);
-    }
-    return specific;
+    return assertUnichainRpcSyntax(specific, env);
   }
   const cfg = readServerConfig().unichain;
   if (cfg.network === env && process.env.UNICHAIN_RPC_URL?.trim()) {
-    return cfg.rpcUrl;
+    return assertUnichainRpcSyntax(cfg.rpcUrl, env);
   }
-  return UNICHAIN_NETWORKS[env].rpcOrMirrorUrl;
+  return assertUnichainRpcSyntax(UNICHAIN_NETWORKS[env].rpcOrMirrorUrl, env);
 }
 
-function unichainClient(env: UnichainEnvironment): PublicClient {
+async function validatedUnichainClient(env: UnichainEnvironment): Promise<PublicClient> {
   const net = UNICHAIN_NETWORKS[env];
-  const rpcUrl = resolveUnichainRpcUrl(env);
+  const rawRpcUrl = resolveUnichainRpcUrl(env);
+  const validated = await assertExternalHttpsUrl(rawRpcUrl);
+  const rpcUrl = validated.toString();
   const chain: Chain = {
     id: net.numericChainId!,
     name: net.name,
@@ -316,7 +349,21 @@ function unichainClient(env: UnichainEnvironment): PublicClient {
   };
   return createPublicClient({
     chain,
-    transport: http(rpcUrl, { timeout: RPC_TIMEOUT_MS, retryCount: 0, batch: { wait: 10 } }),
+    transport: http(rpcUrl, {
+      timeout: RPC_TIMEOUT_MS,
+      retryCount: 0,
+      batch: { wait: 10 },
+      fetchOptions: { redirect: "manual" },
+      onFetchResponse: async (res) => {
+        if (res.status >= 300 && res.status < 400) {
+          await res.body?.cancel().catch(() => {});
+          throw new StoreError(
+            "forbidden",
+            "HTTP redirects from external Unichain RPC endpoints are blocked by SSRF policy."
+          );
+        }
+      },
+    }),
   });
 }
 
@@ -367,7 +414,7 @@ export async function unichainCapabilities(env: UnichainEnvironment): Promise<Ca
   const tokens = getAllowlistedUnichainTokens(env);
   const assets = tokens.map((t) => t.symbol);
   const apiKey = process.env.UNISWAP_API_KEY?.trim() || "";
-  const client = unichainClient(env);
+  const client = await validatedUnichainClient(env);
 
   const [chainRes, p2, sr, q2, pm, sv] = await Promise.all([
     client.getChainId().catch(() => null),
@@ -482,7 +529,7 @@ export async function inspectUnichainTokenAccess(
   owner: string,
   tokenAddress: string
 ): Promise<UnichainTokenAccess> {
-  return inspectTokenAccessWithClient(unichainClient(environment), environment, owner, tokenAddress);
+  return inspectTokenAccessWithClient(await validatedUnichainClient(environment), environment, owner, tokenAddress);
 }
 
 async function inspectTokenAccessWithClient(
@@ -632,7 +679,11 @@ interface TradingApiQuoteOutcome {
 }
 
 async function fetchBoundedJson(url: URL, init: RequestInit, maxBytes: number): Promise<unknown> {
-  const res = await fetch(url, init);
+  const res = await fetch(url, { ...init, redirect: "manual" });
+  if (res.status >= 300 && res.status < 400) {
+    await res.body?.cancel().catch(() => {});
+    throw new StoreError("forbidden", "HTTP redirects from external Uniswap API endpoints are blocked by SSRF policy.");
+  }
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
   }
@@ -851,7 +902,7 @@ export async function quoteUnichainSwap(input: {
   const recipientAddr = normalizeEvmAddress(input.recipient ?? input.sender, "recipient");
   const tokenInAddr = getAddress(tokenInInfo.address) as `0x${string}`;
   const tokenOutAddr = getAddress(tokenOutInfo.address) as `0x${string}`;
-  const client = unichainClient(env);
+  const client = await validatedUnichainClient(env);
 
   const tradingApiPromise = queryUniswapTradingApi({
     chainId: contracts.chainId,
@@ -1559,7 +1610,7 @@ export async function verifyUniswapReceipt(
     return { objectiveId: row.objective_id, payload: row.payload };
   });
 
-  const client = unichainClient(env);
+  const client = await validatedUnichainClient(env);
   let receipt: Awaited<ReturnType<PublicClient["getTransactionReceipt"]>> | null = null;
   try {
     receipt = await client.getTransactionReceipt({ hash: txHash });

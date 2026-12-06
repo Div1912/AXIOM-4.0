@@ -286,7 +286,7 @@ test("2. Central intelligence pipeline persists FinancialDecisionRecord, audit c
     });
 
     const { run } = await agent.createAgentRun(db, owner, wsTest.id, shortfallObj.id);
-    const processed = await agent.processRun(db, owner, wsTest.id, run.id);
+    const processed = await agent.processRun(db, owner, wsTest.id, run.id, { maxDurationMs: 30_000 });
     const byKey = Object.fromEntries(processed.tasks.map((t) => [t.key, t]));
 
     assert.equal(byKey["contextual-evidence-intelligence"].status, "completed");

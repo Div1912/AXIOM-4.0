@@ -53,7 +53,7 @@ const objective = (targetAmount, extra = {}) => store.createObjective(db, owner,
   ...extra,
 });
 const start = async (target, user = owner) => (await agent.createAgentRun(db, user, ws.id, (await objective(target)).id)).run;
-const advance = (run, user = owner) => agent.processRun(db, user, ws.id, run.id);
+const advance = (run, user = owner) => agent.processRun(db, user, ws.id, run.id, { maxDurationMs: 30_000 });
 const events = async (run, after = 0) => (await agent.listRunEvents(db, owner, ws.id, run.id, after)).events;
 const statusOf = (view) => Object.fromEntries(view.tasks.map((t) => [t.key, t.status]));
 const dueNow = (run) => sql("update agent_tasks set not_before = now() where run_id = $1", [run.id]);

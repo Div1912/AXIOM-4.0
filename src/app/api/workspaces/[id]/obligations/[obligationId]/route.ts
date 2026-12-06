@@ -16,6 +16,7 @@ export const PATCH = route(
         destinationAccountId: typeof body.destinationAccountId === "string" ? body.destinationAccountId : undefined,
         deadline: typeof body.deadline === "string" ? body.deadline : undefined,
         objectiveId: body.objectiveId === null || typeof body.objectiveId === "string" ? (body.objectiveId as string | null) : undefined,
+        priority: body.priority !== undefined ? Number(body.priority) : undefined,
         status: typeof body.status === "string" ? (body.status as "active" | "settled" | "cancelled") : undefined,
       })
     );

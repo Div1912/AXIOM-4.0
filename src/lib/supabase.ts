@@ -8,12 +8,21 @@ export const SUPABASE_KEY = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? 
 export const AUTH_COOKIE_OPTIONS = { path: "/", sameSite: "lax", secure: process.env.NODE_ENV === "production" } as const;
 
 let browserClient: SupabaseClient | null = null;
+let runtimeUrl = "";
+let runtimeKey = "";
+
+export function initSupabase(url?: string | null, publishableKey?: string | null): SupabaseClient | null {
+  const effectiveUrl = (SUPABASE_URL || url?.trim() || runtimeUrl).trim();
+  const candidateKey = (SUPABASE_KEY || publishableKey?.trim() || runtimeKey).trim();
+  const effectiveKey = candidateKey && !candidateKey.startsWith("sb_secret_") ? candidateKey : "";
+  if (!effectiveUrl || !effectiveKey) return null;
+  runtimeUrl = effectiveUrl;
+  runtimeKey = effectiveKey;
+  return (browserClient ??= createBrowserClient(effectiveUrl, effectiveKey, { cookieOptions: AUTH_COOKIE_OPTIONS }));
+}
 
 /** Single browser client: it owns session cookies and refreshes tokens automatically. Null when not configured. */
-export const getSupabase = () =>
-  SUPABASE_URL && SUPABASE_KEY
-    ? (browserClient ??= createBrowserClient(SUPABASE_URL, SUPABASE_KEY, { cookieOptions: AUTH_COOKIE_OPTIONS }))
-    : null;
+export const getSupabase = () => initSupabase();
 
 /** Same-origin JSON call to an AXIOM API route; network failures resolve to an error envelope. */
 export async function apiRequest<T>(

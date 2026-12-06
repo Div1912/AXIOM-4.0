@@ -44,6 +44,7 @@ const ACTIVE: AgentRunStatus[] = ["queued", "running", "waiting", "blocked"];
 const LIVE_OBJECTIVES = ["created", "investigating", "planning", "verifying", "awaiting_authorization", "executing", "recovering"];
 const LEASE_SECONDS = 60;
 const INVOCATION_BUDGET_MS = 5_000;
+const MAX_INVOCATION_BUDGET_MS = 60_000;
 const BACKOFF_MS = 5_000;
 const CONTEXT_MAX_AGE_MS = 5 * 60_000;
 const WAITING = "Waiting for intelligence engine.";
@@ -558,8 +559,11 @@ async function runClaim(db: Database, c: Claim) {
 }
 
 /** Claims and runs tasks until none are ready or the invocation budget is spent. Leases recover anything left mid-task. */
-async function drain(db: Database, next: () => Promise<Claim | null>) {
-  const until = Date.now() + INVOCATION_BUDGET_MS;
+async function drain(db: Database, next: () => Promise<Claim | null>, maxDurationMs = INVOCATION_BUDGET_MS) {
+  const budgetMs = Number.isFinite(maxDurationMs) && maxDurationMs > 0
+    ? Math.min(maxDurationMs, MAX_INVOCATION_BUDGET_MS)
+    : INVOCATION_BUDGET_MS;
+  const until = Date.now() + budgetMs;
   let processed = 0;
   while (Date.now() < until) {
     const c = await next();
@@ -687,17 +691,35 @@ export function retryAgentRun(db: Database, userId: string, workspaceId: string,
 }
 
 /** One bounded processing invocation for a run the caller can see. Tasks still execute with the initiator's authority. */
-export async function processRun(db: Database, userId: string, workspaceId: string, runId: string) {
+export async function processRun(
+  db: Database,
+  userId: string,
+  workspaceId: string,
+  runId: string,
+  opts?: { maxDurationMs?: number }
+) {
   const id = requireUuid(runId, "run");
   await getAgentRun(db, userId, workspaceId, id);
-  await transaction(db, null, (tx) => tx.query("select axiom_private.expire_agent_runs($1)", [id]));
-  const processed = await drain(db, () => transaction(db, userId, (tx) => claim(tx, id)));
+  await transaction(db, null, async (tx) => {
+    await tx.query("select set_config('axiom.scheduler_auth', 'sweep', true)");
+    await tx.query("select axiom_private.expire_agent_runs($1)", [id]);
+  });
+  const processed = await drain(
+    db,
+    () => transaction(db, userId, (tx) => claim(tx, id)),
+    opts?.maxDurationMs
+  );
   return { processed, ...(await getAgentRun(db, userId, workspaceId, id)) };
 }
 
 /** Internal sweep (cron): expires overdue runs, recovers expired leases and advances due tasks across workspaces. */
 export async function processDueTasks(db: Database) {
-  const expired = (await transaction(db, null, (tx) => tx.query<{ n: number }>("select axiom_private.expire_agent_runs(null) as n"))).rows[0].n;
+  const expired = (
+    await transaction(db, null, async (tx) => {
+      await tx.query("select set_config('axiom.scheduler_auth', 'sweep', true)");
+      return tx.query<{ n: number }>("select axiom_private.expire_agent_runs(null) as n");
+    })
+  ).rows[0].n;
   const processed = await drain(db, () => transaction(db, null, (tx) => claim(tx, null)));
   return { expired, processed };
 }

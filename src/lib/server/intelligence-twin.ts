@@ -40,6 +40,10 @@ const ZERO_BI = BigInt(0);
 const BPS_DENOM_BI = BigInt(10_000);
 const ONE_BI = BigInt(1);
 
+function normalizeAssetId(assetId: string): string {
+  return assetId.trim().toLowerCase();
+}
+
 const STRESS_SCENARIO_ORDER: StressScenarioId[] = [
   "adverse_price_movement",
   "liquidity_deterioration",
@@ -572,8 +576,16 @@ function buildUpdatedTimeline(input: {
     obligationsTotal
   );
 
-  // Overdue obligations (due <= now) reduce projected balance right from now; never add incoming/uncertain funds.
-  let cumulativeCommitments = ZERO;
+  const settleSym = snapshot.state.settlementAsset.symbol.toUpperCase();
+  const effectiveReserve: BaseUnits =
+    settleSym === "USDC" || settleSym === "USDT" || settleSym === "USDT0"
+      ? (snapshot.state.policy.minTreasuryReserveUsdc ?? ZERO)
+      : ZERO;
+
+  // Overdue obligations (due <= now) reduce projected balance right from now without double-counting at nowMs; never add incoming/uncertain funds.
+  let overdueAcc = ZERO;
+  let postNowAcc = ZERO;
+  let reachedNow = false;
   const overdueTotal = seeds
     .filter((s) => s.eventKind === "obligation_due" && s.ms <= nowMs)
     .reduce((acc, s) => exactAdd(acc, s.obligationDelta), ZERO);
@@ -583,11 +595,16 @@ function buildUpdatedTimeline(input: {
   let currentShortfall: BaseUnits | null = null;
 
   for (const seed of seeds) {
-    if (seed.eventKind === "obligation_due") {
-      cumulativeCommitments = exactAdd(cumulativeCommitments, seed.obligationDelta);
-    } else if (seed.eventKind === "now") {
-      cumulativeCommitments = maxUnits(cumulativeCommitments, overdueTotal);
+    if (seed.eventKind === "now") {
+      reachedNow = true;
+    } else if (seed.eventKind === "obligation_due") {
+      if (seed.ms <= nowMs) {
+        overdueAcc = exactAdd(overdueAcc, seed.obligationDelta);
+      } else {
+        postNowAcc = exactAdd(postNowAcc, seed.obligationDelta);
+      }
     }
+    const cumulativeCommitments = exactAdd(reachedNow ? overdueTotal : overdueAcc, postNowAcc);
 
     const effectiveCommitments =
       seed.eventKind === "objective_deadline"
@@ -601,11 +618,9 @@ function buildUpdatedTimeline(input: {
       if (targetBalance !== null) {
         const totalNeeded = exactAdd(targetBalance, effectiveCommitments);
         projectedShortfall = exactSubFloorZero(totalNeeded, currentlyAvailable);
-      } else if (snapshot.temporal.currentShortfall !== null) {
-        const baselineShortfall = snapshot.temporal.currentShortfall;
-        projectedShortfall = exactAdd(baselineShortfall, effectiveCommitments);
       } else {
-        projectedShortfall = exactSubFloorZero(effectiveCommitments, currentlyAvailable);
+        const totalNeeded = exactAdd(effectiveReserve, effectiveCommitments);
+        projectedShortfall = exactSubFloorZero(totalNeeded, currentlyAvailable);
       }
       if (peakProjectedShortfall === null || toBi(projectedShortfall) > toBi(peakProjectedShortfall)) {
         peakProjectedShortfall = projectedShortfall;
@@ -949,7 +964,20 @@ function evaluateSingleScenario(input: {
 
   const nodes = strategy.actionGraph.nodes;
   const execLegs = getActionLegs(strategy);
-  const isNoAction = strategy.category === "no_action" || (execLegs.length === 0 && baseSettledBi === ZERO_BI && baseCostBi === ZERO_BI);
+  const isNoAction =
+    strategy.category === "no_action" ||
+    strategy.fundingMode === "none" ||
+    (execLegs.length === 0 && baseSettledBi === ZERO_BI && baseCostBi === ZERO_BI);
+  const actionableTxKinds = new Set<TypedFinancialAction["kind"]>([
+    "execute_local_conversion",
+    "execute_external_conversion",
+    "transfer_cross_chain",
+    "convert_destination_asset",
+    "associate_token",
+    "approve_allowance",
+  ]);
+  const isActionableTimingNode = (orig: TypedFinancialAction | undefined): boolean =>
+    orig === undefined || actionableTxKinds.has(orig.kind);
 
   const assumptions: string[] = [];
   let conservativeCostBi = baseCostBi;
@@ -1094,6 +1122,84 @@ function evaluateSingleScenario(input: {
     return { totalOut, totalSlippageBps: Math.min(10_000, Math.max(0, lossRatioBps)) };
   };
 
+  const findMatchedCandidate = (leg: TypedFinancialAction) => {
+    const candidates = snapshot.liquidity?.candidates ?? [];
+    return (
+      candidates.find((c) => leg.actionId.includes(c.routeId) || c.routeId === leg.capabilityId) ?? null
+    );
+  };
+
+  const isStableAssetSymbol = (assetId: string, net: NetworkId): boolean => {
+    const clean = normalizeAssetId(assetId);
+    if (clean === "usdc" || clean === "usdt" || clean === "usdt0") return true;
+    const matched = snapshot.state.ledgers.find(
+      (l) => l.asset.network === net && normalizeAssetId(l.asset.assetId) === clean
+    );
+    if (!matched) return false;
+    const sym = matched.asset.symbol.toUpperCase();
+    return sym === "USDC" || sym === "USDT" || sym === "USDT0";
+  };
+
+  const checkVerifiedExactOutputBuffer = (
+    leg: TypedFinancialAction,
+    shockBps: number,
+    requireHalfPoolDepth: boolean
+  ): { absorbsInInput: boolean; effectiveBps: number } => {
+    const cand = findMatchedCandidate(leg);
+    if (!cand || cand.priceImpactBps === null) {
+      return { absorbsInInput: false, effectiveBps: shockBps };
+    }
+    const legOutBi = toBi(leg.outputs.expectedAmount);
+    const isSameStable =
+      isStableAssetSymbol(cand.sourceAsset.assetId, cand.sourceAsset.network) &&
+      isStableAssetSymbol(cand.destinationAsset.assetId, cand.destinationAsset.network);
+    const hasPoolDepth =
+      cand.poolReserves !== null &&
+      toBi(cand.poolReserves.reserveOut) > ZERO_BI &&
+      (!requireHalfPoolDepth || toBi(cand.poolReserves.reserveOut) / BigInt(2) > legOutBi);
+    if (!isSameStable && !(cand.mode === "exact_output" && hasPoolDepth)) {
+      return { absorbsInInput: false, effectiveBps: shockBps };
+    }
+    const stressedImpact = Math.max(
+      cand.priceImpactBps,
+      requireHalfPoolDepth ? cand.priceImpactBps * 2 : Math.ceil(cand.priceImpactBps * 1.5)
+    );
+    if (limits.maxSlippageBps !== null && stressedImpact > limits.maxSlippageBps) {
+      return { absorbsInInput: false, effectiveBps: stressedImpact };
+    }
+    const srcClean = normalizeAssetId(cand.sourceAsset.assetId);
+    const srcLedgers = snapshot.state.ledgers.filter(
+      (l) => l.walletRole !== "read_only" && l.asset.network === cand.sourceAsset.network && normalizeAssetId(l.asset.assetId) === srcClean
+    );
+    if (srcLedgers.some((l) => l.availableCapital === null)) {
+      return { absorbsInInput: false, effectiveBps: stressedImpact };
+    }
+    if (srcLedgers.length === 0) {
+      return { absorbsInInput: false, effectiveBps: stressedImpact };
+    }
+    const srcAvail = srcLedgers.reduce(
+      (sum, l) => sum + (l.availableCapital !== null ? toBi(l.availableCapital) : ZERO_BI),
+      ZERO_BI
+    );
+    const allocSrc = strategy.allocations
+      .filter((a) => !/fee|gas|cost/i.test(a.role) && a.network === cand.sourceAsset.network && normalizeAssetId(a.assetId) === srcClean)
+      .reduce((sum, a) => sum + toBi(a.amount), ZERO_BI);
+    const reqIn =
+      allocSrc > ZERO_BI
+        ? allocSrc
+        : cand.executableAmountIn !== null
+          ? toBi(cand.executableAmountIn)
+          : null;
+    if (reqIn === null) {
+      return { absorbsInInput: false, effectiveBps: stressedImpact };
+    }
+    const worstIn = toBi(applyBpsCeil(reqIn.toString(), 10_000 + stressedImpact));
+    if (srcAvail >= worstIn) {
+      return { absorbsInInput: true, effectiveBps: stressedImpact };
+    }
+    return { absorbsInInput: false, effectiveBps: stressedImpact };
+  };
+
   if (scenarioId === "adverse_price_movement") {
     description = "Adverse spot/quote price movement across conversion and transfer legs.";
     if (!isNoAction) {
@@ -1104,6 +1210,7 @@ function evaluateSingleScenario(input: {
       const poolDeps = sharedDeps.filter(
         (d) => d.dep.dependencyType === "liquidity_pool" || d.dep.dependencyType === "network"
       );
+      let maxVerifiedSlippage = 0;
       const { totalOut, totalSlippageBps } = computeNodeStressedSettlement((leg) => {
         const hits = (depHitsByNodeId.get(leg.actionId) ?? []).filter(
           (d) => d.dependencyType === "liquidity_pool" || d.dependencyType === "network"
@@ -1112,14 +1219,23 @@ function evaluateSingleScenario(input: {
           const match = poolDeps.find((p) => p.dep.identifier === d.identifier);
           return (match?.affectedNodes.length ?? 0) >= 2;
         });
-        return corrMult ? Math.round(baseBps * 1.5) : baseBps;
+        const rawBps = corrMult ? Math.round(baseBps * 1.5) : baseBps;
+        if (empiricalMode !== "empirical" && !corrMult) {
+          const check = checkVerifiedExactOutputBuffer(leg, rawBps, false);
+          maxVerifiedSlippage = Math.max(maxVerifiedSlippage, check.effectiveBps);
+          if (check.absorbsInInput) return 0;
+          return check.effectiveBps;
+        }
+        return rawBps;
       });
       conservativeSettledBi = totalOut;
-      effectiveSlippageBps += totalSlippageBps;
+      effectiveSlippageBps = Math.max(effectiveSlippageBps + totalSlippageBps, maxVerifiedSlippage);
       assumptions.push(
         empiricalMode === "empirical" && qBpsQuantiles
           ? `Applied empirical p90 quote-to-fill deterioration (${baseBps} bps baseline per value leg).`
-          : `Conservative fallback adverse price move of ${baseBps} bps per conversion/transfer leg.`
+          : maxVerifiedSlippage > 0 && totalSlippageBps === 0
+            ? `Exact-output / 1:1 stablecoin buffer absorbs adverse spot move (${maxVerifiedSlippage} bps <= policy slippage limit).`
+            : `Conservative fallback adverse price move of ${baseBps} bps per conversion/transfer leg.`
       );
       if (poolDeps.some((p) => p.affectedNodes.length >= 2)) {
         assumptions.push("Correlated shared network/pool dependency compounded price deterioration across multiple legs (1.5x per shared leg).");
@@ -1135,6 +1251,7 @@ function evaluateSingleScenario(input: {
           ? Math.max(0, Math.ceil(qBpsQuantiles.max))
           : 500;
       const poolDeps = sharedDeps.filter((d) => d.dep.dependencyType === "liquidity_pool");
+      let maxVerifiedSlippage = 0;
       const { totalOut, totalSlippageBps } = computeNodeStressedSettlement((leg) => {
         const hits = (depHitsByNodeId.get(leg.actionId) ?? []).filter(
           (d) => d.dependencyType === "liquidity_pool"
@@ -1143,14 +1260,23 @@ function evaluateSingleScenario(input: {
           const match = poolDeps.find((p) => p.dep.identifier === d.identifier);
           return (match?.affectedNodes.length ?? 0) >= 2;
         });
-        return multiLegOnSamePool ? Math.round(baseBps * 1.5) : baseBps;
+        const rawBps = multiLegOnSamePool ? Math.round(baseBps * 1.5) : baseBps;
+        if (empiricalMode !== "empirical" && !multiLegOnSamePool) {
+          const check = checkVerifiedExactOutputBuffer(leg, rawBps, true);
+          maxVerifiedSlippage = Math.max(maxVerifiedSlippage, check.effectiveBps);
+          if (check.absorbsInInput) return 0;
+          return check.effectiveBps;
+        }
+        return rawBps;
       });
       conservativeSettledBi = totalOut;
-      effectiveSlippageBps += totalSlippageBps;
+      effectiveSlippageBps = Math.max(effectiveSlippageBps + totalSlippageBps, maxVerifiedSlippage);
       assumptions.push(
         empiricalMode === "empirical" && qBpsQuantiles
           ? `Applied empirical max quote-to-fill deterioration (${baseBps} bps) for shallow liquidity stress.`
-          : `Conservative fallback liquidity contraction of ${baseBps} bps across swap/transfer legs.`
+          : maxVerifiedSlippage > 0 && totalSlippageBps === 0
+            ? `Verified 50% AMM pool depth & source buffer absorb liquidity stress (${maxVerifiedSlippage} bps) on exact-output route.`
+            : `Conservative fallback liquidity contraction of ${baseBps} bps across swap/transfer legs.`
       );
       if (poolDeps.some((p) => p.affectedNodes.length >= 2)) {
         assumptions.push("Multiple legs draw from the same shared liquidity_pool dependency; compounded depth impact applied (1.5x).");
@@ -1207,6 +1333,9 @@ function evaluateSingleScenario(input: {
       const nodeById = new Map(nodes.map((n) => [n.actionId.trim(), n]));
       stressedTimingNodes = stressedTimingNodes.map((tn) => {
         const orig = nodeById.get(tn.nodeId);
+        if (!isActionableTimingNode(orig)) {
+          return tn;
+        }
         const hits = orig
           ? (depHitsByNodeId.get(orig.actionId) ?? []).filter(
               (d) => d.dependencyType === "network" || d.dependencyType === "bridge"
@@ -1245,32 +1374,43 @@ function evaluateSingleScenario(input: {
         (net: NetworkId) => snapshot.state.networkAvailability[net]?.status !== "available"
       );
       const hasCorrelatedInfra = infraDeps.length > 0;
-      const hasCrossChainLeg = execLegs.some((n) => n.kind === "transfer_cross_chain");
 
-      if (anyNetAlreadyDown || hasCorrelatedInfra || hasCrossChainLeg) {
+      if (anyNetAlreadyDown || hasCorrelatedInfra) {
         operationalBreak = true;
         conservativeSettledBi = ZERO_BI;
         assumptions.push(
           hasCorrelatedInfra
             ? `Correlated network/bridge interruption hits all ${infraDeps.map((d) => `${d.dep.dependencyType}:${d.dep.identifier}`).join(", ")} legs simultaneously, halting settlement.`
-            : "Cross-chain or unavailable network interruption prevents timely settlement."
+            : "Unavailable network interruption prevents timely settlement."
         );
       } else {
-        assumptions.push("Temporary single-network congestion adds +600s latency and 2.0x gas fee overhead.");
+        assumptions.push("Temporary network congestion applied causally to actionable transaction/bridge legs with 2.0x gas fee overhead.");
       }
 
       const nodeById = new Map(nodes.map((n) => [n.actionId.trim(), n]));
       stressedTimingNodes = stressedTimingNodes.map((tn) => {
         const orig = nodeById.get(tn.nodeId);
+        if (!isActionableTimingNode(orig)) {
+          return tn;
+        }
+        const baseDur = Math.max(tn.expectedSeconds, tn.conservativeSeconds);
         const hits = orig
           ? (depHitsByNodeId.get(orig.actionId) ?? []).filter(
               (d) => d.dependencyType === "network" || d.dependencyType === "bridge"
             )
           : [];
-        const addSec = hits.length > 0 ? 600 * hits.length : 600;
+        const addSec = operationalBreak
+          ? hits.length > 0
+            ? 600 * hits.length
+            : 600
+          : orig?.kind === "transfer_cross_chain"
+            ? 300
+            : orig?.network.startsWith("hedera-")
+              ? Math.min(120, Math.max(30, baseDur))
+              : Math.min(180, Math.max(60, baseDur));
         return {
           ...tn,
-          conservativeSeconds: Math.max(tn.expectedSeconds, tn.conservativeSeconds) + addSec,
+          conservativeSeconds: baseDur + addSec,
         };
       });
       conservativeCostBi = toBi(applyBpsCeil(baseCostBi.toString(), hasCorrelatedInfra ? 25_000 : 20_000));
@@ -1298,15 +1438,124 @@ function evaluateSingleScenario(input: {
       assumptions.push("Strategy does not rely on external paid evidence claims; unaffected by evidence failure.");
     }
   } else if (scenarioId === "partial_capital_availability") {
-    description = "25% reduction in immediately available funding/settlement liquidity.";
+    description = "25% reduction in immediately deployable funding liquidity.";
     const keepBps = 7_500;
-    if (availBi !== null) {
-      stressedAvailBi = toBi(applyBpsFloor(availBi.toString(), keepBps));
+    if (isNoAction) {
+      assumptions.push("No-action strategy requires zero incremental execution capital; confirmed settled balance remains intact.");
+    } else {
+      const settlementNet = snapshot.state.settlementNetwork;
+      const settlementAssetClean = normalizeAssetId(snapshot.state.settlementAsset.assetId);
+
+      // Sum non-fee funding allocations by (network, assetId)
+      const fundingAllocs = new Map<string, { network: NetworkId; cleanId: string; amount: bigint }>();
+      let settlementFundingSpentBi = ZERO_BI;
+      for (const alloc of strategy.allocations) {
+        if (/fee|gas|cost/i.test(alloc.role)) continue;
+        const amt = toBi(alloc.amount);
+        if (amt <= ZERO_BI) continue;
+        const cleanId = normalizeAssetId(alloc.assetId);
+        const key = `${alloc.network}::${cleanId}`;
+        const cur = fundingAllocs.get(key);
+        if (cur) {
+          cur.amount += amt;
+        } else {
+          fundingAllocs.set(key, { network: alloc.network, cleanId, amount: amt });
+        }
+        if (alloc.network === settlementNet && cleanId === settlementAssetClean) {
+          settlementFundingSpentBi += amt;
+        }
+      }
+
+      if (availBi !== null && settlementFundingSpentBi > ZERO_BI) {
+        const freeSettlementAboveReserve = availBi > limits.minTreasuryReserveBi ? availBi - limits.minTreasuryReserveBi : ZERO_BI;
+        const stressedSpendable = toBi(applyBpsFloor(freeSettlementAboveReserve.toString(), keepBps));
+        const unrecoveredSettlementCut = freeSettlementAboveReserve - stressedSpendable;
+        stressedAvailBi = availBi > unrecoveredSettlementCut ? availBi - unrecoveredSettlementCut : ZERO_BI;
+      }
+
+      if (fundingAllocs.size === 0 && requiredBi > ZERO_BI) {
+        if (availBi !== null) {
+          const afterReserve = availBi > limits.minTreasuryReserveBi ? availBi - limits.minTreasuryReserveBi : ZERO_BI;
+          const deployable = toBi(applyBpsFloor(afterReserve.toString(), keepBps));
+          if (deployable < requiredBi) {
+            conservativeSettledBi = (baseSettledBi * deployable) / requiredBi;
+          }
+        }
+      } else if (fundingAllocs.size > 0) {
+        // Compute genuine unallocated stablecoin cushion across non-settlement wallets & excess settlement reserve
+        const isStableSym = (sym: string): boolean => {
+          const u = sym.toUpperCase();
+          return u === "USDC" || u === "USDT" || u === "USDT0";
+        };
+        let genuineBufferUsdc = ZERO_BI;
+        for (const ledger of snapshot.state.ledgers) {
+          if (ledger.walletRole === "read_only" || ledger.availableCapital === null) continue;
+          if (!isStableSym(ledger.asset.symbol)) continue;
+          const clean = normalizeAssetId(ledger.asset.assetId);
+          if (ledger.asset.network === settlementNet && clean === settlementAssetClean) continue;
+          const stressedStable = toBi(applyBpsFloor(ledger.availableCapital, keepBps));
+          const usedOnAsset = fundingAllocs.get(`${ledger.asset.network}::${clean}`)?.amount ?? ZERO_BI;
+          if (stressedStable > usedOnAsset) {
+            genuineBufferUsdc += stressedStable - usedOnAsset;
+          }
+        }
+        if (availBi !== null && objective) {
+          const postSettle = availBi + baseSettledBi;
+          const neededWithReserve = toBi(objective.targetAmount) + commitmentsBi + limits.minTreasuryReserveBi + conservativeCostBi;
+          if (postSettle > neededWithReserve) {
+            genuineBufferUsdc += postSettle - neededWithReserve;
+          }
+        }
+
+        let minScaleNumerator = BPS_DENOM_BI;
+        for (const { network, cleanId, amount } of fundingAllocs.values()) {
+          const matchingLedgers = snapshot.state.ledgers.filter(
+            (l) => l.walletRole !== "read_only" && l.asset.network === network && normalizeAssetId(l.asset.assetId) === cleanId
+          );
+          if (matchingLedgers.length === 0) continue;
+          if (matchingLedgers.some((l) => l.availableCapital === null)) {
+            minScaleNumerator = ZERO_BI;
+            operationalBreak = true;
+            assumptions.push(`Source wallet balance unobserved (null) for ${network}::${cleanId}.`);
+            break;
+          }
+          const totalAvail = matchingLedgers.reduce(
+            (sum, l) => sum + (l.availableCapital !== null ? toBi(l.availableCapital) : ZERO_BI),
+            ZERO_BI
+          );
+          const isSettleAsset = network === settlementNet && cleanId === settlementAssetClean;
+          const afterReserve = isSettleAsset
+            ? totalAvail > limits.minTreasuryReserveBi
+              ? totalAvail - limits.minTreasuryReserveBi
+              : ZERO_BI
+            : totalAvail;
+          const stressedSourceAvail = toBi(applyBpsFloor(afterReserve.toString(), keepBps));
+          if (stressedSourceAvail < amount) {
+            const hasAtomicLocalExactOutput = execLegs.some(
+              (n) => (n.kind === "execute_local_conversion" || n.kind === "convert_destination_asset") && n.network === network
+            );
+            const matchingLeg = execLegs.find(
+              (n) => n.network === network && normalizeAssetId(n.inputs.assetId) === cleanId
+            );
+            const legOutUsdc = matchingLeg ? toBi(matchingLeg.outputs.expectedAmount) : baseSettledBi;
+            const deficitUnits = amount - stressedSourceAvail;
+            const deficitUsdc = amount > ZERO_BI ? (legOutUsdc * deficitUnits + amount - ONE_BI) / amount : ZERO_BI;
+            if (hasAtomicLocalExactOutput && totalAvail >= amount && genuineBufferUsdc >= deficitUsdc + conservativeCostBi) {
+              genuineBufferUsdc -= deficitUsdc;
+            } else {
+              const ratio = (stressedSourceAvail * BPS_DENOM_BI) / amount;
+              if (ratio < minScaleNumerator) {
+                minScaleNumerator = ratio;
+              }
+            }
+          }
+        }
+        if (minScaleNumerator < BPS_DENOM_BI) {
+          conservativeSettledBi = (baseSettledBi * minScaleNumerator) / BPS_DENOM_BI;
+        }
+      }
+      assumptions.push("Conservative 25% availability haircut (2,500 bps) stressed against unencumbered source wallet funding capacity and reserves.");
     }
-    if (!isNoAction && strategy.fundingMode !== "none") {
-      conservativeSettledBi = toBi(applyBpsFloor(baseSettledBi.toString(), keepBps));
-    }
-    assumptions.push("Conservative 25% haircut (2,500 bps) applied to deployable settlement and external funding capital.");
   }
 
   // Evaluate timing under stressed nodes

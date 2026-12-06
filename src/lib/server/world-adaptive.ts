@@ -84,6 +84,7 @@ interface ExecutionContext {
   assetId: string | null;
   amount: bigint | null;
   hasConfirmedOperation: boolean;
+  hasVerifiedTerminalOperation: boolean;
   confirmedOperationNetworkMismatch: boolean;
   settlementAssetKey: string | null;
 }
@@ -409,7 +410,10 @@ function evaluateObservationQuarantine(
   }
 
   const executionId = typeof obsRow.execution_id === "string" ? obsRow.execution_id : null;
-  if (executionId !== null && (!execCtx || !execCtx.hasConfirmedOperation)) {
+  if (
+    executionId !== null &&
+    (!execCtx || (!execCtx.hasConfirmedOperation && !execCtx.hasVerifiedTerminalOperation))
+  ) {
     reasons.push("unreconciled_execution");
   }
 
@@ -1097,7 +1101,7 @@ export async function calibrateAdaptiveWorldModel(
     );
     await tx.query("select 1 from workspaces where id = $1 for update", [validWorkspaceId]);
 
-    const [assetsRes, obsRes, existingQuarantineRes, execRes, opRes, calRes] = await Promise.all([
+    const [assetsRes, obsRes, existingQuarantineRes, execRes, opRes, planOpRes, calRes] = await Promise.all([
       tx.query<Row>("select network, asset_id, symbol, decimals from assets"),
       tx.query<Row>(
         `select * from financial_observations
@@ -1106,7 +1110,7 @@ export async function calibrateAdaptiveWorldModel(
         [validWorkspaceId]
       ),
       tx.query<Row>(
-        `select observation_id, reason_code from observation_quarantine
+        `select observation_id, reason_code, detail from observation_quarantine
          where workspace_id = $1`,
         [validWorkspaceId]
       ),
@@ -1122,6 +1126,14 @@ export async function calibrateAdaptiveWorldModel(
          from execution_operations
          where workspace_id = $1
          order by sequence asc`,
+        [validWorkspaceId]
+      ),
+      tx.query<Row>(
+        `select execution_id, network, kind, input_asset_id, output_asset_id, input_amount,
+                actual_output_amount, status, reconciliation_status, tx_reference, sequence_order
+         from execution_plan_operations
+         where workspace_id = $1 and execution_id is not null
+         order by sequence_order asc`,
         [validWorkspaceId]
       ),
       tx.query<Row>(
@@ -1148,28 +1160,69 @@ export async function calibrateAdaptiveWorldModel(
       opsByExec.set(execId, list);
     }
 
+    const planOpsByExec = new Map<string, Row[]>();
+    for (const op of planOpRes.rows) {
+      const execId = String(op.execution_id);
+      const list = planOpsByExec.get(execId) ?? [];
+      list.push(op);
+      planOpsByExec.set(execId, list);
+    }
+
+    const TERMINAL_PLAN_RECON_STAGES = new Set(["settlement_verified", "confirmed_final", "failed"]);
     const execMap = new Map<string, ExecutionContext>();
     for (const ex of execRes.rows) {
       const execId = String(ex.id);
       const ops = opsByExec.get(execId) ?? [];
-      const confirmedOps = ops.filter(
-        (o) => o.status === "confirmed" && typeof o.transaction_id === "string" && o.transaction_id.trim().length > 0
+      const planOps = planOpsByExec.get(execId) ?? [];
+      const verifiedOps = ops.filter(
+        (o) =>
+          (o.status === "confirmed" || o.status === "failed") &&
+          typeof o.transaction_id === "string" &&
+          o.transaction_id.trim().length > 0
       );
-      const hasConfirmedOperation = confirmedOps.length > 0;
-      const confirmedOperationNetworkMismatch = confirmedOps.some((o) => {
-        const net = String(o.network);
-        return !VALID_NETWORKS.has(net as NetworkId) || !networkMatchesEnvironment(net as NetworkId, environment);
-      });
-      const primaryOp = confirmedOps[0] ?? ops[0] ?? null;
+      const verifiedPlanOps = planOps.filter(
+        (o) =>
+          (o.status === "confirmed" || o.status === "failed") &&
+          TERMINAL_PLAN_RECON_STAGES.has(String(o.reconciliation_status ?? "")) &&
+          typeof o.tx_reference === "string" &&
+          o.tx_reference.trim().length > 0
+      );
+      const hasVerifiedTerminalOperation = verifiedOps.length > 0 || verifiedPlanOps.length > 0;
+      const confirmedOperationNetworkMismatch =
+        verifiedOps.some((o) => {
+          const net = String(o.network);
+          return !VALID_NETWORKS.has(net as NetworkId) || !networkMatchesEnvironment(net as NetworkId, environment);
+        }) ||
+        verifiedPlanOps.some((o) => {
+          const net = String(o.network);
+          return !VALID_NETWORKS.has(net as NetworkId) || !networkMatchesEnvironment(net as NetworkId, environment);
+        });
+      const primaryOp = verifiedOps[0] ?? ops[0] ?? null;
+      const primaryPlanOp = verifiedPlanOps[0] ?? planOps[0] ?? null;
+      const primarySource = primaryOp ?? primaryPlanOp;
+      const primaryAssetRaw = primaryOp
+        ? primaryOp.asset_id
+        : primaryPlanOp
+          ? primaryPlanOp.output_asset_id ?? primaryPlanOp.input_asset_id
+          : null;
+      const primaryAmountRaw = primaryOp
+        ? primaryOp.amount
+        : primaryPlanOp
+          ? primaryPlanOp.actual_output_amount ?? primaryPlanOp.input_amount
+          : null;
       execMap.set(execId, {
         executionId: execId,
         status: String(ex.status),
         strategyCategory: ex.strategy_category ? String(ex.strategy_category) : null,
-        operationKind: primaryOp ? String(primaryOp.kind) : null,
-        network: primaryOp && VALID_NETWORKS.has(primaryOp.network as NetworkId) ? (primaryOp.network as NetworkId) : null,
-        assetId: primaryOp?.asset_id ? String(primaryOp.asset_id) : null,
-        amount: parseOptionalBigIntUnits(primaryOp?.amount),
-        hasConfirmedOperation,
+        operationKind: primarySource ? String(primarySource.kind) : null,
+        network:
+          primarySource && VALID_NETWORKS.has(primarySource.network as NetworkId)
+            ? (primarySource.network as NetworkId)
+            : null,
+        assetId: primaryAssetRaw ? String(primaryAssetRaw) : null,
+        amount: parseOptionalBigIntUnits(primaryAmountRaw),
+        hasConfirmedOperation: hasVerifiedTerminalOperation,
+        hasVerifiedTerminalOperation,
         confirmedOperationNetworkMismatch,
         settlementAssetKey: null,
       });
@@ -1190,9 +1243,17 @@ export async function calibrateAdaptiveWorldModel(
     }
 
     const existingQuarantinedIds = new Set<string>(existingQuarantineRes.rows.map((r) => String(r.observation_id)));
+    const existingQuarantineByObsId = new Map<string, { reasonCode: string; detail: Record<string, unknown> }>();
+    for (const r of existingQuarantineRes.rows) {
+      existingQuarantineByObsId.set(String(r.observation_id), {
+        reasonCode: String(r.reason_code ?? ""),
+        detail: isPlainObject(r.detail) ? r.detail : {},
+      });
+    }
     const newQuarantines: Array<{ observationId: string; reasonCode: QuarantineReasonCode; detail: Record<string, unknown> }> = [];
     const quarantinedIdsByGroup = new Map<string, Set<string>>();
     const quarantinedCohortKeys = new Set<string>();
+    const madExcludedMetricsByObsId = new Map<string, Set<CalibrationMetricKind>>();
 
     const recordGroupQuarantine = (
       cohortKey: string,
@@ -1232,6 +1293,7 @@ export async function calibrateAdaptiveWorldModel(
     };
 
     const preEligibleRows: Array<{ row: Row; cohortKey: string; execCtx: ExecutionContext | null }> = [];
+    const preEligibleById = new Map<string, { row: Row; execCtx: ExecutionContext | null }>();
     for (const obsRow of obsRes.rows) {
       const obsId = String(obsRow.id);
       const execCtx = obsRow.execution_id ? execMap.get(String(obsRow.execution_id)) ?? null : null;
@@ -1239,7 +1301,29 @@ export async function calibrateAdaptiveWorldModel(
       const cohortKey = buildCohortKey(spec);
 
       if (existingQuarantinedIds.has(obsId)) {
-        const qReason = existingQuarantineRes.rows.find((r) => String(r.observation_id) === obsId)?.reason_code;
+        const existingQ = existingQuarantineByObsId.get(obsId);
+        const qReason = existingQ?.reasonCode;
+        const qMetric =
+          qReason === "statistical_anomaly" &&
+          typeof existingQ?.detail?.metricKind === "string" &&
+          METRIC_KIND_SET.has(existingQ.detail.metricKind as CalibrationMetricKind)
+            ? (existingQ.detail.metricKind as CalibrationMetricKind)
+            : null;
+        if (qMetric && qMetric !== "failure_rate") {
+          const metricSet = madExcludedMetricsByObsId.get(obsId) ?? new Set<CalibrationMetricKind>();
+          metricSet.add(qMetric);
+          madExcludedMetricsByObsId.set(obsId, metricSet);
+          if (metricKinds.includes(qMetric)) {
+            const gk = `${cohortKey}::${qMetric}`;
+            const set = quarantinedIdsByGroup.get(gk) ?? new Set<string>();
+            set.add(obsId);
+            quarantinedIdsByGroup.set(gk, set);
+            quarantinedCohortKeys.add(cohortKey);
+          }
+          preEligibleRows.push({ row: obsRow, cohortKey, execCtx });
+          preEligibleById.set(obsId, { row: obsRow, execCtx });
+          continue;
+        }
         if (qReason !== "environment_mismatch") {
           recordGroupQuarantine(cohortKey, obsRow, execCtx);
         }
@@ -1257,6 +1341,7 @@ export async function calibrateAdaptiveWorldModel(
       }
 
       preEligibleRows.push({ row: obsRow, cohortKey, execCtx });
+      preEligibleById.set(obsId, { row: obsRow, execCtx });
     }
 
     if (newQuarantines.length > 0) {
@@ -1273,7 +1358,12 @@ export async function calibrateAdaptiveWorldModel(
     }
 
     const runLimitations: string[] = [];
-    const newlyQuarantinedMadIds = new Set<string>();
+    // Verified tail-risk gas/latency spikes and failed executions are real risk outcomes, never statistical noise.
+    const MAD_TAIL_RISK_EXEMPT_METRICS = new Set<CalibrationMetricKind>([
+      "failure_rate",
+      "network_fee",
+      "settlement_seconds",
+    ]);
 
     // Discover all cohorts present in pre-eligible or quarantined observations.
     const cohortKeys = new Set<string>();
@@ -1281,7 +1371,6 @@ export async function calibrateAdaptiveWorldModel(
     for (const ck of quarantinedCohortKeys) cohortKeys.add(ck);
     const sortedCohortKeys = Array.from(cohortKeys).sort();
 
-    // Calibrate continuous metrics first so MAD anomalies exclude tainted rows from downstream metrics too.
     for (const cohortKey of sortedCohortKeys) {
       const cohortRows = preEligibleRows.filter((item) => item.cohortKey === cohortKey);
 
@@ -1295,7 +1384,7 @@ export async function calibrateAdaptiveWorldModel(
           const obsId = String(item.row.id);
           const sample = extractMetricSample(item.row, item.execCtx, metricKind, settlementNetwork, knownAssets);
           if (!sample) continue;
-          if (newlyQuarantinedMadIds.has(obsId)) {
+          if (madExcludedMetricsByObsId.get(obsId)?.has(metricKind)) {
             groupQuarantinedSet.add(obsId);
             continue;
           }
@@ -1318,33 +1407,40 @@ export async function calibrateAdaptiveWorldModel(
         const madQuarantines: Array<{ observationId: string; reasonCode: QuarantineReasonCode; detail: Record<string, unknown> }> = [];
         let eligibleSamples = rawSamples;
 
-        if (metricKind !== "failure_rate" && rawSamples.length >= 5) {
+        if (!MAD_TAIL_RISK_EXEMPT_METRICS.has(metricKind) && rawSamples.length >= 5) {
           const flags = detectMadOutliers(
             rawSamples.map((s) => s.value),
             MAD_OUTLIER_THRESHOLD
           );
           const kept: ExtractedMetricSample[] = [];
           for (let i = 0; i < rawSamples.length; i += 1) {
-            if (flags[i]) {
-              const bad = rawSamples[i];
-              newlyQuarantinedMadIds.add(bad.observationId);
-              groupQuarantinedSet.add(bad.observationId);
-              if (!existingQuarantinedIds.has(bad.observationId)) {
-                existingQuarantinedIds.add(bad.observationId);
+            const candidate = rawSamples[i];
+            const candidateCtx = preEligibleById.get(candidate.observationId);
+            const isVerifiedFailedOutcome =
+              candidateCtx !== undefined &&
+              String(candidateCtx.row.verification ?? "") === "verified" &&
+              isFailedExecutionObservation(candidateCtx.row, candidateCtx.execCtx);
+            if (flags[i] && !isVerifiedFailedOutcome) {
+              const metricSet = madExcludedMetricsByObsId.get(candidate.observationId) ?? new Set<CalibrationMetricKind>();
+              metricSet.add(metricKind);
+              madExcludedMetricsByObsId.set(candidate.observationId, metricSet);
+              groupQuarantinedSet.add(candidate.observationId);
+              if (!existingQuarantinedIds.has(candidate.observationId)) {
+                existingQuarantinedIds.add(candidate.observationId);
                 madQuarantines.push({
-                  observationId: bad.observationId,
+                  observationId: candidate.observationId,
                   reasonCode: "statistical_anomaly",
                   detail: {
                     cohortKey,
                     metricKind,
-                    value: bad.value,
-                    unit: bad.unit,
+                    value: candidate.value,
+                    unit: candidate.unit,
                     thresholdModifiedZ: MAD_OUTLIER_THRESHOLD,
                   },
                 });
               }
             } else {
-              kept.push(rawSamples[i]);
+              kept.push(candidate);
             }
           }
           eligibleSamples = kept;

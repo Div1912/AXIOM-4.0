@@ -225,12 +225,25 @@ export function useServerTreasury(
     try {
       const res = await refreshTreasuryBalances(serverId);
       if ("error" in res) return res.error.message;
-      await loadForKey(workspace, userId, fetchKey, false);
+      setLoaded((prev) => ({
+        key: fetchKey,
+        serverId,
+        summary: res.data.summary,
+        policyVersions: prev?.key === fetchKey ? prev.policyVersions : [res.data.summary.policy],
+        activity: prev?.key === fetchKey ? prev.activity : null,
+        error: null,
+      }));
+      if (includeActivity || includePolicies) {
+        await loadForKey(workspace, userId, fetchKey, false);
+      }
+      if (res.data.snapshotsRecorded === 0 && res.data.observationErrors.length > 0) {
+        return res.data.observationErrors[0];
+      }
       return null;
     } finally {
       setIsRefreshing(false);
     }
-  }, [activeLoaded?.serverId, fetchKey, loadForKey, userId, workspace]);
+  }, [activeLoaded?.serverId, fetchKey, includeActivity, includePolicies, loadForKey, userId, workspace]);
 
   return useMemo(() => {
     if (!isGenuine || !workspace) {

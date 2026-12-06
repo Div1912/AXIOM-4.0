@@ -1,8 +1,25 @@
 import "server-only";
 import { createHash, randomUUID } from "node:crypto";
-import { encodeFunctionData, erc20Abi } from "viem";
+import { decodeFunctionData, encodeFunctionData, erc20Abi, parseAbi } from "viem";
+import {
+  AccountAllowanceApproveTransaction,
+  AccountId,
+  type Client,
+  ContractExecuteTransaction,
+  ContractId,
+  Hbar,
+  PrecheckStatusError,
+  type PrivateKey,
+  ReceiptStatusError,
+  TokenAssociateTransaction,
+  TokenId,
+  Transaction,
+  TransactionId,
+  TransferTransaction,
+} from "@hiero-ledger/sdk";
 import { HEDERA_NETWORKS, UNICHAIN_PROTOCOL_CONTRACTS } from "@/lib/networks";
 import { readServerConfig } from "@/lib/server/config";
+import { parseExactBaseUnits } from "@/lib/server/contracts";
 import {
   StoreError,
   requireUuid,
@@ -45,10 +62,10 @@ import {
   authorizeExecutionPlan,
   verifyPreSubmissionSafety,
 } from "@/lib/server/execution-safety";
-import { agentSigner, evmAddress, hashscan } from "@/lib/server/hedera";
+import { agentSigner, evmAddress, hashscan, inspectTokenAccess, newTransactionId } from "@/lib/server/hedera";
 import { anchorAuditRecord } from "@/lib/server/hcs";
 import { objectiveRevision } from "@/lib/server/agent";
-import { SAUCERSWAP } from "@/lib/server/saucerswap";
+import { SAUCERSWAP, quoteSwap, requote } from "@/lib/server/saucerswap";
 import { runAgentRegretAndAdaptiveStep } from "@/lib/server/intelligence-engine";
 import type { RecoveryTrigger } from "@/lib/server/intelligence-recovery";
 import { canonicalJson, createWorkspace, ensureUser, createObjective } from "@/lib/server/store";
@@ -116,11 +133,39 @@ export type ExecutionEngineSubmitHook = (
   uncertain?: boolean;
 }>;
 
+const AGENT_MAX_TINYBARS = BigInt(500_000_000);
+const HEDERA_RECEIPT_TIMEOUT_MS = 25_000;
+const HEDERA_ACCOUNT_ID_RE = /^\d+\.\d+\.\d+$/;
+const MAX_UINT256_STR = ((BigInt(1) << BigInt(256)) - BigInt(1)).toString();
+const SAUCERSWAP_V1_SWAP_ABI = parseAbi([
+  "function swapExactETHForTokens(uint256,address[],address,uint256) payable returns (uint256[])",
+  "function swapETHForExactTokens(uint256,address[],address,uint256) payable returns (uint256[])",
+]);
+
+export interface NativeHederaAgentAdapters {
+  getAgentSigner?: () => { accountId: string; key: PrivateKey; client: Client } | null;
+  quoteLocalSwap?: typeof quoteSwap;
+  requoteLocalSwap?: typeof requote;
+  inspectTokenAccess?: typeof inspectTokenAccess;
+  generateTransactionId?: (payerAccountId: string) => string;
+  submitHederaTransaction?: (input: {
+    kind: "local-swap" | "settlement-transfer" | "token-association" | "allowance-approval";
+    operation: ExecutionPlanOperationRecord;
+    signer: { accountId: string; key: PrivateKey; client: Client };
+    transactionId: string;
+    tx: Transaction;
+  }) => Promise<{
+    transactionId?: string | null;
+    receiptStatus?: string | null;
+  }>;
+}
+
 export interface ExecutionEngineDeps {
   crossChainAdapters?: CrossChainExecAdapters;
   reconcileAdapters?: ReconcileAdapters;
   recoveryPlannerDeps?: ExecutionRecoveryPlannerDeps;
   submitHook?: ExecutionEngineSubmitHook;
+  hederaAgentAdapters?: NativeHederaAgentAdapters;
   anchorHcsEnabled?: boolean;
 }
 
@@ -136,9 +181,16 @@ function normalizeRecoveryTrigger(raw?: string): RecoveryTrigger | "authorizatio
   return "failed_tx";
 }
 
-function parseAuthorizationModeFromPlan(
-  authPayload: Row | undefined
-): { mode: "agent" | "wallet"; signerAccount: string; policyId: string; intentHash: string } {
+function parseAuthorizationModeFromPlan(authPayload: Row | undefined): {
+  mode: "agent" | "wallet";
+  signerAccount: string;
+  policyId: string;
+  intentHash: string;
+  recipient: string | null;
+  slippageBps: number | null;
+  approvedContracts: string[];
+  operationSigners: Record<string, string>;
+} {
   const scope =
     authPayload && typeof authPayload === "object" && !Array.isArray(authPayload)
       ? authPayload
@@ -147,14 +199,608 @@ function parseAuthorizationModeFromPlan(
     scope.binding && typeof scope.binding === "object" && !Array.isArray(scope.binding)
       ? (scope.binding as Record<string, unknown>)
       : {};
-  const mode = binding.mode === "agent" ? "agent" : "wallet";
+  const mode =
+    binding.mode === "agent" || (binding.mode === undefined && scope.mode === "agent")
+      ? "agent"
+      : "wallet";
   const signerAccount =
     typeof binding.signerAccount === "string" && binding.signerAccount.trim()
       ? binding.signerAccount.trim()
-      : "wallet-signer";
+      : typeof scope.signerAccount === "string" && scope.signerAccount.trim()
+        ? scope.signerAccount.trim()
+        : "wallet-signer";
   const policyId = typeof binding.policyId === "string" ? binding.policyId : "";
   const intentHash = typeof scope.intentHash === "string" ? scope.intentHash : sha256Hex(binding);
-  return { mode, signerAccount, policyId, intentHash };
+  const recipient =
+    typeof binding.recipient === "string" && binding.recipient.trim()
+      ? binding.recipient.trim()
+      : typeof scope.recipient === "string" && scope.recipient.trim()
+        ? scope.recipient.trim()
+        : null;
+  const slippageBps =
+    typeof binding.slippageBps === "number" && Number.isInteger(binding.slippageBps)
+      ? binding.slippageBps
+      : null;
+  const approvedContracts = Array.isArray(binding.approvedContracts)
+    ? binding.approvedContracts.filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+    : [];
+  const rawOpSigners =
+    scope.operationSigners && typeof scope.operationSigners === "object" && !Array.isArray(scope.operationSigners)
+      ? (scope.operationSigners as Record<string, unknown>)
+      : {};
+  const operationSigners: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rawOpSigners)) {
+    if (typeof v === "string" && v.trim()) operationSigners[k] = v.trim();
+  }
+  return { mode, signerAccount, policyId, intentHash, recipient, slippageBps, approvedContracts, operationSigners };
+}
+
+function readStrField(obj: Record<string, unknown> | null | undefined, key: string): string | null {
+  const val = obj?.[key];
+  return typeof val === "string" && val.trim().length > 0 ? val.trim() : null;
+}
+
+async function executeSignedHederaTx(input: {
+  kind: "local-swap" | "settlement-transfer" | "token-association" | "allowance-approval";
+  operation: ExecutionPlanOperationRecord;
+  signer: { accountId: string; key: PrivateKey; client: Client };
+  transactionId: string;
+  tx: Transaction;
+  adapters?: NativeHederaAgentAdapters;
+  successSummary: string;
+}): Promise<Awaited<ReturnType<ExecutionEngineSubmitHook>>> {
+  let txRef = input.transactionId;
+  let broadcast = false;
+  try {
+    if (input.adapters?.submitHederaTransaction) {
+      const mocked = await input.adapters.submitHederaTransaction({
+        kind: input.kind,
+        operation: input.operation,
+        signer: input.signer,
+        transactionId: input.transactionId,
+        tx: input.tx,
+      });
+      broadcast = true;
+      txRef = (mocked.transactionId?.trim() || input.transactionId).trim();
+      const statusNote = mocked.receiptStatus ? ` (${mocked.receiptStatus})` : "";
+      return {
+        submitted: true,
+        status: "submitted",
+        txReference: txRef,
+        explorerUrl: hashscan("testnet", txRef),
+        reason: `${input.successSummary}${statusNote}.`,
+      };
+    }
+
+    const response = await input.tx.execute(input.signer.client);
+    broadcast = true;
+    txRef = response.transactionId?.toString() ?? input.transactionId;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const receipt = await Promise.race([
+      response.getReceipt(input.signer.client),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), HEDERA_RECEIPT_TIMEOUT_MS);
+      }),
+    ]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+    if (!receipt) {
+      return {
+        submitted: true,
+        status: "submitted",
+        txReference: txRef,
+        explorerUrl: hashscan("testnet", txRef),
+        reason: `${input.successSummary} (submitted; receipt pending Mirror Node confirmation).`,
+      };
+    }
+    return {
+      submitted: true,
+      status: "submitted",
+      txReference: txRef,
+      explorerUrl: hashscan("testnet", txRef),
+      reason: `${input.successSummary} (${String(receipt.status)}).`,
+    };
+  } catch (err) {
+    if (err instanceof PrecheckStatusError && String(err.status) !== "DUPLICATE_TRANSACTION") {
+      return {
+        submitted: false,
+        status: "failed",
+        recoveryRequired: true,
+        trigger: "failed_tx",
+        reason: `Hedera network precheck rejected transaction before consensus (${String(err.status)}).`,
+      };
+    }
+    if (err instanceof ReceiptStatusError || broadcast) {
+      return {
+        submitted: true,
+        status: "submitted",
+        txReference: txRef,
+        explorerUrl: hashscan("testnet", txRef),
+        reason:
+          err instanceof ReceiptStatusError
+            ? `Hedera transaction reached consensus with status ${String(err.status)}; awaiting Mirror Node reconciliation.`
+            : `Hedera transaction broadcast outcome uncertain (${err instanceof Error ? err.message : "unknown"}); awaiting Mirror Node reconciliation.`,
+      };
+    }
+    throw err;
+  }
+}
+
+async function executeNativeHederaAgentOperation(input: {
+  plan: ExecutionPlanRecord;
+  operation: ExecutionPlanOperationRecord;
+  authInfo: ReturnType<typeof parseAuthorizationModeFromPlan>;
+  objectiveRecipient: string | null;
+  objectiveDeadline: string | null;
+  walletAddress: string | null;
+  adapters?: NativeHederaAgentAdapters;
+}): Promise<Awaited<ReturnType<ExecutionEngineSubmitHook>>> {
+  const { plan, operation, authInfo, objectiveRecipient, objectiveDeadline, walletAddress, adapters } = input;
+  assertMainnetExecutionDisabled(operation.network, plan.environment);
+
+  if (operation.network !== "hedera-testnet") {
+    return {
+      submitted: false,
+      status: "blocked",
+      reason: "Autonomous agent execution is restricted exclusively to hedera-testnet.",
+    };
+  }
+
+  let signer: { accountId: string; key: PrivateKey; client: Client } | null = null;
+  try {
+    signer = (adapters?.getAgentSigner ?? agentSigner)();
+  } catch (err) {
+    return {
+      submitted: false,
+      status: "blocked",
+      reason: err instanceof Error ? err.message : "Dedicated Hedera testnet agent signer configuration is invalid.",
+    };
+  }
+
+  if (!signer) {
+    return {
+      submitted: false,
+      status: "blocked",
+      reason: "Dedicated Hedera testnet agent signer (HEDERA_OPERATOR_ID / HEDERA_OPERATOR_KEY) is not configured.",
+    };
+  }
+
+  const opSigner = authInfo.operationSigners[operation.id];
+  if (opSigner && opSigner !== signer.accountId) {
+    return {
+      submitted: false,
+      status: "blocked",
+      reason: `Operation signer (${opSigner}) does not match dedicated Hedera testnet agent (${signer.accountId}).`,
+    };
+  }
+  if (authInfo.signerAccount !== "wallet-signer" && authInfo.signerAccount !== signer.accountId) {
+    return {
+      submitted: false,
+      status: "blocked",
+      reason: `Authorized signer (${authInfo.signerAccount}) does not match dedicated Hedera testnet agent (${signer.accountId}).`,
+    };
+  }
+  if (walletAddress && walletAddress !== signer.accountId) {
+    return {
+      submitted: false,
+      status: "blocked",
+      reason: `Operation wallet (${walletAddress}) does not match dedicated Hedera testnet agent (${signer.accountId}).`,
+    };
+  }
+
+  const nowMs = Date.now();
+  const nowSec = Math.floor(nowMs / 1000);
+  const expiryCandidatesMs = [operation.expiresAt, plan.expiresAt, objectiveDeadline]
+    .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+    .map((iso) => Date.parse(iso))
+    .filter((ms) => Number.isFinite(ms));
+  if (expiryCandidatesMs.some((ms) => ms <= nowMs)) {
+    return {
+      submitted: false,
+      status: "blocked",
+      recoveryRequired: true,
+      trigger: "quote_expiration",
+      reason: "Operation, plan, or objective deadline has already expired.",
+    };
+  }
+  const earliestExpirySec =
+    expiryCandidatesMs.length > 0
+      ? Math.min(...expiryCandidatesMs.map((ms) => Math.floor(ms / 1000)))
+      : nowSec + 170;
+
+  const opKind = operation.kind as string;
+  const genTxId = adapters?.generateTransactionId ?? newTransactionId;
+
+  if (opKind === "reconcile") {
+    return {
+      submitted: true,
+      status: "confirmed",
+      reason: "Reconciliation checkpoint verified.",
+    };
+  }
+
+  if (opKind === "local-swap") {
+    const testnetUsdc = HEDERA_NETWORKS.testnet.usdcAsset.identifier;
+    if (operation.inputAssetId !== "HBAR" || operation.outputAssetId !== testnetUsdc) {
+      return {
+        submitted: false,
+        status: "blocked",
+        reason: `Native SaucerSwap V1 agent swap supports HBAR -> ${testnetUsdc} only (got ${operation.inputAssetId} -> ${String(operation.outputAssetId)}).`,
+      };
+    }
+
+    const inputAmt = BigInt(parseExactBaseUnits(operation.inputAmount, "inputAmount", true));
+    if (inputAmt <= BigInt(0) || inputAmt > AGENT_MAX_TINYBARS) {
+      return {
+        submitted: false,
+        status: "blocked",
+        reason: `Agent local-swap inputAmount (${operation.inputAmount}) must be within (0, ${AGENT_MAX_TINYBARS.toString()}] tinybars.`,
+      };
+    }
+
+    const routerId = SAUCERSWAP.testnet.router;
+    const routerEvm = evmAddress(routerId).toLowerCase();
+    if (authInfo.approvedContracts.length > 0) {
+      const routerAllowed = authInfo.approvedContracts.some(
+        (c) => c === routerId || c.toLowerCase() === routerEvm
+      );
+      if (!routerAllowed) {
+        return {
+          submitted: false,
+          status: "blocked",
+          reason: `SaucerSwap V1 router ${routerId} is not present in authorized approvedContracts.`,
+        };
+      }
+    }
+
+    const explicitRecipient =
+      readStrField(operation.settlementVerification, "recipient") ??
+      readStrField(operation.expectedEffects, "recipient");
+    const recipient = explicitRecipient ?? authInfo.recipient ?? objectiveRecipient ?? signer.accountId;
+    if (authInfo.recipient && recipient !== authInfo.recipient) {
+      return {
+        submitted: false,
+        status: "blocked",
+        reason: `Swap recipient (${recipient}) diverges from authorized objective recipient (${authInfo.recipient}).`,
+      };
+    }
+    if (!HEDERA_ACCOUNT_ID_RE.test(recipient)) {
+      return {
+        submitted: false,
+        status: "blocked",
+        reason: `Invalid Hedera recipient account ID '${recipient}'.`,
+      };
+    }
+
+    const slippageBps = Math.min(1000, Math.max(0, authInfo.slippageBps ?? 200));
+    const quoteFn = adapters?.quoteLocalSwap ?? quoteSwap;
+    const requoteFn = adapters?.requoteLocalSwap ?? requote;
+
+    let quoteResult: Awaited<ReturnType<typeof quoteSwap>>;
+    try {
+      quoteResult = await quoteFn("testnet", {
+        tokenOut: testnetUsdc,
+        amountIn: operation.inputAmount,
+        slippageBps,
+        sender: signer.accountId,
+        recipient,
+      });
+    } catch (err) {
+      return {
+        submitted: false,
+        status: "blocked",
+        recoveryRequired: true,
+        trigger: "quote_expiration",
+        reason: err instanceof Error ? err.message : "Failed to obtain live SaucerSwap V1 quote.",
+      };
+    }
+
+    const { quote, calldata, deadline: quoteDeadline } = quoteResult;
+    if (!quote.association.satisfied) {
+      return {
+        submitted: false,
+        status: "blocked",
+        reason: quote.association.detail,
+      };
+    }
+    if (quote.simulation.status === "failed") {
+      return {
+        submitted: false,
+        status: "blocked",
+        recoveryRequired: true,
+        trigger: "quote_expiration",
+        reason: `SaucerSwap V1 pre-broadcast simulation failed: ${quote.simulation.detail}`,
+      };
+    }
+
+    const opMinOut = operation.minOutputAmount
+      ? BigInt(parseExactBaseUnits(operation.minOutputAmount, "minOutputAmount", true))
+      : BigInt(0);
+    if (opMinOut > BigInt(0) && BigInt(quote.expectedOut) < opMinOut) {
+      return {
+        submitted: false,
+        status: "blocked",
+        recoveryRequired: true,
+        trigger: "quote_expiration",
+        reason: `SaucerSwap V1 expected output (${quote.expectedOut}) is below authorized minOutputAmount (${opMinOut.toString()}).`,
+      };
+    }
+
+    const effectiveMinOut = opMinOut > BigInt(quote.minOut) ? opMinOut : BigInt(quote.minOut);
+    const effectiveDeadlineSec = Math.min(quoteDeadline, earliestExpirySec);
+    if (effectiveDeadlineSec <= nowSec) {
+      return {
+        submitted: false,
+        status: "blocked",
+        recoveryRequired: true,
+        trigger: "quote_expiration",
+        reason: "Swap deadline is not in the future.",
+      };
+    }
+
+    let finalCalldata = calldata as `0x${string}`;
+    if (effectiveMinOut !== BigInt(quote.minOut) || effectiveDeadlineSec !== quoteDeadline) {
+      const decoded = decodeFunctionData({
+        abi: SAUCERSWAP_V1_SWAP_ABI,
+        data: calldata as `0x${string}`,
+      });
+      if (decoded.functionName === "swapExactETHForTokens") {
+        const [, path, to] = decoded.args as readonly [
+          bigint,
+          readonly `0x${string}`[],
+          `0x${string}`,
+          bigint,
+        ];
+        finalCalldata = encodeFunctionData({
+          abi: SAUCERSWAP_V1_SWAP_ABI,
+          functionName: "swapExactETHForTokens",
+          args: [effectiveMinOut, [...path], to, BigInt(effectiveDeadlineSec)],
+        });
+      }
+    }
+
+    let fresh: Awaited<ReturnType<typeof requote>>;
+    try {
+      fresh = await requoteFn("testnet", {
+        ...quote,
+        minOut: effectiveMinOut.toString(),
+      });
+    } catch (err) {
+      return {
+        submitted: false,
+        status: "blocked",
+        recoveryRequired: true,
+        trigger: "quote_expiration",
+        reason: err instanceof Error ? err.message : "Failed to requote SaucerSwap V1 before broadcast.",
+      };
+    }
+    if (!fresh.ok || (opMinOut > BigInt(0) && BigInt(fresh.current) < opMinOut)) {
+      return {
+        submitted: false,
+        status: "blocked",
+        recoveryRequired: true,
+        trigger: "quote_expiration",
+        reason: `SaucerSwap V1 requote (${fresh.current}) moved below minimum output bound (${effectiveMinOut.toString()}).`,
+      };
+    }
+
+    const txIdStr = genTxId(signer.accountId);
+    const contractTx = await new ContractExecuteTransaction()
+      .setTransactionId(TransactionId.fromString(txIdStr))
+      .setContractId(ContractId.fromString(quote.router))
+      .setGas(Number(quote.gasLimit))
+      .setPayableAmount(Hbar.fromTinybars(operation.inputAmount))
+      .setFunctionParameters(Buffer.from(finalCalldata.slice(2), "hex"))
+      .setMaxTransactionFee(Hbar.fromTinybars(quote.maxNetworkFee))
+      .freezeWith(signer.client)
+      .sign(signer.key);
+
+    return executeSignedHederaTx({
+      kind: "local-swap",
+      operation,
+      signer,
+      transactionId: txIdStr,
+      tx: contractTx,
+      adapters,
+      successSummary: `Submitted native SaucerSwap V1 swap (${operation.inputAmount} tinybars -> minOut ${effectiveMinOut.toString()}, recipient ${recipient})`,
+    });
+  }
+
+  if (opKind === "settlement-transfer") {
+    const explicitRecipient =
+      readStrField(operation.settlementVerification, "recipient") ??
+      readStrField(operation.expectedEffects, "recipient");
+    const recipient = explicitRecipient ?? authInfo.recipient ?? objectiveRecipient;
+    if (!recipient || !HEDERA_ACCOUNT_ID_RE.test(recipient)) {
+      return {
+        submitted: false,
+        status: "blocked",
+        reason: "Settlement transfer requires a valid Hedera recipient account ID.",
+      };
+    }
+    if (authInfo.recipient && recipient !== authInfo.recipient) {
+      return {
+        submitted: false,
+        status: "blocked",
+        reason: `Transfer recipient (${recipient}) diverges from authorized recipient (${authInfo.recipient}).`,
+      };
+    }
+    if (recipient === signer.accountId) {
+      return {
+        submitted: false,
+        status: "blocked",
+        reason: "Settlement transfer requires distinct sender and recipient accounts.",
+      };
+    }
+
+    const amt = BigInt(parseExactBaseUnits(operation.inputAmount, "inputAmount", true));
+    if (amt <= BigInt(0)) {
+      return {
+        submitted: false,
+        status: "blocked",
+        reason: "Settlement transfer amount must be greater than zero.",
+      };
+    }
+
+    const txIdStr = genTxId(signer.accountId);
+    const transferTx = new TransferTransaction()
+      .setTransactionId(TransactionId.fromString(txIdStr))
+      .setMaxTransactionFee(Hbar.fromTinybars("200000000"));
+
+    if (operation.inputAssetId === "HBAR") {
+      if (amt > AGENT_MAX_TINYBARS) {
+        return {
+          submitted: false,
+          status: "blocked",
+          reason: `Agent HBAR settlement transfer (${amt.toString()}) exceeds AGENT_MAX_TINYBARS.`,
+        };
+      }
+      transferTx
+        .addHbarTransfer(AccountId.fromString(signer.accountId), Hbar.fromTinybars((-amt).toString()))
+        .addHbarTransfer(AccountId.fromString(recipient), Hbar.fromTinybars(amt.toString()));
+    } else if (HEDERA_ACCOUNT_ID_RE.test(operation.inputAssetId)) {
+      const inspectFn = adapters?.inspectTokenAccess ?? inspectTokenAccess;
+      const access = await inspectFn("testnet", recipient, operation.inputAssetId);
+      if (!access.exists || (!access.associated && !access.autoAssociation)) {
+        return {
+          submitted: false,
+          status: "blocked",
+          reason: `Recipient ${recipient} must associate token ${operation.inputAssetId} before settlement transfer.`,
+        };
+      }
+      transferTx
+        .addTokenTransfer(TokenId.fromString(operation.inputAssetId), AccountId.fromString(signer.accountId), -amt)
+        .addTokenTransfer(TokenId.fromString(operation.inputAssetId), AccountId.fromString(recipient), amt);
+    } else {
+      return {
+        submitted: false,
+        status: "blocked",
+        reason: `Unsupported Hedera transfer asset '${operation.inputAssetId}'.`,
+      };
+    }
+
+    const signedTransfer = await transferTx.freezeWith(signer.client).sign(signer.key);
+    return executeSignedHederaTx({
+      kind: "settlement-transfer",
+      operation,
+      signer,
+      transactionId: txIdStr,
+      tx: signedTransfer,
+      adapters,
+      successSummary: `Submitted Hedera settlement transfer (${amt.toString()} ${operation.inputAssetId} -> ${recipient})`,
+    });
+  }
+
+  if (opKind === "token-association" || opKind === "associate-token") {
+    const tokenId =
+      operation.outputAssetId && HEDERA_ACCOUNT_ID_RE.test(operation.outputAssetId)
+        ? operation.outputAssetId
+        : HEDERA_ACCOUNT_ID_RE.test(operation.inputAssetId)
+          ? operation.inputAssetId
+          : null;
+    if (!tokenId) {
+      return {
+        submitted: false,
+        status: "blocked",
+        reason: "Missing Hedera HTS token ID for token association.",
+      };
+    }
+
+    const txIdStr = genTxId(signer.accountId);
+    const assocTx = await new TokenAssociateTransaction()
+      .setTransactionId(TransactionId.fromString(txIdStr))
+      .setAccountId(AccountId.fromString(signer.accountId))
+      .setTokenIds([TokenId.fromString(tokenId)])
+      .setMaxTransactionFee(Hbar.fromTinybars("500000000"))
+      .freezeWith(signer.client)
+      .sign(signer.key);
+
+    return executeSignedHederaTx({
+      kind: "token-association",
+      operation,
+      signer,
+      transactionId: txIdStr,
+      tx: assocTx,
+      adapters,
+      successSummary: `Submitted HTS token association (${signer.accountId} -> ${tokenId})`,
+    });
+  }
+
+  if (opKind === "allowance-approval" || opKind === "approve-allowance") {
+    const spender =
+      readStrField(operation.settlementVerification, "spender") ??
+      readStrField(operation.expectedEffects, "spender") ??
+      readStrField(operation.settlementVerification, "router") ??
+      readStrField(operation.expectedEffects, "router") ??
+      authInfo.approvedContracts[0] ??
+      null;
+    if (!spender || !HEDERA_ACCOUNT_ID_RE.test(spender)) {
+      return {
+        submitted: false,
+        status: "blocked",
+        reason: "Hedera allowance approval requires a valid Hedera spender contract/account ID.",
+      };
+    }
+
+    const amt = BigInt(parseExactBaseUnits(operation.inputAmount, "inputAmount", true));
+    if (amt <= BigInt(0) || amt.toString() === MAX_UINT256_STR) {
+      return {
+        submitted: false,
+        status: "blocked",
+        reason: "Hedera allowance approval must be strictly bounded and positive.",
+      };
+    }
+
+    const txIdStr = genTxId(signer.accountId);
+    const approveTx = new AccountAllowanceApproveTransaction()
+      .setTransactionId(TransactionId.fromString(txIdStr))
+      .setMaxTransactionFee(Hbar.fromTinybars("200000000"));
+
+    if (operation.inputAssetId === "HBAR") {
+      if (amt > AGENT_MAX_TINYBARS) {
+        return {
+          submitted: false,
+          status: "blocked",
+          reason: `Agent HBAR allowance (${amt.toString()}) exceeds AGENT_MAX_TINYBARS.`,
+        };
+      }
+      approveTx.approveHbarAllowance(
+        AccountId.fromString(signer.accountId),
+        AccountId.fromString(spender),
+        Hbar.fromTinybars(amt.toString())
+      );
+    } else if (HEDERA_ACCOUNT_ID_RE.test(operation.inputAssetId)) {
+      approveTx.approveTokenAllowance(
+        TokenId.fromString(operation.inputAssetId),
+        AccountId.fromString(signer.accountId),
+        AccountId.fromString(spender),
+        amt
+      );
+    } else {
+      return {
+        submitted: false,
+        status: "blocked",
+        reason: `Unsupported Hedera allowance asset '${operation.inputAssetId}'.`,
+      };
+    }
+
+    const signedApprove = await approveTx.freezeWith(signer.client).sign(signer.key);
+    return executeSignedHederaTx({
+      kind: "allowance-approval",
+      operation,
+      signer,
+      transactionId: txIdStr,
+      tx: signedApprove,
+      adapters,
+      successSummary: `Submitted bounded Hedera allowance approval (${amt.toString()} ${operation.inputAssetId} -> ${spender})`,
+    });
+  }
+
+  return {
+    submitted: false,
+    status: "blocked",
+    reason: `Operation kind '${operation.kind}' is not supported for autonomous Hedera testnet agent execution.`,
+  };
 }
 
 /**
@@ -193,15 +839,39 @@ export function buildProductionLifecycleDeps(opts?: ExecutionEngineDeps): Execut
         };
       }
 
-      const authInfo = await transaction(db, userId, async (tx) => {
-        const row = (
+      const authCtx = await transaction(db, userId, async (tx) => {
+        const authRow = (
           await tx.query<{ scope_payload: Row | null }>(
             "select scope_payload from authorizations where workspace_id = $1 and id = $2",
             [workspaceId, operation.authorizationId]
           )
         ).rows[0];
-        return parseAuthorizationModeFromPlan(row?.scope_payload ?? undefined);
+        const objRow = (
+          await tx.query<{ destination_account_id: string; deadline: Date | string }>(
+            "select destination_account_id, deadline from objectives where workspace_id = $1 and id = $2",
+            [workspaceId, plan.objectiveId]
+          )
+        ).rows[0];
+        const walletRow = operation.walletId
+          ? (
+              await tx.query<{ address: string }>(
+                "select address from wallets where workspace_id = $1 and id = $2",
+                [workspaceId, operation.walletId]
+              )
+            ).rows[0]
+          : null;
+        return {
+          authInfo: parseAuthorizationModeFromPlan(authRow?.scope_payload ?? undefined),
+          objectiveRecipient: objRow ? String(objRow.destination_account_id) : null,
+          objectiveDeadline: objRow
+            ? objRow.deadline instanceof Date
+              ? objRow.deadline.toISOString()
+              : String(objRow.deadline)
+            : null,
+          walletAddress: walletRow ? String(walletRow.address) : null,
+        };
       });
+      const { authInfo, objectiveRecipient, objectiveDeadline, walletAddress } = authCtx;
 
       const intentHash =
         typeof operation.reconciliationEvidence?.preparedIntentHash === "string"
@@ -217,7 +887,12 @@ export function buildProductionLifecycleDeps(opts?: ExecutionEngineDeps): Execut
         });
       }
 
-      if (CROSS_CHAIN_KINDS.has(operation.kind)) {
+      const isHederaAgentAllowance =
+        (operation.kind === "allowance-approval" || (operation.kind as string) === "approve-allowance") &&
+        operation.network === "hedera-testnet" &&
+        authInfo.mode === "agent";
+
+      if (CROSS_CHAIN_KINDS.has(operation.kind) && !isHederaAgentAllowance) {
         const prep = await prepareCrossChainExecutionStep(db, userId, workspaceId, {
           planId: plan.id,
           operationId: operation.id,
@@ -273,14 +948,15 @@ export function buildProductionLifecycleDeps(opts?: ExecutionEngineDeps): Execut
       }
 
       if (authInfo.mode === "agent") {
-        const signer = agentSigner();
-        if (!signer) {
-          return {
-            submitted: false,
-            status: "blocked",
-            reason: "Dedicated Hedera testnet agent signer (HEDERA_OPERATOR_ID / HEDERA_OPERATOR_KEY) is not configured.",
-          };
-        }
+        return executeNativeHederaAgentOperation({
+          plan,
+          operation,
+          authInfo,
+          objectiveRecipient,
+          objectiveDeadline,
+          walletAddress,
+          adapters: opts?.hederaAgentAdapters,
+        });
       }
 
       return {
@@ -385,9 +1061,51 @@ export async function reconcilePlanOperation(
   userId: string,
   workspaceId: string,
   input: { operationId: string; txReference?: string; minEvmConfirmations?: number },
-  adapters?: ReconcileAdapters
+  adapters?: ReconcileAdapters,
+  depsOpts?: Pick<ExecutionEngineDeps, "anchorHcsEnabled">
 ): Promise<ReconciliationResult> {
-  return reconcileOperationOutcome(db, userId, workspaceId, { ...input, adapters });
+  const result = await reconcileOperationOutcome(db, userId, workspaceId, { ...input, adapters });
+  if (result.nextStatus === "confirmed" && result.objectiveCompleted) {
+    const validWsId = requireUuid(workspaceId, "workspace");
+    const readyForPhaseD = await transaction(db, userId, async (tx) => {
+      const planRow = (
+        await tx.query<{ status: string; payload: Row | null }>(
+          "select status, payload from execution_plans where workspace_id = $1 and id = $2",
+          [validWsId, result.planId]
+        )
+      ).rows[0];
+      if (!planRow || !["authorized", "executing", "recovering"].includes(String(planRow.status))) {
+        return false;
+      }
+      const payload =
+        planRow.payload && typeof planRow.payload === "object" && !Array.isArray(planRow.payload)
+          ? planRow.payload
+          : {};
+      if (typeof payload.completionAuditRecordId === "string") {
+        return false;
+      }
+      const ops = (
+        await tx.query<{ status: string }>(
+          "select status from execution_plan_operations where workspace_id = $1 and plan_id = $2 and status <> 'cancelled'",
+          [validWsId, result.planId]
+        )
+      ).rows;
+      return ops.length > 0 && ops.every((o) => o.status === "confirmed");
+    });
+
+    if (readyForPhaseD) {
+      const prodDeps = buildProductionLifecycleDeps({ anchorHcsEnabled: depsOpts?.anchorHcsEnabled });
+      await stepExecutionLifecycle(db, userId, validWsId, {
+        planId: result.planId,
+        maxSteps: 1,
+        deps: {
+          anchorHcs: prodDeps.anchorHcs,
+          evalRegretAdaptive: prodDeps.evalRegretAdaptive,
+        },
+      });
+    }
+  }
+  return result;
 }
 
 export async function triggerPlanRecovery(

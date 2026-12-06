@@ -1273,9 +1273,73 @@ export async function claimEligiblePlanOperations(
         [validWsId]
       )
     ).rows[0];
-    if (polRow && asObject(polRow.permissions).executionPaused === true) {
+    if (!polRow || asObject(polRow.permissions).executionPaused === true) {
       throw new StoreError("conflict", "Workspace execution is paused by emergency controls.");
     }
+
+    const opAuthRefRows = (
+      await tx.query<{ authorization_id: string | null }>(
+        `select distinct authorization_id
+         from execution_plan_operations
+         where workspace_id = $1 and plan_id = $2
+           and status in ('authorized', 'reserved', 'ready', 'submitting')`,
+        [validWsId, validPlanId]
+      )
+    ).rows;
+    const explicitAuthIds = opAuthRefRows
+      .map((r) => r.authorization_id)
+      .filter((id): id is string => typeof id === "string" && id.length > 0);
+    const hasNullAuthOp = opAuthRefRows.some((r) => !r.authorization_id);
+
+    if (explicitAuthIds.length > 0) {
+      const { rows: authRows } = await tx.query<{
+        id: string;
+        revoked_at: Date | string | null;
+        unexpired: boolean;
+      }>(
+        `select id, revoked_at, (expires_at > now()) as unexpired
+         from authorizations
+         where workspace_id = $1 and id = any($2::uuid[])`,
+        [validWsId, explicitAuthIds]
+      );
+      if (authRows.length !== explicitAuthIds.length) {
+        throw new StoreError("conflict", "Execution plan references a missing authorization.");
+      }
+      for (const a of authRows) {
+        if (a.revoked_at !== null) {
+          throw new StoreError("conflict", "Execution plan authorization has been revoked.");
+        }
+        if (!a.unexpired) {
+          throw new StoreError("conflict", "Execution plan authorization has expired.");
+        }
+      }
+    }
+
+    const { rows: planAuthRows } = await tx.query<{
+      id: string;
+      revoked_at: Date | string | null;
+      unexpired: boolean;
+    }>(
+      `select id, revoked_at, (expires_at > now()) as unexpired
+       from authorizations
+       where workspace_id = $1
+         and (plan_id = $2 or (plan_id is null and objective_id = $3 and strategy_id = $4))
+       order by created_at desc`,
+      [validWsId, validPlanId, planRow.objective_id, planRow.strategy_id]
+    );
+    if (planAuthRows.length > 0 && !planAuthRows.some((a) => a.revoked_at === null && a.unexpired)) {
+      throw new StoreError("conflict", "Execution plan authorization has been revoked or expired.");
+    }
+
+    const writerApproverCount = (
+      await tx.query<{ cnt: number }>(
+        `select count(distinct user_id)::int as cnt
+         from workspace_members
+         where workspace_id = $1 and role in ('owner', 'approver', 'operator')`,
+        [validWsId]
+      )
+    ).rows[0]?.cnt ?? 0;
+    const enforceSeparationOfDuties = writerApproverCount > 1;
 
     const claimRes = await tx.query<Row>(
       `with eligible as (
@@ -1292,6 +1356,26 @@ export async function claimEligiblePlanOperations(
                and op.tx_reference is null
                and op.lease_expires_at is not null
                and op.lease_expires_at <= now()
+             )
+           )
+           and (
+             not $6::boolean
+             or not exists (
+               select 1 from authorizations a
+               where a.workspace_id = $1
+                 and a.id = coalesce(
+                   op.authorization_id,
+                   (
+                     select a2.id from authorizations a2
+                     where a2.workspace_id = $1
+                       and a2.revoked_at is null
+                       and a2.expires_at > now()
+                       and (a2.plan_id = op.plan_id or (a2.plan_id is null and a2.objective_id = $8 and a2.strategy_id = $9))
+                     order by a2.created_at desc
+                     limit 1
+                   )
+                 )
+                 and a.authorized_by = $7::uuid
              )
            )
            and not exists (
@@ -1314,7 +1398,17 @@ export async function claimEligiblePlanOperations(
        from eligible
        where target.id = eligible.id
        returning target.*, eligible.prior_status`,
-      [validWsId, validPlanId, maxConcurrent, workerId, leaseSeconds]
+      [
+        validWsId,
+        validPlanId,
+        maxConcurrent,
+        workerId,
+        leaseSeconds,
+        enforceSeparationOfDuties,
+        userId,
+        planRow.objective_id,
+        planRow.strategy_id,
+      ]
     );
 
     if (claimRes.rows.length === 0) {

@@ -3,7 +3,7 @@
 // Test users and test-tagged records persist by design (auth users need the admin API to delete; history is append-only).
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import path from "node:path";
 import test from "node:test";
 import pg from "pg";
@@ -290,8 +290,22 @@ const sweep = (headers = {}) => call("/api/agent/process", { method: "POST", hea
 const skipSweep = skipSession || (!process.env.CRON_SECRET && "CRON_SECRET is required for the background sweep");
 
 test("the background sweep accepts only the shared secret, refuses overlap, advances runs and monitors genuine testnet balances", { skip: skipSweep }, async () => {
-  const secretHeader = { authorization: `Bearer ${process.env.CRON_SECRET}` };
+  const hmacHeaders = () => {
+    const dispatchId = randomUUID();
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const path = "/api/agent/process";
+    const sig = createHmac("sha256", process.env.CRON_SECRET)
+      .update(`v1.${timestamp}.${dispatchId}.${path}`, "utf8")
+      .digest("hex");
+    return {
+      "x-axiom-dispatch-id": dispatchId,
+      "x-axiom-timestamp": timestamp,
+      "x-axiom-path": path,
+      "x-axiom-signature": sig,
+    };
+  };
   assert.equal((await sweep()).status, 401);
+  assert.equal((await sweep({ authorization: `Bearer ${process.env.CRON_SECRET}` })).status, 401, "static Bearer rejected fail-closed");
   assert.equal((await sweep({ authorization: "Bearer guess", origin: "https://evil.example" })).status, 401);
   assert.equal((await call("/api/agent/process")).status, 405, "state-changing sweeps are POST only");
 
@@ -322,7 +336,7 @@ test("the background sweep accepts only the shared secret, refuses overlap, adva
     assert.equal(before.status, "pending", JSON.stringify(before));
     await new Promise((r) => setTimeout(r, Math.max(0, Date.parse(before.notBefore) - Date.now()) + 500));
 
-    const [first, second] = await Promise.all([sweep(secretHeader), sweep(secretHeader)]);
+    const [first, second] = await Promise.all([sweep(hmacHeaders()), sweep(hmacHeaders())]);
     assert.deepEqual([first.status, second.status], [200, 200], JSON.stringify([first.body, second.body]));
     assert.ok([first, second].some((r) => r.body.data.skipped), "concurrent sweeps never overlap");
     const ran = [first, second].find((r) => !r.body.data.skipped).body.data;
@@ -330,7 +344,7 @@ test("the background sweep accepts only the shared secret, refuses overlap, adva
     // Claims are oldest-first within a bounded budget, so older due tasks may be served first; later sweeps reach this one.
     let after = await task();
     for (let i = 0; i < 6 && after.attempts === before.attempts; i++) {
-      assert.equal((await sweep(secretHeader)).status, 200);
+      assert.equal((await sweep(hmacHeaders())).status, 200);
       after = await task();
     }
     assert.ok(after.attempts > before.attempts, `the sweep advanced the run with no client attached: ${JSON.stringify({ before, after, ran })}`);

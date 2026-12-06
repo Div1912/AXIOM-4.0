@@ -290,9 +290,6 @@ function OnboardingWizard({
       const evmFailed = overrides?.clearEvmFailure ? false : hasLiveEvmFailure;
       const evmSkipped = overrides?.unichainJustSkipped || unichainSkipped;
 
-      if (targetStep >= 3 && !evmSkipped && evmFailed) {
-        return false;
-      }
       if (
         targetStep >= 4 &&
         !overrides?.hederaJustConnected &&
@@ -387,7 +384,7 @@ function OnboardingWizard({
         fetchedAt: null,
         error: null,
       }));
-      const res = await inspectHederaAccount(accountId, env);
+      const res = await inspectHederaAccount(accountId, env, { forceFresh: true });
       setHederaInspection(res);
     },
     [mode]

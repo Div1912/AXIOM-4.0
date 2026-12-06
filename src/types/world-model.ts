@@ -363,6 +363,82 @@ export interface CriticalPathAssessment {
   criticalNodeIds: string[];
 }
 
+export type FundingTimingMode = "fund_immediately" | "staged_funding" | "wait_and_defer";
+
+export interface ScheduledFundingTranche {
+  trancheId: string;
+  obligationIds: string[];
+  includesObjectiveTarget: boolean;
+  amountUsdc: BaseUnits;
+  dueAt: IsoTimestamp;
+  latestSafeStartAt: IsoTimestamp;
+  leadTimeSeconds: number;
+  safetyBufferSeconds: number;
+  deferrableSeconds: number;
+  executeImmediately: boolean;
+  priority: number;
+}
+
+export interface FundingTimingModeEvaluation {
+  mode: FundingTimingMode;
+  feasible: boolean;
+  immediateFundingAmountUsdc: BaseUnits;
+  deferredFundingAmountUsdc: BaseUnits;
+  executionFeeUsdc: BaseUnits;
+  estimatedSlippageUsdc: BaseUnits;
+  holdingYieldOrSlippageCostUsdc: BaseUnits;
+  opportunityCostUsdc: BaseUnits;
+  expectedCostUsdc: BaseUnits;
+  avoidedPrematureLiquidationUsdc: BaseUnits;
+  trancheCount: number;
+  tranches: ScheduledFundingTranche[];
+  infeasibilityReasons: string[];
+  rationale: string;
+}
+
+export interface FundingTimingComparison {
+  evaluatedAt: IsoTimestamp;
+  recommendedTimingMode: FundingTimingMode;
+  recommendedRationale: string;
+  currentlyAvailableUsdc: BaseUnits | null;
+  effectiveReserveUsdc: BaseUnits;
+  cumulativeHorizonShortfallUsdc: BaseUnits | null;
+  deferralSafetyMarginSeconds: number | null;
+  assumptions: {
+    annualOpportunityRateBps: number;
+    prematureLiquidationSpreadBps: number;
+    conservativeLeadSeconds: number;
+    safetyBufferSeconds: number;
+    estimatedFeePerTrancheUsdc: BaseUnits;
+    estimatedSlippageBps: number;
+  };
+  modes: Record<FundingTimingMode, FundingTimingModeEvaluation>;
+}
+
+export interface PrioritizedObligationAllocation {
+  obligationId: string;
+  name: string;
+  deadline: IsoTimestamp;
+  priority: number;
+  windowId: string;
+  totalAmount: BaseUnits;
+  preReservedAmount: BaseUnits;
+  unreservedRequired: BaseUnits;
+  allocatedFromAvailable: BaseUnits;
+  shortfallAmount: BaseUnits;
+  protectionStatus: "protected" | "partially_covered" | "displaced" | "unobserved_balance";
+  displaced: boolean;
+  displacedByObligationIds: string[];
+}
+
+export interface PrioritySchedulingSummary {
+  orderedObligationIds: string[];
+  contentionWindowSeconds: number;
+  protectedObligationIds: string[];
+  displacedObligationIds: string[];
+  allocations: PrioritizedObligationAllocation[];
+}
+
 export interface TemporalHorizonSnapshot {
   workspaceId: string;
   environment: FinancialEnvironment;
@@ -377,6 +453,8 @@ export interface TemporalHorizonSnapshot {
   timeline: LiquidityTimelinePoint[];
   routeCriticalPaths: CriticalPathAssessment[];
   limitations: string[];
+  prioritySummary?: PrioritySchedulingSummary;
+  fundingTimingComparison?: FundingTimingComparison;
 }
 
 // 06.06 Adaptive Financial World Model ---------------------------------------------------------------------------

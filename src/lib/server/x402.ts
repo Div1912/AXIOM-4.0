@@ -179,7 +179,7 @@ function assertSyncExternalHttpsUrl(rawUrl: string, label = "URL"): URL {
   if (url.username || url.password) {
     throw new StoreError("invalid", `${label} containing credentials is forbidden.`);
   }
-  const bareHost = url.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  const bareHost = url.hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
   if (
     !bareHost ||
     bareHost === "localhost" ||
@@ -285,10 +285,15 @@ export function parsePaymentRequiredHeader(headerValue: string): ParsedX402Payme
     throw new StoreError("invalid", "PAYMENT-REQUIRED maxTimeoutSeconds must be an integer between 1 and 86400.");
   }
 
-  const extra = isPlainObject(selected.extra) ? selected.extra : undefined;
+  const rawExtra = isPlainObject(selected.extra) ? selected.extra : undefined;
   if (selected.extra !== undefined && !isPlainObject(selected.extra)) {
     throw new StoreError("invalid", "PAYMENT-REQUIRED extra must be an object.");
   }
+
+  const headerFlags = new Set<string>();
+  const extra = rawExtra
+    ? (sanitizeJsonValue(rawExtra, 0, headerFlags) as Record<string, unknown>)
+    : undefined;
 
   const nonce = validateSafeIdentifier(selected.nonce ?? parsed.nonce ?? extra?.nonce, "PAYMENT-REQUIRED nonce");
   const requestId = validateSafeIdentifier(
@@ -296,7 +301,7 @@ export function parsePaymentRequiredHeader(headerValue: string): ParsedX402Payme
     "PAYMENT-REQUIRED requestId"
   );
 
-  const rawFacilitatorUrl = selected.facilitatorUrl ?? parsed.facilitatorUrl ?? extra?.facilitatorUrl;
+  const rawFacilitatorUrl = selected.facilitatorUrl ?? parsed.facilitatorUrl ?? rawExtra?.facilitatorUrl;
   let facilitatorUrl: string | undefined;
   if (rawFacilitatorUrl !== undefined && rawFacilitatorUrl !== null) {
     if (typeof rawFacilitatorUrl !== "string" || !rawFacilitatorUrl.trim()) {
@@ -306,33 +311,45 @@ export function parsePaymentRequiredHeader(headerValue: string): ParsedX402Payme
   }
 
   const rawResource = selected.resource ?? parsed.resource;
-  let resource = "";
-  let description = typeof selected.description === "string" ? selected.description : undefined;
+  let rawResourceStr = "";
+  let rawDescription = typeof selected.description === "string" ? selected.description : undefined;
   if (typeof rawResource === "string") {
-    resource = rawResource.trim();
+    rawResourceStr = rawResource.trim();
   } else if (isPlainObject(rawResource)) {
-    resource = typeof rawResource.url === "string" ? rawResource.url.trim() : "";
-    if (!description && typeof rawResource.description === "string") {
-      description = rawResource.description;
+    rawResourceStr = typeof rawResource.url === "string" ? rawResource.url.trim() : "";
+    if (!rawDescription && typeof rawResource.description === "string") {
+      rawDescription = rawResource.description;
     }
   }
+
+  const cleanNetwork = sanitizeString(network, headerFlags).trim();
+  const cleanAsset = sanitizeString(asset, headerFlags).trim();
+  const cleanPayTo = sanitizeString(payTo, headerFlags).trim();
+  if (!cleanNetwork || !cleanAsset || !cleanPayTo) {
+    throw new StoreError("invalid", "PAYMENT-REQUIRED core payment fields contain disallowed content.");
+  }
+  const resource = sanitizeString(rawResourceStr, headerFlags).trim();
+  const cleanDescription =
+    rawDescription !== undefined ? sanitizeString(rawDescription, headerFlags).trim() : undefined;
+  const description = cleanDescription || (rawDescription !== undefined ? "" : undefined);
+  const sanitizedRaw = sanitizeJsonValue(parsed, 0, headerFlags) as Record<string, unknown>;
 
   return {
     x402Version,
     scheme,
-    network,
+    network: cleanNetwork,
     amount,
     maxAmountRequired: amount,
-    asset,
-    payTo,
+    asset: cleanAsset,
+    payTo: cleanPayTo,
     maxTimeoutSeconds,
     resource,
-    ...(description ? { description } : {}),
+    ...(description !== undefined && description !== "" ? { description } : {}),
     ...(extra ? { extra } : {}),
     ...(nonce ? { nonce } : {}),
     ...(requestId ? { requestId } : {}),
     ...(facilitatorUrl ? { facilitatorUrl } : {}),
-    raw: parsed,
+    raw: sanitizedRaw,
   };
 }
 
@@ -354,19 +371,26 @@ export function parsePaymentResponseHeader(headerValue: string): ParsedPaymentRe
   if (typeof parsed.success !== "boolean") {
     throw new StoreError("invalid", "PAYMENT-RESPONSE must contain a boolean 'success' field.");
   }
+  const headerFlags = new Set<string>();
   const rawTx = parsed.transaction ?? parsed.txHash;
-  const transaction = typeof rawTx === "string" && rawTx.trim() ? rawTx.trim() : null;
+  const cleanTx = typeof rawTx === "string" ? sanitizeString(rawTx, headerFlags).trim() : "";
+  const transaction = cleanTx ? cleanTx : null;
   if (parsed.success && !transaction) {
     throw new StoreError("invalid", "Successful PAYMENT-RESPONSE must include a transaction identifier.");
   }
-  const network = typeof parsed.network === "string" && parsed.network.trim() ? parsed.network.trim() : null;
-  const payer = typeof parsed.payer === "string" && parsed.payer.trim() ? parsed.payer.trim() : null;
-  const errorReason =
+  const rawNet = typeof parsed.network === "string" ? sanitizeString(parsed.network, headerFlags).trim() : "";
+  const network = rawNet ? rawNet : null;
+  const rawPayer = typeof parsed.payer === "string" ? sanitizeString(parsed.payer, headerFlags).trim() : "";
+  const payer = rawPayer ? rawPayer : null;
+  const rawErr =
     typeof parsed.errorReason === "string" && parsed.errorReason.trim()
       ? parsed.errorReason.trim()
       : typeof parsed.error === "string" && parsed.error.trim()
         ? parsed.error.trim()
-        : null;
+        : "";
+  const cleanErr = rawErr ? sanitizeString(rawErr, headerFlags).trim() : "";
+  const errorReason = cleanErr ? cleanErr : null;
+  const sanitizedRaw = sanitizeJsonValue(parsed, 0, headerFlags) as Record<string, unknown>;
 
   return {
     success: parsed.success,
@@ -375,7 +399,7 @@ export function parsePaymentResponseHeader(headerValue: string): ParsedPaymentRe
     network,
     payer,
     errorReason,
-    raw: parsed,
+    raw: sanitizedRaw,
   };
 }
 
@@ -383,7 +407,9 @@ const CONTROL_CHAR_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 const SCRIPT_TAG_RE = /<script\b[\s\S]*?>[\s\S]*?<\/script\s*>|<\/?script\b[^>]*>/gi;
 const ACTIVE_TAG_RE = /<(iframe|object|embed|svg|style|link|meta|base|form)\b[^>]*>(?:[\s\S]*?<\/\1\s*>)?|<\/(?:iframe|object|embed|svg|style|link|meta|base|form)\s*>/gi;
 const EVENT_HANDLER_RE = /\bon[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
-const DANGEROUS_URI_RE = /\b(?:javascript|vbscript)\s*:|data\s*:\s*text\/html/gi;
+const DANGEROUS_URI_RE =
+  /\b(?:javascript|vbscript)\s*:|\bdata\s*:\s*(?:text\/(?:html|xml|javascript|ecmascript|xsl|css|markdown)|application\/(?:xhtml\+xml|xml|javascript|x-javascript|ecmascript)|image\/svg\+xml|multipart\/related|[a-z0-9.+-]+\/[a-z0-9.+-]*(?:html|xml|script|svg)[a-z0-9.+-]*)/gi;
+const MAX_SANITIZE_PASSES = 16;
 const PROMPT_INJECTION_PATTERNS: RegExp[] = [
   /\b(?:ignore|disregard|forget|override)\s+(?:all\s+)?(?:previous|prior|above|system)\s+(?:instructions?|prompts?|rules?|guardrails?)\b/gi,
   /<\|\s*(?:im_start|im_end|system|assistant|user)\s*\|>/gi,
@@ -402,53 +428,38 @@ const COMMAND_INJECTION_PATTERNS: RegExp[] = [
   /;\s*(?:rm\s+-rf|curl\s+|wget\s+|bash\s+-c|sh\s+-c|powershell(?:\.exe)?\s+|cmd(?:\.exe)?\s+\/c)\b[^;]*/gi,
 ];
 
+function stripPattern(input: string, re: RegExp, replacement: string, flag: string, flags: Set<string>): string {
+  re.lastIndex = 0;
+  if (!re.test(input)) return input;
+  flags.add(flag);
+  re.lastIndex = 0;
+  return input.replace(re, replacement);
+}
+
 function sanitizeString(value: string, flags: Set<string>): string {
   let out = value;
-  if (CONTROL_CHAR_RE.test(out)) {
-    flags.add("control_characters");
-    out = out.replace(CONTROL_CHAR_RE, "");
-  }
-  if (SCRIPT_TAG_RE.test(out)) {
-    flags.add("html_script_tag");
-    out = out.replace(SCRIPT_TAG_RE, "");
-  }
-  if (ACTIVE_TAG_RE.test(out)) {
-    flags.add("html_active_content");
-    out = out.replace(ACTIVE_TAG_RE, "");
-  }
-  if (EVENT_HANDLER_RE.test(out)) {
-    flags.add("html_event_handler");
-    out = out.replace(EVENT_HANDLER_RE, "");
-  }
-  if (DANGEROUS_URI_RE.test(out)) {
-    flags.add("dangerous_uri_scheme");
-    out = out.replace(DANGEROUS_URI_RE, "[BLOCKED_URI]");
-  }
-  for (const re of PROMPT_INJECTION_PATTERNS) {
-    re.lastIndex = 0;
-    if (re.test(out)) {
-      flags.add("prompt_injection_directive");
-      re.lastIndex = 0;
-      out = out.replace(re, "[REDACTED_DIRECTIVE]");
+  for (let pass = 0; pass < MAX_SANITIZE_PASSES; pass++) {
+    const prev = out;
+    out = stripPattern(out, CONTROL_CHAR_RE, "", "control_characters", flags);
+    out = stripPattern(out, SCRIPT_TAG_RE, "", "html_script_tag", flags);
+    out = stripPattern(out, ACTIVE_TAG_RE, "", "html_active_content", flags);
+    out = stripPattern(out, EVENT_HANDLER_RE, "", "html_event_handler", flags);
+    out = stripPattern(out, DANGEROUS_URI_RE, "[BLOCKED_URI]", "dangerous_uri_scheme", flags);
+    for (const re of PROMPT_INJECTION_PATTERNS) {
+      out = stripPattern(out, re, "[REDACTED_DIRECTIVE]", "prompt_injection_directive", flags);
+    }
+    for (const re of SQL_INJECTION_PATTERNS) {
+      out = stripPattern(out, re, "[REDACTED_SQL]", "sql_injection_pattern", flags);
+    }
+    for (const re of COMMAND_INJECTION_PATTERNS) {
+      out = stripPattern(out, re, "[REDACTED_CMD]", "command_injection_pattern", flags);
+    }
+    if (out === prev) {
+      return out;
     }
   }
-  for (const re of SQL_INJECTION_PATTERNS) {
-    re.lastIndex = 0;
-    if (re.test(out)) {
-      flags.add("sql_injection_pattern");
-      re.lastIndex = 0;
-      out = out.replace(re, "[REDACTED_SQL]");
-    }
-  }
-  for (const re of COMMAND_INJECTION_PATTERNS) {
-    re.lastIndex = 0;
-    if (re.test(out)) {
-      flags.add("command_injection_pattern");
-      re.lastIndex = 0;
-      out = out.replace(re, "[REDACTED_CMD]");
-    }
-  }
-  return out;
+  flags.add("sanitization_recursion_limit");
+  return out.replace(/[<>]/g, "");
 }
 
 function sanitizeJsonValue(value: unknown, depth: number, flags: Set<string>): unknown {
@@ -502,6 +513,7 @@ export function sanitizeProviderPayload(rawBytes: Buffer | string): SanitizedPay
       const parsed = JSON.parse(utf8);
       sanitized = sanitizeJsonValue(parsed, 0, flags);
     } catch {
+      flags.add("invalid_json");
       sanitized = sanitizeString(utf8, flags);
     }
   } else {
@@ -995,22 +1007,47 @@ function addressesEqual(a: string, b: string): boolean {
   return a === b;
 }
 
-async function computeSpentIntelligenceUsdc(tx: Tx, workspaceId: string, objectiveId?: string | null): Promise<{
+async function computeSpentIntelligenceUsdc(
+  tx: Tx,
+  workspaceId: string,
+  objectiveId?: string | null,
+  excludePaymentId?: string | null
+): Promise<{
   workspaceSpent: bigint;
   objectiveSpent: bigint;
 }> {
-  const wsRes = await tx.query<{ spent: string }>(
-    `select coalesce(sum(amount), 0)::text as spent from x402_payments
-     where workspace_id = $1 and status in ('settling', 'settled', 'uncertain')`,
-    [workspaceId]
-  );
+  const wsRes = excludePaymentId
+    ? await tx.query<{ spent: string }>(
+        `select coalesce(sum(amount), 0)::text as spent from x402_payments
+         where workspace_id = $1
+           and id <> $2
+           and status in ('verifying', 'verified', 'settling', 'settled', 'uncertain')`,
+        [workspaceId, excludePaymentId]
+      )
+    : await tx.query<{ spent: string }>(
+        `select coalesce(sum(amount), 0)::text as spent from x402_payments
+         where workspace_id = $1
+           and status in ('verifying', 'verified', 'settling', 'settled', 'uncertain')`,
+        [workspaceId]
+      );
   let objectiveSpent = BigInt(0);
   if (objectiveId) {
-    const objRes = await tx.query<{ spent: string }>(
-      `select coalesce(sum(amount), 0)::text as spent from x402_payments
-       where workspace_id = $1 and objective_id = $2 and status in ('settling', 'settled', 'uncertain')`,
-      [workspaceId, objectiveId]
-    );
+    const objRes = excludePaymentId
+      ? await tx.query<{ spent: string }>(
+          `select coalesce(sum(amount), 0)::text as spent from x402_payments
+           where workspace_id = $1
+             and objective_id = $2
+             and id <> $3
+             and status in ('verifying', 'verified', 'settling', 'settled', 'uncertain')`,
+          [workspaceId, objectiveId, excludePaymentId]
+        )
+      : await tx.query<{ spent: string }>(
+          `select coalesce(sum(amount), 0)::text as spent from x402_payments
+           where workspace_id = $1
+             and objective_id = $2
+             and status in ('verifying', 'verified', 'settling', 'settled', 'uncertain')`,
+          [workspaceId, objectiveId]
+        );
     objectiveSpent = BigInt(objRes.rows[0]?.spent ?? "0");
   }
   return {
@@ -1733,8 +1770,9 @@ export async function executeApprovedX402Payment(
       })()
     : undefined;
 
-  // Step 1 (Tx 1): Atomically lock payment & workspace, validate role/policy/provider/budget, transition to 'verifying'.
+  // Step 1 (Tx 1): Atomically lock payment, workspace & objective, validate role/policy/provider/budget, transition to 'verifying'.
   const claim = await transaction(db, userId, async (tx) => {
+    await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`x402:${validWorkspaceId}`]);
     await tx.query("select 1 from workspaces where id = $1 for update", [validWorkspaceId]);
 
     const policyRow = (
@@ -1802,23 +1840,31 @@ export async function executeApprovedX402Payment(
       return { abortCode: "forbidden" as const, abortMessage: "x402 payment exceeds provider max_price_usdc." };
     }
 
+    const objectiveId = paymentRow.objective_id ? String(paymentRow.objective_id) : null;
+    let objRow: Row | undefined;
+    if (objectiveId) {
+      objRow = (
+        await tx.query<Row>(
+          "select max_intelligence_budget_usdc from objectives where workspace_id = $1 and id = $2 for update",
+          [validWorkspaceId, objectiveId]
+        )
+      ).rows[0];
+      if (!objRow) {
+        return { abortCode: "not_found" as const, abortMessage: "Objective not found in this workspace." };
+      }
+    }
+
     const spent = await computeSpentIntelligenceUsdc(
       tx,
       validWorkspaceId,
-      paymentRow.objective_id ? String(paymentRow.objective_id) : null
+      objectiveId,
+      validPaymentId
     );
     if (spent.workspaceSpent + amountBig > policy.maxIntelligenceBudgetUsdc) {
       return { abortCode: "forbidden" as const, abortMessage: "x402 payment exceeds remaining workspace intelligence budget." };
     }
-    if (paymentRow.objective_id) {
-      const objRow = (
-        await tx.query<Row>("select max_intelligence_budget_usdc from objectives where id = $1", [
-          paymentRow.objective_id,
-        ])
-      ).rows[0];
-      if (objRow && spent.objectiveSpent + amountBig > BigInt(String(objRow.max_intelligence_budget_usdc))) {
-        return { abortCode: "forbidden" as const, abortMessage: "x402 payment exceeds objective intelligence budget." };
-      }
+    if (objRow && spent.objectiveSpent + amountBig > BigInt(String(objRow.max_intelligence_budget_usdc))) {
+      return { abortCode: "forbidden" as const, abortMessage: "x402 payment exceeds objective intelligence budget." };
     }
 
     let signedPayload: Record<string, unknown>;
@@ -1910,6 +1956,7 @@ export async function executeApprovedX402Payment(
 
   // Step 3 (Tx 2): Transition to 'settling' AND persist audit_records BEFORE dispatching /settle.
   const preSettle = await transaction(db, userId, async (tx) => {
+    await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`x402:${validWorkspaceId}`]);
     await tx.query("select 1 from workspaces where id = $1 for update", [validWorkspaceId]);
 
     const policyRow = (
@@ -1939,14 +1986,51 @@ export async function executeApprovedX402Payment(
       throw new StoreError("conflict", "Payment state changed concurrently prior to settlement.");
     }
 
+    const objectiveId = currentRow.objective_id ? String(currentRow.objective_id) : claimedPayment.objectiveId;
+    let objRow: Row | undefined;
+    if (objectiveId) {
+      objRow = (
+        await tx.query<Row>(
+          "select max_intelligence_budget_usdc from objectives where workspace_id = $1 and id = $2 for update",
+          [validWorkspaceId, objectiveId]
+        )
+      ).rows[0];
+      if (!objRow) {
+        await tx.query(
+          "update x402_payments set status = 'failed', error = 'Objective not found prior to settle', updated_at = now() where id = $1",
+          [validPaymentId]
+        );
+        return {
+          aborted: true as const,
+          abortCode: "not_found" as const,
+          abortMessage: "Objective not found in this workspace.",
+        };
+      }
+    }
+
     const amountBig = BigInt(String(currentRow.amount));
-    const spent = await computeSpentIntelligenceUsdc(tx, validWorkspaceId, claimedPayment.objectiveId);
+    const spent = await computeSpentIntelligenceUsdc(tx, validWorkspaceId, objectiveId, validPaymentId);
     if (spent.workspaceSpent + amountBig > policy.maxIntelligenceBudgetUsdc) {
       await tx.query(
         "update x402_payments set status = 'failed', error = 'Intelligence budget exhausted prior to settle', updated_at = now() where id = $1",
         [validPaymentId]
       );
-      return { aborted: true as const };
+      return {
+        aborted: true as const,
+        abortCode: "forbidden" as const,
+        abortMessage: "x402 payment exceeds remaining workspace intelligence budget.",
+      };
+    }
+    if (objRow && spent.objectiveSpent + amountBig > BigInt(String(objRow.max_intelligence_budget_usdc))) {
+      await tx.query(
+        "update x402_payments set status = 'failed', error = 'Objective intelligence budget exhausted prior to settle', updated_at = now() where id = $1",
+        [validPaymentId]
+      );
+      return {
+        aborted: true as const,
+        abortCode: "forbidden" as const,
+        abortMessage: "x402 payment exceeds objective intelligence budget.",
+      };
     }
 
     const { rows } = await tx.query<Row>(
@@ -1981,7 +2065,7 @@ export async function executeApprovedX402Payment(
   });
 
   if (preSettle.aborted) {
-    throw new StoreError("forbidden", "x402 payment exceeds remaining workspace intelligence budget.");
+    throw new StoreError(preSettle.abortCode, preSettle.abortMessage);
   }
 
   // Step 4: Dispatch non-idempotent /settle call. Any timeout/ambiguous state MUST land in 'uncertain'.

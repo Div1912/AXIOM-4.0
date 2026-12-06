@@ -37,8 +37,18 @@ export const mirrorTransactionId = (id: string) => id.replace("@", "-").replace(
 
 /** Mirror Node JSON with every integer kept as an exact decimal string (amounts can exceed 2^53). */
 export async function mirror<T = Json>(net: HederaNet, path: string, init?: RequestInit): Promise<T | null> {
-  const res = await fetch(`${mirrorBase(net)}${path}`, { ...init, headers: { accept: "application/json", "content-type": "application/json" },
-    signal: AbortSignal.timeout(8_000) }).catch(() => null);
+  const res = await fetch(`${mirrorBase(net)}${path}`, {
+    cache: init?.cache ?? "no-store",
+    ...init,
+    headers: {
+      accept: "application/json",
+      "content-type": "application/json",
+      "cache-control": "no-cache, no-store, max-age=0",
+      pragma: "no-cache",
+      ...(init?.headers ?? {}),
+    },
+    signal: AbortSignal.timeout(8_000),
+  }).catch(() => null);
   if (!res) throw new StoreError("unavailable", "Hedera Mirror Node is unreachable.");
   if (res.status === 404) return null;
   const text = await res.text();

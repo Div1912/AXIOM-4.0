@@ -1159,6 +1159,7 @@ export function verifyStrategyIndependently(input: {
   let invalidAmountFound = false;
   const allocByAsset = new Map<string, bigint>();
   let allocTotalUsdc = ZERO;
+  let usdcAllocOutlay = ZERO;
   let feeAllocUsdc = ZERO;
   let unpricedAllocationExists = false;
 
@@ -1176,11 +1177,16 @@ export function verifyStrategyIndependently(input: {
     allocByAsset.set(k, (allocByAsset.get(k) ?? ZERO) + amt);
 
     const usdcAmt = resolveAmountToUsdc(alloc.network, alloc.assetId, amt, strategy, snapshot);
+    const allocIdentity = tryResolveAsset(alloc.network, alloc.assetId, snapshot.state.ledgers);
+    const isStableAlloc = allocIdentity ? isUsdStablecoin(allocIdentity.symbol) : false;
     if (usdcAmt === null) {
       unpricedAllocationExists = true;
       limitations.push(`Unable to convert non-USDC allocation (${alloc.assetId} on ${alloc.network}) to USDC without verified quote.`);
     } else {
       allocTotalUsdc += usdcAmt;
+      if (isStableAlloc) {
+        usdcAllocOutlay += usdcAmt;
+      }
       if (/fee|gas|cost/i.test(alloc.role)) {
         feeAllocUsdc += usdcAmt;
       }
@@ -1249,7 +1255,7 @@ export function verifyStrategyIndependently(input: {
       conservationErrors.push(`invalid numeric amounts on action '${node.actionId}'`);
       continue;
     }
-    if (node.inputs.walletId) {
+    if (node.inputs.walletId && reqAmt > ZERO) {
       const wLedger = snapshot.state.ledgers.find(
         (l) =>
           l.walletId === node.inputs.walletId &&
@@ -1285,6 +1291,7 @@ export function verifyStrategyIndependently(input: {
   const maxPerOp = safeBigInt(policy.maxPerOperationUsdc) ?? ZERO;
   const rootOpByAsset = new Map<string, bigint>();
   let totalRootOpsUsdc = ZERO;
+  let usdcRootOpsOutlay = ZERO;
 
   for (let i = 0; i < strategy.operations.length; i++) {
     const op = strategy.operations[i];
@@ -1308,12 +1315,17 @@ export function verifyStrategyIndependently(input: {
       rootOpByAsset.set(k, (rootOpByAsset.get(k) ?? ZERO) + opAmt);
     }
     const opUsdc = resolveAmountToUsdc(op.network, op.assetId, opAmt, strategy, snapshot);
+    const opIdentity = tryResolveAsset(op.network, op.assetId, snapshot.state.ledgers);
+    const isStableOp = opIdentity ? isUsdStablecoin(opIdentity.symbol) : false;
     if (opUsdc !== null) {
       if (opUsdc > maxPerOp) {
         perOpErrors.push(`operation[${i}] (${op.kind}) amount ${opUsdc.toString()} exceeds maxPerOperationUsdc ${maxPerOp.toString()}`);
       }
       if (!isDownstream) {
         totalRootOpsUsdc += opUsdc;
+        if (isStableOp) {
+          usdcRootOpsOutlay += opUsdc;
+        }
       }
     }
   }
@@ -1323,7 +1335,14 @@ export function verifyStrategyIndependently(input: {
       conservationErrors.push(`root operations spend ${rootAmt.toString()} of ${k} exceeding allocated ${allocated.toString()}`);
     }
   }
+  const readOnlyNodeKinds = new Set([
+    "inspect_treasury",
+    "retrieve_quote",
+    "reconcile_transaction",
+    "verify_destination_receipt",
+  ]);
   for (const node of strategy.actionGraph.nodes) {
+    if (readOnlyNodeKinds.has(node.kind)) continue;
     const inAmt = safeBigInt(node.inputs.amount);
     if (inAmt !== null && inAmt > ZERO) {
       const inUsdc = resolveAmountToUsdc(node.network, node.inputs.assetId, inAmt, strategy, snapshot);
@@ -1374,14 +1393,19 @@ export function verifyStrategyIndependently(input: {
       totalTreasuryUsdc = BigInt(rescaleDecimalsFloor(setAvail.toString(), snapshot.state.settlementAsset.decimals, 6));
     }
   }
+  const requiredUsdcReserveOutlay =
+    strategy.allocations.length > 0 ? usdcAllocOutlay : usdcRootOpsOutlay;
   if (totalTreasuryUsdc === null) {
     recordCheck(
-      requiredCapitalUsdc === ZERO && effectiveMinReserve === ZERO,
+      requiredUsdcReserveOutlay === ZERO && effectiveMinReserve === ZERO,
       "min_treasury_reserve",
       "treasury reserve balance is unobserved (null)"
     );
   } else {
-    const remainingReserve = totalTreasuryUsdc >= requiredCapitalUsdc ? totalTreasuryUsdc - requiredCapitalUsdc : BigInt(-1);
+    const remainingReserve =
+      totalTreasuryUsdc >= requiredUsdcReserveOutlay
+        ? totalTreasuryUsdc - requiredUsdcReserveOutlay
+        : BigInt(-1);
     recordCheck(
       remainingReserve >= effectiveMinReserve,
       "min_treasury_reserve",
@@ -1478,7 +1502,14 @@ export function verifyStrategyIndependently(input: {
       return outMatches && isDeliveryOrConversion;
     });
     const terminalDeliveryNodes = valueProducingNodes.filter(
-      (n) => !valueProducingNodes.some((other) => other.actionId !== n.actionId && other.dependsOn.includes(n.actionId))
+      (n) =>
+        !valueProducingNodes.some(
+          (other) =>
+            other.actionId !== n.actionId &&
+            other.dependsOn.includes(n.actionId) &&
+            (n.network !== interpretation.network ||
+              normalizeAssetId(other.inputs.assetId) === normalizeAssetId(n.outputs.assetId))
+        )
     );
     if (terminalDeliveryNodes.length > 0) {
       for (const n of terminalDeliveryNodes) {

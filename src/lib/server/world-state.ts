@@ -348,6 +348,27 @@ export async function buildFinancialStateSnapshot(
       )
     ).rows.map((r) => toRecord<MonitoringConditionRecord>(r));
 
+    const evidenceProviderRevisions = (
+      await tx.query<Row>(
+        `select id, authorization_status, ens_status, revoked_at, verified_at,
+                max_price_usdc, endpoint, resolved_address, payment_destination, updated_at
+         from evidence_providers
+         where workspace_id = $1
+         order by id asc`,
+        [cleanWorkspaceId]
+      )
+    ).rows.map((r) => toRecord<Record<string, unknown>>(r));
+
+    const evidenceRecordRevisions = (
+      await tx.query<Row>(
+        `select id, provider_id, objective_id, verification_status, invalidated_at, invalidation_reason, expires_at
+         from evidence_records
+         where workspace_id = $1
+         order by id asc`,
+        [cleanWorkspaceId]
+      )
+    ).rows.map((r) => toRecord<Record<string, unknown>>(r));
+
     const assetMetaByKey = new Map<string, AssetRegistryRow>();
     const assetsByNetwork = new Map<NetworkId, AssetRegistryRow[]>();
     for (const row of assetRegistry) {
@@ -725,6 +746,27 @@ export async function buildFinancialStateSnapshot(
         updatedAt: t.updatedAt,
       })),
       activeAuthorizationIds: activeAuthorizations.map((a) => a.id).sort(),
+      evidenceProviders: evidenceProviderRevisions.map((p) => ({
+        id: p.id,
+        authorizationStatus: p.authorizationStatus,
+        ensStatus: p.ensStatus,
+        revokedAt: p.revokedAt ?? null,
+        verifiedAt: p.verifiedAt ?? null,
+        maxPriceUsdc: p.maxPriceUsdc !== undefined && p.maxPriceUsdc !== null ? String(p.maxPriceUsdc) : null,
+        endpoint: p.endpoint ?? null,
+        resolvedAddress: p.resolvedAddress ?? null,
+        paymentDestination: p.paymentDestination ?? null,
+        updatedAt: p.updatedAt ?? null,
+      })),
+      evidenceRecords: evidenceRecordRevisions.map((e) => ({
+        id: e.id,
+        providerId: e.providerId,
+        objectiveId: e.objectiveId ?? null,
+        verificationStatus: e.verificationStatus,
+        invalidatedAt: e.invalidatedAt ?? null,
+        invalidationReason: e.invalidationReason ?? null,
+        expiresAt: e.expiresAt ?? null,
+      })),
       networkAvailability,
       inconsistencies,
     });

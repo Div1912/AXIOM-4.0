@@ -350,13 +350,21 @@ function estimatePlanMaxAmountUsdc(
 ): { totalUsdc: BaseUnits; perOpUsdc: BaseUnits[] } {
   const perOpUsdc: BaseUnits[] = [];
   let sumUsdcOps = ZERO;
+  let hasCapitalInputOp = false;
+  let hasUnpricedCapitalOp = false;
+
   for (const op of operations) {
+    const opInputAmt = BigInt(parseExactBaseUnits(op.inputAmount, "inputAmount", true));
+    const reqCap = tryBaseUnits(op.expectedEffects?.requiredCapitalBaseUnits);
+    const isCapitalOp = opInputAmt > ZERO || (reqCap !== null && BigInt(reqCap) > ZERO);
+    if (isCapitalOp) hasCapitalInputOp = true;
+
     let opUsdc = tryBaseUnits(op.expectedEffects?.amountUsdc ?? op.expectedEffects?.usdcValue);
     if (opUsdc === null) {
       const inStable = isUsdStablecoin(op.network, op.inputAssetId);
       if (inStable.isStable) {
         opUsdc = rescaleDecimalsFloor(
-          parseExactBaseUnits(op.inputAmount, "inputAmount", true),
+          opInputAmt.toString(),
           inStable.decimals,
           6
         );
@@ -368,6 +376,9 @@ function estimatePlanMaxAmountUsdc(
         }
       }
     }
+    if (opUsdc === null && isCapitalOp) {
+      hasUnpricedCapitalOp = true;
+    }
     const feeUsdc = BigInt(parseExactBaseUnits(op.maxFeeUsdc, "maxFeeUsdc", true));
     const totalForOp = (opUsdc ? BigInt(opUsdc) : ZERO) + feeUsdc;
     perOpUsdc.push(totalForOp.toString());
@@ -375,21 +386,21 @@ function estimatePlanMaxAmountUsdc(
   }
 
   const fromPlanPayload = tryBaseUnits(plan.payload?.maxAmountUsdc ?? plan.payload?.requiredCapitalUsdc);
-  if (fromPlanPayload !== null) {
+  if (fromPlanPayload !== null && (!hasCapitalInputOp || BigInt(fromPlanPayload) > ZERO)) {
     return { totalUsdc: fromPlanPayload, perOpUsdc };
   }
   const debateProof = isRecord(decisionPayload?.debateAndProof) ? decisionPayload.debateAndProof : null;
   const primaryVer = isRecord(debateProof?.primaryVerification) ? debateProof.primaryVerification : null;
   const totals = isRecord(primaryVer?.recalculatedTotals) ? primaryVer.recalculatedTotals : null;
   const fromDecision = tryBaseUnits(totals?.requiredCapitalUsdc);
-  if (fromDecision !== null) {
+  if (fromDecision !== null && (!hasCapitalInputOp || BigInt(fromDecision) > ZERO)) {
     return { totalUsdc: fromDecision, perOpUsdc };
   }
-  if (sumUsdcOps > ZERO) {
+  if (!hasUnpricedCapitalOp && sumUsdcOps > ZERO) {
     return { totalUsdc: (sumUsdcOps + BigInt(maxTotalFeesUsdc)).toString(), perOpUsdc };
   }
   const objStable = isUsdStablecoin(objective.network, objective.assetId);
-  if (objStable.isStable) {
+  if (objStable.isStable && !hasUnpricedCapitalOp) {
     const shortfall = rescaleDecimalsFloor(
       parseExactBaseUnits(plan.remainingShortfall, "remainingShortfall", true),
       objStable.decimals,
@@ -397,7 +408,120 @@ function estimatePlanMaxAmountUsdc(
     );
     return { totalUsdc: (BigInt(shortfall) + BigInt(maxTotalFeesUsdc)).toString(), perOpUsdc };
   }
-  return { totalUsdc: maxTotalFeesUsdc, perOpUsdc };
+  if (!hasCapitalInputOp && !hasUnpricedCapitalOp) {
+    return { totalUsdc: maxTotalFeesUsdc, perOpUsdc };
+  }
+  throw new StoreError(
+    "conflict",
+    "Cannot estimate USD/USDC capital spend for unpriced non-stablecoin operations without verified amountUsdc or decision valuation."
+  );
+}
+
+async function computeWorkspaceDailyUsedUsdcInTx(tx: Tx, workspaceId: string): Promise<bigint> {
+  const authDailyRow = (
+    await tx.query<{ used: string }>(
+      `select coalesce(sum(max_amount_usdc), 0)::text as used
+       from authorizations
+       where workspace_id = $1 and revoked_at is null and created_at > now() - interval '24 hours'`,
+      [workspaceId]
+    )
+  ).rows[0];
+  let totalUsdc = BigInt(authDailyRow?.used ?? "0");
+
+  const x402DailyRow = (
+    await tx.query<{ used: string }>(
+      `select coalesce(sum(xp.amount), 0)::text as used
+       from x402_payments xp
+       where xp.workspace_id = $1
+         and xp.status in ('settling', 'settled', 'uncertain')
+         and xp.amount is not null
+         and (xp.updated_at > now() - interval '24 hours' or xp.created_at > now() - interval '24 hours')
+         and (
+           xp.authorization_id is null
+           or not exists (
+             select 1 from authorizations a
+             where a.id = xp.authorization_id
+               and a.workspace_id = $1
+               and a.revoked_at is null
+               and a.created_at > now() - interval '24 hours'
+           )
+         )`,
+      [workspaceId]
+    )
+  ).rows[0];
+  totalUsdc += BigInt(x402DailyRow?.used ?? "0");
+
+  const { rows: xchainRows } = await tx.query<{
+    source_network: string;
+    destination_network: string;
+    source_token: string;
+    destination_token: string;
+    amount_in: string;
+    min_amount_out: string;
+    quote_payload: unknown;
+  }>(
+    `select t.source_network, t.destination_network, t.source_token, t.destination_token,
+            t.amount_in::text as amount_in, t.min_amount_out::text as min_amount_out, t.quote_payload
+     from cross_chain_transfers t
+     where t.workspace_id = $1
+       and t.status not in ('failed', 'cancelled')
+       and (t.updated_at > now() - interval '24 hours' or t.created_at > now() - interval '24 hours')
+       and not exists (
+         select 1
+         from executions x
+         join authorizations a on a.id = x.authorization_id
+         where x.id = t.execution_id
+           and a.workspace_id = $1
+           and a.revoked_at is null
+           and a.created_at > now() - interval '24 hours'
+       )
+       and not exists (
+         select 1
+         from execution_plan_operations o
+         join authorizations a on a.id = o.authorization_id
+         where (o.id = t.operation_id or o.cross_chain_transfer_id = t.id)
+           and o.workspace_id = $1
+           and a.workspace_id = $1
+           and a.revoked_at is null
+           and a.created_at > now() - interval '24 hours'
+       )
+       and not exists (
+         select 1
+         from execution_plan_operations o
+         join authorizations a on a.plan_id = o.plan_id
+         where (o.id = t.operation_id or o.cross_chain_transfer_id = t.id)
+           and o.workspace_id = $1
+           and a.workspace_id = $1
+           and a.revoked_at is null
+           and a.created_at > now() - interval '24 hours'
+       )`,
+    [workspaceId]
+  );
+
+  for (const row of xchainRows) {
+    const qp = isRecord(row.quote_payload) ? row.quote_payload : null;
+    const fromQuote = tryBaseUnits(qp?.amountUsdc ?? qp?.usdcValue);
+    if (fromQuote !== null) {
+      totalUsdc += BigInt(fromQuote);
+      continue;
+    }
+    const srcStable = isUsdStablecoin(row.source_network as NetworkId, row.source_token);
+    if (srcStable.isStable) {
+      totalUsdc += BigInt(rescaleDecimalsFloor(row.amount_in, srcStable.decimals, 6));
+      continue;
+    }
+    const dstStable = isUsdStablecoin(row.destination_network as NetworkId, row.destination_token);
+    if (dstStable.isStable) {
+      totalUsdc += BigInt(rescaleDecimalsFloor(row.min_amount_out, dstStable.decimals, 6));
+      continue;
+    }
+    const symUpper = row.source_token.trim().toUpperCase();
+    if (symUpper === "USDC" || symUpper === "USDT" || symUpper === "USDT0") {
+      totalUsdc += BigInt(rescaleDecimalsFloor(row.amount_in, 6, 6));
+    }
+  }
+
+  return totalUsdc;
 }
 
 /**
@@ -771,6 +895,9 @@ export async function authorizeExecutionPlan(
       throw new StoreError("forbidden", "Demo workspaces are simulations and cannot authorize financial execution.");
     }
 
+    // Serialize workspace authorizations and spend limit accounting before reading daily/objective totals.
+    await tx.query("select id from workspaces where id = $1 for update", [validWsId]);
+
     await releaseExpiredOrRevokedInTx(tx, validWsId);
 
     const planRow = (
@@ -874,6 +1001,9 @@ export async function authorizeExecutionPlan(
     const policy = toRecord<FinancialPolicyRecord>(policyRow);
     if (policy.permissions?.executionPaused) {
       throw new StoreError("conflict", "Execution is paused by workspace emergency controls.");
+    }
+    if (input.mode === "agent" && policy.permissions?.allowAgentExecution === false) {
+      throw new StoreError("forbidden", "Policy prohibits delegated agent execution.");
     }
     if (policy.version !== plan.policyVersion) {
       throw new StoreError("conflict", "Financial policy version changed after planning; replan before authorizing.");
@@ -997,7 +1127,39 @@ export async function authorizeExecutionPlan(
       expirySeconds: input.expirySeconds,
     });
 
-    // Enforce policy USDC spend, execution cost, daily limit, and minimum treasury reserve.
+    // Enforce cumulative objective-level execution cost & capital expenditure limits, plus workspace 24h daily limit.
+    const objUsageRow = (
+      await tx.query<{ used_capex: string; used_fees: string }>(
+        `select coalesce(sum(a.max_amount_usdc), 0)::text as used_capex,
+                coalesce(sum(
+                  case
+                    when (a.scope_payload->'binding'->>'maxTotalFeesUsdc') ~ '^\\d+$'
+                    then (a.scope_payload->'binding'->>'maxTotalFeesUsdc')::numeric
+                    else 0
+                  end
+                ), 0)::text as used_fees
+         from authorizations a
+         where a.workspace_id = $1
+           and a.objective_id = $2
+           and a.revoked_at is null
+           and not (
+             a.plan_id is not null
+             and exists (
+               select 1 from execution_plans ep
+               where ep.workspace_id = $1 and ep.id = a.plan_id and ep.status = 'cancelled'
+             )
+             and not exists (
+               select 1 from execution_plan_operations op
+               where op.workspace_id = $1 and op.plan_id = a.plan_id
+                 and (op.submission_count > 0 or op.status in ('submitting', 'submitted', 'confirming', 'confirmed', 'reconciliation_required'))
+             )
+           )`,
+        [validWsId, objective.id]
+      )
+    ).rows[0];
+    const usedObjCapEx = BigInt(objUsageRow?.used_capex ?? "0");
+    const usedObjExecCost = BigInt(objUsageRow?.used_fees ?? "0");
+
     const maxExecCostCap = (() => {
       const oCap = BigInt(parseExactBaseUnits(objective.maxExecutionCostUsdc, "maxExecutionCostUsdc", true));
       const pCap = policy.maxExecutionCostUsdc
@@ -1005,8 +1167,8 @@ export async function authorizeExecutionPlan(
         : oCap;
       return oCap < pCap ? oCap : pCap;
     })();
-    if (BigInt(binding.maxTotalFeesUsdc) > maxExecCostCap) {
-      throw new StoreError("conflict", "Planned execution fees exceed policy/objective execution cost limit.");
+    if (usedObjExecCost + BigInt(binding.maxTotalFeesUsdc) > maxExecCostCap) {
+      throw new StoreError("conflict", "Planned execution fees exceed cumulative policy/objective execution cost limit.");
     }
 
     const { totalUsdc: maxAmountUsdc, perOpUsdc } = estimatePlanMaxAmountUsdc(
@@ -1028,19 +1190,11 @@ export async function authorizeExecutionPlan(
       ? BigInt(parseExactBaseUnits(policy.maxCapitalExpenditureUsdc, "maxCapitalExpenditureUsdc", true))
       : objCapEx;
     const effectiveCapEx = objCapEx < polCapEx ? objCapEx : polCapEx;
-    if (BigInt(maxAmountUsdc) > effectiveCapEx) {
-      throw new StoreError("conflict", "Authorized capital expenditure exceeds policy/objective limit.");
+    if (usedObjCapEx + BigInt(maxAmountUsdc) > effectiveCapEx) {
+      throw new StoreError("conflict", "Authorized cumulative capital expenditure exceeds policy/objective limit.");
     }
 
-    const dailyUsedRow = (
-      await tx.query<{ used: string }>(
-        `select coalesce(sum(max_amount_usdc), 0) as used
-         from authorizations
-         where workspace_id = $1 and revoked_at is null and created_at > now() - interval '24 hours'`,
-        [validWsId]
-      )
-    ).rows[0];
-    const dailyUsed = BigInt(dailyUsedRow?.used ?? "0");
+    const dailyUsed = await computeWorkspaceDailyUsedUsdcInTx(tx, validWsId);
     const maxDaily = BigInt(parseExactBaseUnits(policy.maxDailySpendUsdc, "maxDailySpendUsdc", true));
     if (dailyUsed + BigInt(maxAmountUsdc) > maxDaily) {
       throw new StoreError("conflict", "Authorization exceeds 24-hour workspace spending limit.");
@@ -1897,6 +2051,15 @@ export async function verifyPreSubmissionSafety(
           ).rows[0]
         : undefined;
 
+    const writerApproverRow = (
+      await tx.query<{ cnt: number }>(
+        `select count(distinct user_id)::int as cnt
+         from workspace_members
+         where workspace_id = $1 and role in ('owner', 'approver', 'operator')`,
+        [validWsId]
+      )
+    ).rows[0];
+
     return {
       environment: ws.environment,
       authRow,
@@ -1915,6 +2078,7 @@ export async function verifyPreSubmissionSafety(
       priorSubmittedCount: Number(priorSubmitted?.cnt ?? "0"),
       evidenceRows,
       verifiedWalletKey: verifiedWalletKey ?? null,
+      writerApproverCount: Number(writerApproverRow?.cnt ?? 0),
     };
   });
 
@@ -2056,6 +2220,15 @@ export async function verifyPreSubmissionSafety(
     check: "emergency_pause",
     passed: notPaused,
     detail: notPaused ? "Emergency pause is not active." : "Execution is paused by workspace emergency controls.",
+  });
+
+  const separationOk = state.writerApproverCount <= 1 || String(authRow.authorized_by) !== userId;
+  checks.push({
+    check: "separation_of_duties",
+    passed: separationOk,
+    detail: separationOk
+      ? "Execution actor is distinct from authorizer (or single-owner workspace)."
+      : "Authorizer cannot self-execute their own authorization in a multi-member workspace.",
   });
 
   const opAllowedByPolicy = policy
@@ -2215,8 +2388,10 @@ export async function verifyPreSubmissionSafety(
   if (binding?.mode === "agent") {
     const signer = agentSigner();
     const hbarOk = normalizeAssetId(operation.inputAssetId) !== "HBAR" || opInputAmt <= AGENT_MAX_TINYBARS;
+    const agentAllowedByPolicy = policy?.permissions?.allowAgentExecution !== false;
     const signerOk = Boolean(
-      operation.network === "hedera-testnet" &&
+      agentAllowedByPolicy &&
+        operation.network === "hedera-testnet" &&
         signer &&
         signer.accountId === binding.signerAccount &&
         wallet &&

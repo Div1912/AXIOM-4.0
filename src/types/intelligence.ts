@@ -9,6 +9,8 @@ import type {
 import type {
   CriticalPathAssessment,
   EpistemicState,
+  FundingTimingComparison,
+  PrioritySchedulingSummary,
   ScenarioEvaluation,
   StressScenarioId,
   TemporalHorizonSnapshot,
@@ -203,6 +205,8 @@ export interface DynamicLiquidityHorizonResult {
   latestSafeExecutionAt: IsoTimestamp | null;
   remainingSafetyMarginSeconds: number | null;
   conditionalIncomingExcludedUsdc: BaseUnits;
+  prioritySummary?: PrioritySchedulingSummary;
+  fundingTimingComparison?: FundingTimingComparison;
 }
 
 export interface ReverseStressBoundary {
@@ -444,6 +448,8 @@ export interface FinancialDecisionRecord {
   revisitCount: number;
   executionEligible: boolean;
   auditRecordId: string | null;
+  prioritySummary?: PrioritySchedulingSummary | null;
+  fundingTimingComparison?: FundingTimingComparison | null;
   createdAt: IsoTimestamp;
   updatedAt: IsoTimestamp;
 }

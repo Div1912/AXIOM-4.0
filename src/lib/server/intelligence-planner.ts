@@ -501,16 +501,23 @@ function isPolicyOperationAllowed(
     }
     return { permitted: reasons.length === 0, reasons };
   }
-  if (!(policy.allowedOperations as readonly string[]).includes(operation)) {
+  const allowedOps = policy.allowedOperations as readonly string[];
+  const operationPermitted =
+    operation === "uniswap-swap"
+      ? allowedOps.includes("uniswap-swap") ||
+        allowedOps.includes("cross-chain-transfer") ||
+        allowedOps.includes("local-swap")
+      : allowedOps.includes(operation);
+  if (!operationPermitted) {
     reasons.push(`Operation ${operation} is not permitted by financial policy.`);
   }
   if (operation === "local-swap" && perms.allowLocalSwap === false) {
     reasons.push("Policy permission allowLocalSwap is false.");
   }
-  if (operation === "uniswap-swap" && perms.allowExternalSwap === false) {
-    reasons.push("Policy permission allowExternalSwap is false.");
+  if (operation === "uniswap-swap" && (perms.allowExternalSwap === false || perms.allowUniswapSourcing === false)) {
+    reasons.push("Policy permission allowExternalSwap/allowUniswapSourcing is false.");
   }
-  if (operation === "cross-chain-transfer" && perms.allowCrossChain === false) {
+  if (operation === "cross-chain-transfer" && (perms.allowCrossChain === false || perms.allowCrossChainFunding === false)) {
     reasons.push("Policy permission allowCrossChain is false.");
   }
   if (operation === "evidence-purchase" && perms.allowEvidencePurchase === false) {
@@ -1875,7 +1882,7 @@ export function buildActionPrimitives(
       assetId: interpretation.assetId,
       outputAssetId: interpretation.assetId,
       preconditions: [`network_available:${hederaNetwork}`],
-      inputs: { amount: interpretation.incrementalShortfall ?? interpretation.targetBalance, assetId: interpretation.assetId },
+      inputs: { amount: "0", assetId: interpretation.assetId },
       outputs: { expectedAmount: localQuoteCap.executableOut ?? "0", assetId: interpretation.assetId },
       stateTransition: `quote_verified:${hederaNetwork}`,
       requiredCapitalBaseUnits: "0",
@@ -2200,7 +2207,7 @@ export function buildActionPrimitives(
       assetId: interpretation.assetId,
       outputAssetId: interpretation.assetId,
       preconditions: ["execution_completed"],
-      inputs: { amount: interpretation.incrementalShortfall ?? interpretation.targetBalance, assetId: interpretation.assetId },
+      inputs: { amount: "0", assetId: interpretation.assetId },
       outputs: { expectedAmount: interpretation.targetBalance, assetId: interpretation.assetId },
       stateTransition: `reconciled_settlement:${hederaNetwork}::${interpretation.assetId}`,
       requiredCapitalBaseUnits: "0",
@@ -2330,14 +2337,35 @@ function scaleChannelForOutput(
   }
   if (targetOut <= ZERO || availableInWallet < minTx) return null;
 
+  const capCostCheck = (outAmt: bigint, inAmt: bigint) =>
+    BigInt(estimateUsdcCostForInput(channel.route, inAmt.toString(), outAmt.toString()));
+
+  let actualOut = targetOut;
   let requiredIn =
-    targetOut === maxRouteOut ? fullIn : divCeil(targetOut * fullIn, maxRouteOut);
+    actualOut === maxRouteOut ? fullIn : divCeil(actualOut * fullIn, maxRouteOut);
   if (requiredIn > availableInWallet) requiredIn = availableInWallet;
   if (requiredIn < minTx) return null;
 
+  // Enforce maxPerOperationUsdc on BOTH output and USDC-denominated input capital
+  let capitalUsdc = capCostCheck(actualOut, requiredIn);
+  if (capitalUsdc > maxPerOpUsdc && capitalUsdc > ZERO) {
+    actualOut = (actualOut * maxPerOpUsdc) / capitalUsdc;
+    if (actualOut <= ZERO) return null;
+    requiredIn = actualOut === maxRouteOut ? fullIn : divCeil(actualOut * fullIn, maxRouteOut);
+    if (requiredIn > availableInWallet) requiredIn = availableInWallet;
+    if (requiredIn < minTx) return null;
+    capitalUsdc = capCostCheck(actualOut, requiredIn);
+    while (capitalUsdc > maxPerOpUsdc && actualOut > ONE) {
+      actualOut -= ONE;
+      requiredIn = divCeil(actualOut * fullIn, maxRouteOut);
+      if (requiredIn < minTx) return null;
+      capitalUsdc = capCostCheck(actualOut, requiredIn);
+    }
+    if (capitalUsdc > maxPerOpUsdc) return null;
+  }
+
   // Ensure output never exceeds verified pool reserve depth
-  let actualOut = targetOut;
-  if (channel.route.poolReserves && targetOut < maxRouteOut) {
+  if (channel.route.poolReserves && actualOut < maxRouteOut) {
     const resOut = BigInt(channel.route.poolReserves.reserveOut);
     if (resOut > ZERO && actualOut >= resOut) {
       actualOut = resOut - ONE;
@@ -2348,16 +2376,14 @@ function scaleChannelForOutput(
   const fullCost = BigInt(channel.fullCostUsdc);
   const fixedCost = BigInt(channel.fixedCostUsdc);
   let scaledCost = fullCost;
-  if (targetOut < maxRouteOut) {
+  if (actualOut < maxRouteOut) {
     const variablePart = fullCost > fixedCost ? fullCost - fixedCost : ZERO;
-    const scaledVar = divCeil(variablePart * targetOut, maxRouteOut);
+    const scaledVar = divCeil(variablePart * actualOut, maxRouteOut);
     scaledCost = fixedCost + scaledVar;
     if (scaledCost > fullCost) scaledCost = fullCost;
   }
-  const capitalUsdc = BigInt(
-    estimateUsdcCostForInput(channel.route, requiredIn.toString(), actualOut.toString())
-  );
-  if (capitalUsdc > maxPerOpUsdc && targetOut > maxPerOpUsdc) return null;
+  capitalUsdc = capCostCheck(actualOut, requiredIn);
+  if (capitalUsdc > maxPerOpUsdc) return null;
 
   return {
     outputUsdc: actualOut.toString(),
@@ -2477,6 +2503,22 @@ function buildStrategyPlanFromState(params: {
   const branchTailIds: string[] = [];
   let prevBranchTailId: string | null = entryNodeId;
 
+  const upsertAllocation = (entry: CandidateStrategyPlan["allocations"][number]) => {
+    const cleanAsset = entry.assetId.trim().toLowerCase();
+    const cleanRole = entry.role.trim().toLowerCase();
+    const existing = allocations.find(
+      (a) =>
+        a.network === entry.network &&
+        a.assetId.trim().toLowerCase() === cleanAsset &&
+        a.role.trim().toLowerCase() === cleanRole
+    );
+    if (existing) {
+      existing.amount = exactAdd(existing.amount, entry.amount);
+    } else {
+      allocations.push({ ...entry });
+    }
+  };
+
   for (const step of stateNode.steps) {
     const ch = step.channel;
     const tag = `${ch.channelId}-${step.chunkIndex}`;
@@ -2511,7 +2553,7 @@ function buildStrategyPlanFromState(params: {
       prerequisites.push(`approve_allowance:${ch.sourceNetwork}`);
     }
 
-    allocations.push({
+    upsertAllocation({
       network: ch.sourceNetwork,
       assetId: ch.sourceAssetId,
       amount: step.inputBaseUnits,
@@ -2905,7 +2947,7 @@ export function searchCandidateStrategies(input: {
     };
   }
 
-  const shortfall = BigInt(interpretation.incrementalShortfall);
+  const baseShortfall = BigInt(interpretation.incrementalShortfall);
   const maxCost = BigInt(effectiveMaxExecutionCost(interpretation, state));
   const maxCapEx = BigInt(effectiveMaxCapitalExpenditure(interpretation, state));
   const maxDaily = BigInt(state.policy.maxDailySpendUsdc);
@@ -2914,6 +2956,21 @@ export function searchCandidateStrategies(input: {
   const nowMs = parseIsoMs(snapshot.capturedAt) ?? 0;
   const deadlineMs = parseIsoMs(interpretation.deadline) ?? 0;
   const remainingSeconds = Math.max(0, Math.floor((deadlineMs - nowMs) / 1000));
+
+  // Include active unreserved settlement-asset obligations falling due inside objective deadline window
+  const unreservedWithinDeadline = state.obligations
+    .filter(
+      (ob) =>
+        ob.status === "active" &&
+        ob.network === state.settlementNetwork &&
+        sameAsset(ob.assetId, state.settlementAsset.assetId) &&
+        (parseIsoMs(ob.deadline) ?? Number.MAX_SAFE_INTEGER) <= deadlineMs
+    )
+    .reduce((sum, ob) => {
+      const obAmt = isValidBaseUnits(ob.amount) ? BigInt(ob.amount) : ZERO;
+      return sum + obAmt;
+    }, ZERO);
+  const shortfall = baseShortfall + unreservedWithinDeadline;
 
   const associateCap = capabilities.find((c) => c.actionKind === "associate_token");
   const approveCap = capabilities.find((c) => c.actionKind === "approve_allowance");
@@ -3321,7 +3378,7 @@ export function searchCandidateStrategies(input: {
       stateNode: completeNodes[i],
       snapshot,
       interpretation,
-      shortfall: interpretation.incrementalShortfall,
+      shortfall: shortfall.toString(),
       evidenceStep,
       inspectAction,
       reconcileAction,

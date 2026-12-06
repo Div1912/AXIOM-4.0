@@ -21,6 +21,7 @@ export const POST = route(async (req: Request, ctx: RouteContext<"/api/workspace
       destinationAccountId: String(body.destinationAccountId ?? ""),
       deadline: String(body.deadline ?? ""),
       objectiveId: typeof body.objectiveId === "string" ? body.objectiveId : undefined,
+      priority: body.priority !== undefined ? Number(body.priority) : undefined,
     })
   );
 });

@@ -70,9 +70,9 @@ export function clearWorldModelCache(workspaceId?: string): void {
     snapshotCache.clear();
     return;
   }
-  const prefix = `${workspaceId}:`;
+  const prefix = `${workspaceId.trim().toLowerCase()}:`;
   for (const k of Array.from(snapshotCache.keys())) {
-    if (k.startsWith(prefix)) snapshotCache.delete(k);
+    if (k.toLowerCase().startsWith(prefix)) snapshotCache.delete(k);
   }
 }
 

@@ -97,6 +97,24 @@ export function HederaSetupStep({
       Boolean(auth.session) &&
       wallets.hedera.verifiedOwnership);
 
+  const continueBlockers: string[] = [];
+  if (mode === "wallet") {
+    if (!wallets.hedera.connected || wallets.hedera.status !== "connected" || !wallets.hedera.accountId) {
+      continueBlockers.push("Connect a Hedera settlement wallet.");
+    } else if (walletNetworkMismatch) {
+      continueBlockers.push(`Switch your wallet session to ${netConfig.name}.`);
+    }
+    if (!auth.session) {
+      continueBlockers.push(
+        auth.status === "unavailable"
+          ? (auth.message ?? "Sign-in is not configured.")
+          : "Sign in above with an EVM wallet or email link."
+      );
+    } else if (!wallets.hedera.verifiedOwnership) {
+      continueBlockers.push("Verify ownership of the connected Hedera account.");
+    }
+  }
+
   async function handleVerify() {
     setVerifying(true);
     setVerifyError(null);
@@ -321,6 +339,18 @@ export function HederaSetupStep({
           onRetry={onOpenWalletDialog}
           retryLabel="Connect Hedera Wallet"
         />
+      )}
+
+      {mode === "wallet" && continueBlockers.length > 0 && (
+        <div
+          role="status"
+          className="rounded-[4px] border border-[var(--axiom-warn)]/35 bg-[var(--axiom-warn-dim)] px-3.5 py-2.5 text-xs text-white/85"
+        >
+          <span className="font-mono-tabular text-[11px] uppercase tracking-wider text-[var(--axiom-warn)]">
+            Required to continue:{" "}
+          </span>
+          <span>{continueBlockers.join(" · ")}</span>
+        </div>
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-5">

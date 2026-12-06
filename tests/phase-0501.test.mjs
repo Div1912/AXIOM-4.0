@@ -342,7 +342,7 @@ test("revoked, expired, paused or moved swaps are cancelled before submission an
   const before = submitted.length;
   const revoked = await exec.authorizeSwap(db, owner, ws.id, (await quote()).strategyId, "agent");
   await sql("update authorizations set revoked_at = now() where id = $1", [revoked.authorizationId]);
-  assert.equal((await exec.executeSwap(db, owner, ws.id, revoked.executionId)).lifecycle, "cancelled_before_submission");
+  assert.equal((await exec.executeSwap(db, operator, ws.id, revoked.executionId)).lifecycle, "cancelled_before_submission");
   assert.equal((await allocation(revoked.executionId)).state, "released");
 
   const expired = await exec.authorizeSwap(db, owner, ws.id, (await quote()).strategyId, "agent");
@@ -354,12 +354,13 @@ test("revoked, expired, paused or moved swaps are cancelled before submission an
 
   const paused = await exec.authorizeSwap(db, owner, ws.id, (await quote()).strategyId, "agent");
   await setPolicy({ executionPaused: true });
-  assert.equal((await exec.executeSwap(db, owner, ws.id, paused.executionId)).lifecycle, "cancelled_before_submission");
+  await assert.rejects(exec.executeSwap(db, owner, ws.id, paused.executionId), (e) => e.code === "forbidden");
+  assert.equal((await exec.executeSwap(db, operator, ws.id, paused.executionId)).lifecycle, "cancelled_before_submission");
   await setPolicy({});
 
   const moved = await exec.authorizeSwap(db, owner, ws.id, (await quote()).strategyId, "agent");
   s.shift = BigInt(500_000); // the pool moves against the swap
-  const view = await exec.executeSwap(db, owner, ws.id, moved.executionId);
+  const view = await exec.executeSwap(db, operator, ws.id, moved.executionId);
   assert.equal(view.lifecycle, "cancelled_before_submission");
   assert.match(view.message, /Price moved/);
   assert.equal((await allocation(moved.executionId)).state, "released");
@@ -388,7 +389,7 @@ test("network rejection, on-chain revert, unknown outcomes and unverified eviden
   onSubmit = async (tx) => {
     throw new PrecheckStatusError({ status: Status.InsufficientPayerBalance, transactionId: tx.transactionId, nodeId: tx.nodeAccountIds[0], contractFunctionResult: null });
   };
-  const r1 = await exec.executeSwap(db, owner, ws.id, rejected.executionId);
+  const r1 = await exec.executeSwap(db, operator, ws.id, rejected.executionId);
   assert.equal(r1.lifecycle, "failed");
   assert.match(r1.message, /INSUFFICIENT_PAYER_BALANCE/);
   assert.equal((await allocation(rejected.executionId)).state, "released");
@@ -398,7 +399,7 @@ test("network rejection, on-chain revert, unknown outcomes and unverified eviden
     settle(reverted.intent, { result: "CONTRACT_REVERT_EXECUTED", fee: "30000000" });
     return { status: "CONTRACT_REVERT_EXECUTED" };
   };
-  const r2 = await exec.executeSwap(db, owner, ws.id, reverted.executionId);
+  const r2 = await exec.executeSwap(db, operator, ws.id, reverted.executionId);
   assert.deepEqual([r2.lifecycle, r2.fee, r2.received], ["failed", "30000000", null], "the network fee of a revert is recorded");
   assert.equal((await allocation(reverted.executionId)).state, "released");
 
@@ -409,7 +410,7 @@ test("network rejection, on-chain revert, unknown outcomes and unverified eviden
     s.recordMisses = 1;
     throw new Error("socket hang up");
   };
-  const r3 = await exec.executeSwap(db, owner, ws.id, unknown.executionId);
+  const r3 = await exec.executeSwap(db, operator, ws.id, unknown.executionId);
   assert.equal(r3.lifecycle, "confirmed");
   assert.equal((await sql("select count(*)::int as c from agent_events where entity_id = $1 and event_type = 'swap_reconciliation_required'", [unknown.executionId])).rows[0].c, 1);
 
@@ -419,7 +420,7 @@ test("network rejection, on-chain revert, unknown outcomes and unverified eviden
     settle(short.intent, { received: String(BigInt(short.intent.minOut) - BigInt(1)) });
     return { status: "SUCCESS" };
   };
-  const r4 = await exec.executeSwap(db, owner, ws.id, short.executionId);
+  const r4 = await exec.executeSwap(db, operator, ws.id, short.executionId);
   assert.equal(r4.lifecycle, "reconciliation_required");
   assert.equal((await allocation(short.executionId)).state, "in_flight");
   assert.equal((await sql("select count(*)::int as c from financial_observations where execution_id = $1", [short.executionId])).rows[0].c, 0);
@@ -433,7 +434,7 @@ test("network rejection, on-chain revert, unknown outcomes and unverified eviden
     throw new Error("timeout");
   };
   try {
-    const r5 = await exec.executeSwap(db, owner, ws.id, lost.executionId);
+    const r5 = await exec.executeSwap(db, operator, ws.id, lost.executionId);
     assert.equal(r5.lifecycle, "failed");
     assert.match(r5.message, /never reached consensus/);
   } finally {
@@ -458,7 +459,7 @@ test("wallet mode: signed bytes must match the intent and carry the sender's ED2
   await assert.rejects(exec.verifySignedTransaction({ ...ed.intent, transactionId: TransactionId.generate("0.0.7002").toString() }, good), /does not match/);
   await assert.rejects(exec.verifySignedTransaction({ ...ed.intent, payableTinybars: "1" }, good), /does not match/);
   await assert.rejects(exec.verifySignedTransaction(ed.intent, "bm90IGEgdHJhbnNhY3Rpb24="), /could not be decoded|does not match/);
-  await assert.rejects(exec.executeSwap(db, owner, ws.id, ed.executionId), /requires the signed transaction/);
+  await assert.rejects(exec.executeSwap(db, operator, ws.id, ed.executionId), /requires the signed transaction/);
   await sql("update authorizations set revoked_at = now() where id = $1", [ed.authorizationId]);
 
   // ECDSA settlement wallet signed in wallet mode, then submitted exactly as signed.
@@ -469,7 +470,7 @@ test("wallet mode: signed bytes must match the intent and carry the sender's ED2
     return { status: "SUCCESS" };
   };
   const before = submitted.length;
-  const view = await exec.executeSwap(db, owner, ws.id, ec.executionId, signed);
+  const view = await exec.executeSwap(db, operator, ws.id, ec.executionId, signed);
   assert.equal(view.lifecycle, "confirmed");
   assert.equal(submitted.length, before + 1);
   assert.ok(agentKey.publicKey.verifyTransaction(submitted.at(-1)));

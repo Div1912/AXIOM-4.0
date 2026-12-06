@@ -813,19 +813,99 @@ function summarizeCapitalPartition(
     }
   }
 
+  void confirmedDeliveredSettlement;
   const worldObserved = snapshot.state.settlementTotals.observedBalance;
   const worldAvailable = snapshot.state.settlementTotals.availableCapital;
+  const hasBaselineSnapshot = worldAvailable !== null || worldObserved !== null;
   const baselineWorldSettled = worldAvailable ?? worldObserved ?? ZERO;
 
+  const targetNorm = normalizeAssetId(objective.assetId);
+  const matchingSettlementLedgers = snapshot.state.ledgers.filter(
+    (l) =>
+      l.walletRole === "settlement" &&
+      l.asset.network === objective.network &&
+      normalizeAssetId(l.asset.assetId) === targetNorm &&
+      l.walletAddress.trim() === objective.destinationAccountId.trim()
+  );
+  const settlementLedgers =
+    matchingSettlementLedgers.length > 0
+      ? matchingSettlementLedgers
+      : snapshot.state.ledgers.filter(
+          (l) => l.walletRole === "settlement" && l.asset.key === settlementAsset.key
+        );
+  const ledgerObservedMs = settlementLedgers
+    .map((l) => (l.meta.observedAt ? Date.parse(l.meta.observedAt) : NaN))
+    .filter((ms) => Number.isFinite(ms));
+  const snapshotObservedMs =
+    ledgerObservedMs.length > 0
+      ? Math.max(...ledgerObservedMs)
+      : Number.isFinite(Date.parse(snapshot.state.capturedAt))
+        ? Date.parse(snapshot.state.capturedAt)
+        : 0;
+
+  const deadlineMs = Date.parse(objective.deadline);
+  const hasValidDeadline = Number.isFinite(deadlineMs);
+  const destinationAccount = objective.destinationAccountId.trim();
+  const countedTxRefs = new Set<string>();
+  let timelyConfirmedByPlanOps = ZERO;
+  let acquiredAfterSnapshot = ZERO;
+
+  for (const op of planOps) {
+    if (op.status !== "confirmed") continue;
+    if (op.reconciliationStatus !== "settlement_verified" && op.reconciliationStatus !== "confirmed_final") continue;
+    if (
+      op.kind !== "local-swap" &&
+      op.kind !== "saucerswap-v2-swap" &&
+      op.kind !== "settlement-transfer" &&
+      op.kind !== "destination-verify"
+    ) {
+      continue;
+    }
+    if (op.network !== objective.network) continue;
+    const deliveredAsset = normalizeAssetId(op.outputAssetId ?? op.inputAssetId);
+    if (deliveredAsset !== targetNorm) continue;
+
+    const ev = (op.reconciliationEvidence ?? {}) as Record<string, unknown>;
+    const proof = (ev.proof && typeof ev.proof === "object" ? ev.proof : ev) as Record<string, unknown>;
+    const proofEv = (
+      proof.evidence && typeof proof.evidence === "object" ? proof.evidence : {}
+    ) as Record<string, unknown>;
+    const settleSpec = (op.settlementVerification ?? {}) as Record<string, unknown>;
+    const effects = (op.expectedEffects ?? {}) as Record<string, unknown>;
+    const rawRecipient = proofEv.recipient ?? settleSpec.recipient ?? effects.recipient ?? null;
+    const recipient =
+      typeof rawRecipient === "string" && rawRecipient.trim().length > 0 ? rawRecipient.trim() : null;
+    if (recipient !== destinationAccount) continue;
+    if (!op.actualOutputAmount || toBi(op.actualOutputAmount) <= ZERO_BI) continue;
+
+    if (op.txReference) {
+      const refKey = `${op.network}::${op.txReference}`;
+      if (countedTxRefs.has(refKey)) continue;
+      countedTxRefs.add(refKey);
+    }
+
+    const confirmedMs = op.confirmedAt ? Date.parse(op.confirmedAt) : Date.parse(op.updatedAt);
+    if (hasValidDeadline && (!Number.isFinite(confirmedMs) || confirmedMs > deadlineMs)) {
+      continue;
+    }
+
+    timelyConfirmedByPlanOps = exactAdd(timelyConfirmedByPlanOps, op.actualOutputAmount);
+    if (hasBaselineSnapshot && Number.isFinite(confirmedMs) && confirmedMs > snapshotObservedMs) {
+      acquiredAfterSnapshot = exactAdd(acquiredAfterSnapshot, op.actualOutputAmount);
+    }
+  }
+
+  const worldPlusPostSnapshot = hasBaselineSnapshot
+    ? exactAdd(baselineWorldSettled, acquiredAfterSnapshot)
+    : ZERO;
   const explicitConfirmed = maxUnits(
     plan.confirmedSettled,
-    maxUnits(observedPartialSettled ?? ZERO, confirmedDeliveredSettlement)
+    maxUnits(observedPartialSettled ?? ZERO, timelyConfirmedByPlanOps)
   );
-  const confirmedSettled = maxUnits(baselineWorldSettled, explicitConfirmed);
+  const confirmedSettled = maxUnits(worldPlusPostSnapshot, explicitConfirmed);
 
   // Never double-subtract obligations if worldAvailable already deducted unreserved obligations.
   let activeObligationsUsdc = ZERO;
-  const deadlineMs = Date.parse(objective.deadline);
   let unreservedWithinHorizonObligations = ZERO;
   for (const ob of snapshot.state.obligations) {
     if (ob.status !== "active") continue;

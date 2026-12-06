@@ -22,6 +22,7 @@ import {
   type Tx,
 } from "@/lib/server/db";
 import { appendAuditInTx, canonicalJson } from "@/lib/server/store";
+import { clearWorldModelCache } from "@/lib/server/world-model";
 import type {
   BaseUnits,
   EnsResolvedProvider,
@@ -131,13 +132,36 @@ export interface RevocationInvalidationReport {
   auditRecordId: string;
 }
 
-function createEnsPublicClient(rpcUrl?: string): EnsClient {
-  const targetUrl = rpcUrl ?? readServerConfig().ens.rpcUrl ?? DEFAULT_ENS_RPC_URL;
+function createEnsPublicClient(rpcUrl: string): EnsClient {
   return createPublicClient({
     chain: mainnet,
-    transport: http(targetUrl, { timeout: 8000, retryCount: 1 }),
+    transport: http(rpcUrl, {
+      timeout: 8000,
+      retryCount: 1,
+      fetchOptions: { redirect: "manual" },
+      onFetchResponse: async (res) => {
+        if (res.status >= 300 && res.status < 400) {
+          await res.body?.cancel().catch(() => {});
+          throw new StoreError(
+            "forbidden",
+            "HTTP redirects from external ENS RPC endpoints are blocked by SSRF policy."
+          );
+        }
+      },
+    }),
     batch: { multicall: true },
   });
+}
+
+function findBlockingStoreError(err: unknown): StoreError | null {
+  let cur: unknown = err;
+  for (let i = 0; i < 6 && cur && typeof cur === "object"; i++) {
+    if (cur instanceof StoreError && (cur.code === "forbidden" || cur.code === "invalid")) {
+      return cur;
+    }
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  return null;
 }
 
 function emptyTextRecords(): Record<string, string | null> {
@@ -272,7 +296,15 @@ export async function resolveProviderEns(
 ): Promise<EnsResolutionResult> {
   const { raw, normalized } = normalizeAndValidateEnsName(ensName);
   const checkedAt = new Date().toISOString();
-  const client = options?.client ?? createEnsPublicClient(options?.rpcUrl);
+  let client = options?.client;
+  if (!client) {
+    const rawRpcUrl =
+      options?.rpcUrl !== undefined
+        ? options.rpcUrl
+        : (readServerConfig().ens.rpcUrl ?? DEFAULT_ENS_RPC_URL);
+    const validatedRpc = await assertExternalHttpsUrl(rawRpcUrl);
+    client = createEnsPublicClient(validatedRpc.toString());
+  }
 
   let rawAddress: `0x${string}` | null = null;
   let resolverAddress: `0x${string}` | null = null;
@@ -285,6 +317,8 @@ export async function resolveProviderEns(
     rawAddress = addr && isAddress(addr) ? getAddress(addr) : null;
     resolverAddress = resolver && isAddress(resolver) ? getAddress(resolver) : null;
   } catch (err) {
+    const blocking = findBlockingStoreError(err);
+    if (blocking) throw blocking;
     const reason = err instanceof Error ? err.message : "RPC call failed";
     const textRecords = emptyTextRecords();
     return {
@@ -670,8 +704,43 @@ export async function registerOrRefreshProvider(
         existing.endpoint !== effectiveEndpoint)
   );
 
-  return transaction(db, userId, async (tx) => {
+  const provider = await transaction(db, userId, async (tx) => {
     await requireRole(tx, userId, workspaceId, WRITERS);
+
+    const lockedExisting = (
+      await tx.query<Row>(
+        "select * from evidence_providers where workspace_id = $1 and ens_name = $2 for update",
+        [workspaceId, normalized]
+      )
+    ).rows[0];
+
+    if (lockedExisting) {
+      const existingPrice = BigInt(String(lockedExisting.max_price_usdc ?? "0"));
+      if (maxPriceUsdc !== undefined && BigInt(maxPriceUsdc) > existingPrice) {
+        throw new StoreError(
+          "forbidden",
+          "Cannot escalate maxPriceUsdc on an existing provider via registration refresh; approver authorization is required."
+        );
+      }
+      if (
+        input.authorizationScope !== undefined &&
+        input.authorizationScope.trim() !== String(lockedExisting.authorization_scope ?? "")
+      ) {
+        throw new StoreError(
+          "forbidden",
+          "Cannot modify authorizationScope on an existing provider via registration refresh; approver authorization is required."
+        );
+      }
+    }
+
+    const effectiveBindingChanged = Boolean(
+      lockedExisting &&
+        lockedExisting.authorization_status === "authorized" &&
+        (lockedExisting.resolved_address !== dbResolvedAddress ||
+          lockedExisting.payment_destination !== dbPaymentDestination ||
+          lockedExisting.endpoint !== effectiveEndpoint ||
+          !resolution.reverseMatch)
+    );
 
     const { rows } = await tx.query<Row>(
       `insert into evidence_providers (
@@ -684,10 +753,10 @@ export async function registerOrRefreshProvider(
          resolved_address = excluded.resolved_address,
          service_category = excluded.service_category,
          endpoint = excluded.endpoint,
-         authorization_scope = excluded.authorization_scope,
+         authorization_scope = evidence_providers.authorization_scope,
          authorization_status = case when $14 then 'pending' else evidence_providers.authorization_status end,
          ens_status = excluded.ens_status,
-         max_price_usdc = excluded.max_price_usdc,
+         max_price_usdc = evidence_providers.max_price_usdc,
          verified_at = excluded.verified_at,
          ens_metadata = excluded.ens_metadata,
          payment_destination = excluded.payment_destination,
@@ -709,21 +778,21 @@ export async function registerOrRefreshProvider(
         dbPaymentDestination,
         dbPaymentNetwork,
         supportedStandards,
-        bindingChanged,
+        effectiveBindingChanged || bindingChanged,
       ]
     );
 
-    const provider = toProviderRecord(rows[0]);
-    if (bindingChanged) {
+    const rec = toProviderRecord(rows[0]);
+    if (effectiveBindingChanged) {
       await appendAuditInTx(tx, workspaceId, {
         recordType: "independent_verification",
         payload: {
           eventType: "provider_authorization_reset_on_ens_change",
-          providerId: provider.id,
-          ensName: provider.ensName,
-          previousResolvedAddress: existing?.resolved_address ?? null,
+          providerId: rec.id,
+          ensName: rec.ensName,
+          previousResolvedAddress: lockedExisting?.resolved_address ?? null,
           nextResolvedAddress: dbResolvedAddress,
-          previousEndpoint: existing?.endpoint ?? null,
+          previousEndpoint: lockedExisting?.endpoint ?? null,
           nextEndpoint: effectiveEndpoint,
         },
       });
@@ -733,18 +802,20 @@ export async function registerOrRefreshProvider(
        values ($1, 'investigate', $2, $3)`,
       [
         workspaceId,
-        existing ? "provider_ens_refreshed" : "provider_registered",
+        lockedExisting ? "provider_ens_refreshed" : "provider_registered",
         JSON.stringify({
-          providerId: provider.id,
-          ensName: provider.ensName,
-          ensStatus: provider.ensStatus,
+          providerId: rec.id,
+          ensName: rec.ensName,
+          ensStatus: rec.ensStatus,
           reverseMatch: resolution.reverseMatch,
-          authorizationReset: bindingChanged,
+          authorizationReset: effectiveBindingChanged,
         }),
       ]
     );
-    return provider;
+    return rec;
   });
+  clearWorldModelCache(workspaceId);
+  return provider;
 }
 
 export async function refreshProviderEnsById(
@@ -1029,6 +1100,8 @@ async function applyProviderRevocationInvalidation(
     ]
   );
 
+  clearWorldModelCache(workspaceId);
+
   return {
     invalidatedStrategyIds,
     revokedAuthorizationIds: revokedAuthIds,
@@ -1062,10 +1135,19 @@ export async function setProviderAuthorization(
     throw new StoreError("invalid", "At least one authorization field or maxPriceUsdc is required.");
   }
 
-  const requiredRoles =
-    input.status === "authorized" ? APPROVERS : GOVERNANCE_ROLES;
+  const isRevocationOnly =
+    (input.status === "revoked" || input.status === "untrusted") &&
+    validMaxPrice === undefined &&
+    input.authorizationScope === undefined;
 
-  return transaction(db, userId, async (tx) => {
+  const requiresApproverPreflight =
+    input.status === "authorized" ||
+    validMaxPrice !== undefined ||
+    input.authorizationScope !== undefined;
+
+  const requiredRoles = requiresApproverPreflight ? APPROVERS : GOVERNANCE_ROLES;
+
+  const result = await transaction(db, userId, async (tx) => {
     await requireRole(tx, userId, workspaceId, requiredRoles);
 
     const current = (
@@ -1076,6 +1158,10 @@ export async function setProviderAuthorization(
     ).rows[0];
     if (!current) {
       throw new StoreError("not_found", "Evidence provider not found in this workspace.");
+    }
+
+    if (!isRevocationOnly && String(current.authorization_status) === "authorized") {
+      await requireRole(tx, userId, workspaceId, APPROVERS);
     }
 
     const nextScope =
@@ -1126,6 +1212,16 @@ export async function setProviderAuthorization(
           "Provider ENS identity must be resolved and verified before authorization."
         );
       }
+      const ensMeta =
+        current.ens_metadata && typeof current.ens_metadata === "object" && !Array.isArray(current.ens_metadata)
+          ? (current.ens_metadata as Record<string, unknown>)
+          : {};
+      if (ensMeta.reverseMatch !== true) {
+        throw new StoreError(
+          "conflict",
+          "Provider ENS identity must satisfy ENSIP-19 reverse primary name binding (reverseMatch === true) before authorization."
+        );
+      }
       await tx.query(
         `update monitoring_conditions
          set resolved_at = now(), last_observed_at = now()
@@ -1172,6 +1268,8 @@ export async function setProviderAuthorization(
 
     return { provider: toProviderRecord(rows[0]), invalidation: null };
   });
+  clearWorldModelCache(workspaceId);
+  return result;
 }
 
 /** Fail-closed lookup of payment destination and SSRF-validated endpoint for authorized providers. */
@@ -1456,7 +1554,7 @@ export async function recordVerifiedProviderEvidence(
   const costUsdc =
     input.costUsdc !== undefined ? parseExactBaseUnits(input.costUsdc, "costUsdc", true) : "0";
 
-  return transaction(db, userId, async (tx) => {
+  const saved = await transaction(db, userId, async (tx) => {
     await requireRole(tx, userId, workspaceId, WRITERS);
 
     const providerRow = (
@@ -1553,6 +1651,8 @@ export async function recordVerifiedProviderEvidence(
 
     return record;
   });
+  clearWorldModelCache(workspaceId);
+  return saved;
 }
 
 export const ensTrustService: EnsTrustServiceContract = {

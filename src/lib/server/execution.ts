@@ -11,6 +11,7 @@ import {
 import { SAUCERSWAP, liquidity, quoteSwap, requote, type SwapQuote } from "@/lib/server/saucerswap";
 import { appendAuditInTx, canonicalJson, mirrorAccountKey, reserveInTx } from "@/lib/server/store";
 import { refreshWorkspaceBalances } from "@/lib/server/treasury";
+import { rescaleDecimalsFloor, resolveAssetIdentity } from "@/lib/server/world-model-math";
 import type { FinancialPolicyRecord, NetworkId, ObjectiveRecord, WalletRecord } from "@/types/finance";
 
 // Authorized SaucerSwap execution. Preparation, authorization, signing and settlement verification are separate
@@ -90,9 +91,94 @@ async function loadContext(tx: Tx, userId: string, workspaceId: string, objectiv
      select snap.amount - coalesce((select sum(a.amount) from capital_allocations a where a.wallet_id = $1 and a.asset_id = 'HBAR'
        and (a.state in ('reserved', 'committed', 'in_flight') or (a.state = 'finalized' and a.updated_at >= snap.observed_at))), 0) as available from snap`, [walletId]);
   const daily = await tx.query<{ used: string }>(
-    "select coalesce(sum(max_amount_usdc), 0) as used from authorizations where workspace_id = $1 and revoked_at is null and created_at > now() - interval '24 hours'", [workspaceId]);
+    `select (
+       coalesce((
+         select sum(max_amount_usdc) from authorizations
+         where workspace_id = $1 and revoked_at is null and created_at > now() - interval '24 hours'
+       ), 0)
+       + coalesce((
+         select sum(xp.amount) from x402_payments xp
+         where xp.workspace_id = $1
+           and xp.status in ('settling', 'settled', 'uncertain')
+           and xp.amount is not null
+           and (xp.updated_at > now() - interval '24 hours' or xp.created_at > now() - interval '24 hours')
+           and (
+             xp.authorization_id is null
+             or not exists (
+               select 1 from authorizations a
+               where a.id = xp.authorization_id and a.workspace_id = $1 and a.revoked_at is null and a.created_at > now() - interval '24 hours'
+             )
+           )
+       ), 0)
+     )::text as used`,
+    [workspaceId]
+  );
+  let dailyUsed = BigInt(daily.rows[0].used);
+  const { rows: xchainRows } = await tx.query<{
+    source_network: string;
+    destination_network: string;
+    source_token: string;
+    destination_token: string;
+    amount_in: string;
+    min_amount_out: string;
+    quote_payload: unknown;
+  }>(
+    `select t.source_network, t.destination_network, t.source_token, t.destination_token,
+            t.amount_in::text as amount_in, t.min_amount_out::text as min_amount_out, t.quote_payload
+     from cross_chain_transfers t
+     where t.workspace_id = $1
+       and t.status not in ('failed', 'cancelled')
+       and (t.updated_at > now() - interval '24 hours' or t.created_at > now() - interval '24 hours')
+       and not exists (
+         select 1 from executions x join authorizations a on a.id = x.authorization_id
+         where x.id = t.execution_id and a.workspace_id = $1 and a.revoked_at is null and a.created_at > now() - interval '24 hours'
+       )
+       and not exists (
+         select 1 from execution_plan_operations o join authorizations a on a.id = o.authorization_id
+         where (o.id = t.operation_id or o.cross_chain_transfer_id = t.id)
+           and o.workspace_id = $1 and a.workspace_id = $1 and a.revoked_at is null and a.created_at > now() - interval '24 hours'
+       )
+       and not exists (
+         select 1 from execution_plan_operations o join authorizations a on a.plan_id = o.plan_id
+         where (o.id = t.operation_id or o.cross_chain_transfer_id = t.id)
+           and o.workspace_id = $1 and a.workspace_id = $1 and a.revoked_at is null and a.created_at > now() - interval '24 hours'
+       )`,
+    [workspaceId]
+  );
+  for (const row of xchainRows) {
+    const qp = row.quote_payload && typeof row.quote_payload === "object" && !Array.isArray(row.quote_payload)
+      ? (row.quote_payload as Row)
+      : null;
+    const rawUsdc = qp?.amountUsdc ?? qp?.usdcValue;
+    if (typeof rawUsdc === "string" || typeof rawUsdc === "number") {
+      const s = String(rawUsdc).trim();
+      if (/^\d+$/.test(s)) {
+        dailyUsed += BigInt(s);
+        continue;
+      }
+    }
+    let resolved = false;
+    for (const [net, tok, amt] of [
+      [row.source_network, row.source_token, row.amount_in],
+      [row.destination_network, row.destination_token, row.min_amount_out],
+    ] as const) {
+      try {
+        const asset = resolveAssetIdentity(net as NetworkId, tok);
+        if (["USDC", "USDT", "USDT0"].includes(asset.symbol.toUpperCase())) {
+          dailyUsed += BigInt(rescaleDecimalsFloor(amt, asset.decimals, 6));
+          resolved = true;
+          break;
+        }
+      } catch {
+        // Ignore unknown asset identity and check next fallback.
+      }
+    }
+    if (!resolved && ["USDC", "USDT", "USDT0"].includes(row.source_token.trim().toUpperCase())) {
+      dailyUsed += BigInt(rescaleDecimalsFloor(row.amount_in, 6, 6));
+    }
+  }
   return { environment, objective: toRecord(objective), wallet: toRecord(wallet), policy: toRecord(policy), available: rows[0]?.available ? BigInt(rows[0].available) : null,
-    dailyUsed: BigInt(daily.rows[0].used) };
+    dailyUsed };
 }
 
 /** Deterministic policy verification; an LLM recommendation can never change its outcome. */
@@ -190,6 +276,8 @@ export async function authorizeSwap(db: Database, userId: string, workspaceId: s
   if (mode !== "agent" && mode !== "wallet") throw new StoreError("invalid", "Execution mode must be agent or wallet.");
   await refreshWorkspaceBalances(db, userId, workspaceId);
   const result = await transaction(db, userId, async (tx) => {
+    await requireRole(tx, userId, workspaceId, APPROVERS);
+    await tx.query("select id from workspaces where id = $1 for update", [workspaceId]);
     await releaseExpired(tx, workspaceId);
     const s = await loadStrategy(tx, workspaceId, strategyId, true);
     const ctx = await loadContext(tx, userId, workspaceId, s.objectiveId, s.walletId, APPROVERS);
@@ -254,7 +342,7 @@ async function releaseExpired(tx: Tx, workspaceId: string) {
 
 async function loadExecution(tx: Tx, workspaceId: string, by: { authorizationId?: string; executionId?: string }, lock = false) {
   const x = (await tx.query<Row>(
-    `select x.*, a.expires_at, a.revoked_at, a.reference, a.policy_id, o.id as operation_id, o.status as operation_status, o.transaction_id, o.submitted_at,
+    `select x.*, a.expires_at, a.revoked_at, a.reference, a.policy_id, a.authorized_by, o.id as operation_id, o.status as operation_status, o.transaction_id, o.submitted_at,
        o.fee_amount, o.confirmed_at
      from executions x join authorizations a on a.id = x.authorization_id join execution_operations o on o.execution_id = x.id and o.sequence = 0
      where x.workspace_id = $1 and ${by.authorizationId ? "x.authorization_id" : "x.id"} = $2 ${lock ? "for update of x" : ""}`,
@@ -299,6 +387,20 @@ export async function executeSwap(db: Database, userId: string, workspaceId: str
     await requireRole(tx, userId, workspaceId, WRITERS);
     const { x, intent } = await loadExecution(tx, workspaceId, { executionId }, true);
     if (x.status !== "pending") return { intent, executionId: x.id as string, already: true as const };
+    const writerApproverCount = (
+      await tx.query<{ cnt: number }>(
+        `select count(distinct user_id)::int as cnt
+         from workspace_members
+         where workspace_id = $1 and role in ('owner', 'approver', 'operator')`,
+        [workspaceId]
+      )
+    ).rows[0]?.cnt ?? 0;
+    if (writerApproverCount > 1 && String(x.authorized_by) === userId) {
+      throw new StoreError(
+        "forbidden",
+        "Separation of duties: authorizer cannot execute their own swap authorization in a multi-member workspace."
+      );
+    }
     const stop = async (reason: string) => {
       await cancelBeforeSubmission(tx, workspaceId, x.id as string, intent, reason);
       return { intent, executionId: x.id as string, already: true as const };

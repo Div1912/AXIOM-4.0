@@ -500,7 +500,10 @@ export function computeBayesianEvsi(input: EvsiModelInput): EvsiAnalysisResult {
   let decision: EvsiAnalysisResult["decision"];
   let reason: string;
 
-  if (input.redundantOverlap === true) {
+  if (input.withinBudget === false && acqCost > ZERO && input.isFreeSource !== true) {
+    decision = "skip_over_budget";
+    reason = "Acquisition cost exceeds remaining intelligence budget.";
+  } else if (input.redundantOverlap === true) {
     decision = "skip_redundant_overlap";
     reason = "Skipped due to redundant overlap with active evidence or selected cluster source.";
   } else if (input.affectsDecision === false || grossEvsiR.num === ZERO) {
@@ -518,9 +521,6 @@ export function computeBayesianEvsi(input: EvsiModelInput): EvsiAnalysisResult {
   } else if (input.withinDeadline === false) {
     decision = "skip_past_deadline";
     reason = "Information acquisition latency exceeds remaining deadline slack.";
-  } else if (input.withinBudget === false) {
-    decision = "skip_over_budget";
-    reason = "Acquisition cost exceeds remaining intelligence budget.";
   } else if (input.isFreeSource === true || acqCost === ZERO) {
     decision = "use_free_source";
     reason = "Free verifiable source provides positive net information value.";

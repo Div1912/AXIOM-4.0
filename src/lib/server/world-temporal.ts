@@ -21,16 +21,30 @@ import type {
   ExecutableRouteCandidate,
   FinancialRiskSnapshot,
   FinancialStateSnapshot,
+  FundingTimingComparison,
+  FundingTimingMode,
+  FundingTimingModeEvaluation,
   LiquidityBucketBreakdown,
   LiquidityTimelinePoint,
   MarketLiquiditySnapshot,
   OperationTimingNode,
+  PrioritizedObligationAllocation,
+  PrioritySchedulingSummary,
   RouteRiskAssessment,
+  ScheduledFundingTranche,
   TemporalHorizonSnapshot,
 } from "@/types/world-model";
 
 const ZERO: BaseUnits = "0";
 const ZERO_BI = BigInt(0);
+const ONE_BI = BigInt(1);
+const BPS_DENOM_BI = BigInt(10_000);
+const SECONDS_PER_YEAR_BI = BigInt(31_536_000);
+export const DEFAULT_OBLIGATION_PRIORITY = 50;
+export const DEFAULT_CONTENTION_WINDOW_SECONDS = 300;
+export const DEFAULT_SAFETY_BUFFER_SECONDS = 120;
+export const DEFAULT_ANNUAL_OPPORTUNITY_RATE_BPS = 500;
+export const DEFAULT_PREMATURE_LIQUIDATION_SPREAD_BPS = 15;
 
 const PENDING_INCOMING_STATUSES = new Set([
   "source_submitted",
@@ -107,6 +121,811 @@ function maxUnits(a: BaseUnits, b: BaseUnits): BaseUnits {
 
 function minUnits(a: BaseUnits, b: BaseUnits): BaseUnits {
   return toBi(a) <= toBi(b) ? exactAdd(a, ZERO) : exactAdd(b, ZERO);
+}
+
+function divCeilBi(num: bigint, den: bigint): bigint {
+  if (num <= ZERO_BI || den <= ZERO_BI) return ZERO_BI;
+  return (num + den - ONE_BI) / den;
+}
+
+export function resolveObligationPriority(priority?: number | null): number {
+  if (priority === undefined || priority === null) return DEFAULT_OBLIGATION_PRIORITY;
+  if (typeof priority !== "number" || !Number.isFinite(priority) || !Number.isInteger(priority)) {
+    throw new StoreError("invalid", "Obligation priority must be an integer between 1 and 100.");
+  }
+  if (priority < 1 || priority > 100) {
+    throw new StoreError("invalid", "Obligation priority must be between 1 and 100.");
+  }
+  return priority;
+}
+
+export function sortObligationsByDeadlineAndPriority(obligations: ObligationRecord[]): ObligationRecord[] {
+  return [...obligations].sort((a, b) => {
+    const da = parseIsoMs(a.deadline, "obligation.deadline");
+    const db = parseIsoMs(b.deadline, "obligation.deadline");
+    if (da !== db) return da - db;
+    const pa = resolveObligationPriority(a.priority);
+    const pb = resolveObligationPriority(b.priority);
+    if (pa !== pb) return pb - pa;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+}
+
+/**
+ * Deterministic priority-aware obligation scheduler (Group 15).
+ * Orders obligations by deadlineMs ASC, priority DESC, and within tight contention windows
+ * protects highest-priority obligations first while surfacing any displaced lower-priority obligations.
+ */
+export function scheduleObligationsByPriority(input: {
+  obligations: ObligationRecord[];
+  currentlyAvailable: BaseUnits | null;
+  effectiveReserve?: BaseUnits;
+  extraUndeductedAllocations?: BaseUnits;
+  unreservedByObligation?: Map<string, BaseUnits>;
+  contentionWindowSeconds?: number;
+  horizonMs?: number;
+}): PrioritySchedulingSummary {
+  const horizonMs = input.horizonMs ?? Number.POSITIVE_INFINITY;
+  const contentionWindowSeconds = Math.max(
+    0,
+    Math.round(input.contentionWindowSeconds ?? DEFAULT_CONTENTION_WINDOW_SECONDS)
+  );
+  const contentionWindowMs = contentionWindowSeconds * 1000;
+  const effectiveReserve = exactAdd(input.effectiveReserve ?? ZERO, ZERO);
+  const extraUndeducted = exactAdd(input.extraUndeductedAllocations ?? ZERO, ZERO);
+
+  const withinHorizon = sortObligationsByDeadlineAndPriority(
+    input.obligations.filter(
+      (ob) => ob.status === "active" && parseIsoMs(ob.deadline, "obligation.deadline") <= horizonMs
+    )
+  );
+
+  // Partition sorted obligations into contention windows: any obligations within contentionWindowMs
+  // of the window's earliest deadline compete for the same non-replenishable pool slice.
+  interface WindowGroup {
+    windowId: string;
+    startMs: number;
+    items: ObligationRecord[];
+  }
+  const windows: WindowGroup[] = [];
+  for (const ob of withinHorizon) {
+    const obMs = parseIsoMs(ob.deadline, "obligation.deadline");
+    const current = windows[windows.length - 1];
+    if (current && obMs - current.startMs <= contentionWindowMs) {
+      current.items.push(ob);
+    } else {
+      windows.push({
+        windowId: `win-${windows.length + 1}`,
+        startMs: obMs,
+        items: [ob],
+      });
+    }
+  }
+
+  for (const win of windows) {
+    win.items.sort((a, b) => {
+      const pa = resolveObligationPriority(a.priority);
+      const pb = resolveObligationPriority(b.priority);
+      if (pa !== pb) return pb - pa;
+      const da = parseIsoMs(a.deadline, "obligation.deadline");
+      const db = parseIsoMs(b.deadline, "obligation.deadline");
+      if (da !== db) return da - db;
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
+  }
+
+  const orderedObligationIds: string[] = [];
+  const protectedObligationIds: string[] = [];
+  const displacedObligationIds: string[] = [];
+  const allocations: PrioritizedObligationAllocation[] = [];
+
+  let remainingPool =
+    input.currentlyAvailable !== null
+      ? exactSubFloorZero(input.currentlyAvailable, exactAdd(effectiveReserve, extraUndeducted))
+      : null;
+
+  for (const win of windows) {
+    const allocatedHigherInWindow: Array<{ id: string; priority: number }> = [];
+    for (const ob of win.items) {
+      orderedObligationIds.push(ob.id);
+      const priority = resolveObligationPriority(ob.priority);
+      const totalAmount = exactAdd(ob.amount, ZERO);
+      const unreservedRequired = exactAdd(
+        input.unreservedByObligation?.get(ob.id) ?? totalAmount,
+        ZERO
+      );
+      const preReservedAmount = exactSubFloorZero(totalAmount, unreservedRequired);
+
+      if (remainingPool === null) {
+        allocations.push({
+          obligationId: ob.id,
+          name: ob.name,
+          deadline: ob.deadline,
+          priority,
+          windowId: win.windowId,
+          totalAmount,
+          preReservedAmount,
+          unreservedRequired,
+          allocatedFromAvailable: ZERO,
+          shortfallAmount: unreservedRequired,
+          protectionStatus: "unobserved_balance",
+          displaced: false,
+          displacedByObligationIds: [],
+        });
+        continue;
+      }
+
+      const allocatedFromAvailable = minUnits(remainingPool, unreservedRequired);
+      remainingPool = exactSubFloorZero(remainingPool, allocatedFromAvailable);
+      const shortfallAmount = exactSubFloorZero(unreservedRequired, allocatedFromAvailable);
+
+      const hasShortfall = toBi(shortfallAmount) > ZERO_BI;
+      const displacingPeers = hasShortfall
+        ? allocatedHigherInWindow
+            .filter((prev) => prev.priority > priority || prev.priority === priority)
+            .map((prev) => prev.id)
+        : [];
+      const displaced = hasShortfall && displacingPeers.length > 0;
+
+      let protectionStatus: PrioritizedObligationAllocation["protectionStatus"];
+      if (!hasShortfall) {
+        protectionStatus = "protected";
+        protectedObligationIds.push(ob.id);
+      } else if (toBi(allocatedFromAvailable) > ZERO_BI) {
+        protectionStatus = "partially_covered";
+      } else {
+        protectionStatus = "displaced";
+      }
+
+      if (displaced) {
+        displacedObligationIds.push(ob.id);
+      }
+      if (toBi(allocatedFromAvailable) > ZERO_BI) {
+        allocatedHigherInWindow.push({ id: ob.id, priority });
+      }
+
+      allocations.push({
+        obligationId: ob.id,
+        name: ob.name,
+        deadline: ob.deadline,
+        priority,
+        windowId: win.windowId,
+        totalAmount,
+        preReservedAmount,
+        unreservedRequired,
+        allocatedFromAvailable,
+        shortfallAmount,
+        protectionStatus,
+        displaced,
+        displacedByObligationIds: displacingPeers,
+      });
+    }
+  }
+
+  return {
+    orderedObligationIds,
+    contentionWindowSeconds,
+    protectedObligationIds,
+    displacedObligationIds,
+    allocations,
+  };
+}
+
+export interface EvaluateFundingTimingInput {
+  nowIso: IsoTimestamp;
+  currentlyAvailable: BaseUnits | null;
+  effectiveReserve?: BaseUnits;
+  extraUndeductedAllocations?: BaseUnits;
+  estimatedIncoming?: BaseUnits;
+  incomingEtaMs?: number | null;
+  obligations?: ObligationRecord[];
+  unreservedByObligation?: Map<string, BaseUnits>;
+  objective?: {
+    id?: string;
+    targetAmount: BaseUnits;
+    deadline: IsoTimestamp;
+    matchesSettlement?: boolean;
+  } | null;
+  liquidity?: MarketLiquiditySnapshot | null;
+  routeCriticalPaths?: CriticalPathAssessment[];
+  policy?: {
+    maxPerOperationUsdc?: BaseUnits | null;
+    maxDailySpendUsdc?: BaseUnits | null;
+    maxExecutionCostUsdc?: BaseUnits | null;
+    maxCapitalExpenditureUsdc?: BaseUnits | null;
+    maxSlippageBps?: number | null;
+  } | null;
+  annualOpportunityRateBps?: number;
+  prematureLiquidationSpreadBps?: number;
+  safetyBufferSeconds?: number;
+  defaultConservativeLeadSeconds?: number;
+  defaultFeePerTrancheUsdc?: BaseUnits;
+  defaultSlippageBps?: number;
+  prioritySummary?: PrioritySchedulingSummary;
+}
+
+/**
+ * Deterministic Funding Timing & Opportunity Cost Comparison (Group 14).
+ * Compares `fund_immediately` vs `staged_funding` vs `wait_and_defer` across obligations,
+ * objective targets, route delivery times, conservative latestSafeStartAt bounds, and policy caps.
+ */
+export function evaluateFundingTimingComparison(
+  input: EvaluateFundingTimingInput
+): FundingTimingComparison {
+  const nowMs = parseIsoMs(input.nowIso, "nowIso");
+  const evaluatedAt = new Date(nowMs).toISOString();
+  const effectiveReserve = exactAdd(input.effectiveReserve ?? ZERO, ZERO);
+  const extraUndeducted = exactAdd(input.extraUndeductedAllocations ?? ZERO, ZERO);
+  const estimatedIncoming = exactAdd(input.estimatedIncoming ?? ZERO, ZERO);
+
+  const annualOpportunityRateBps = Math.max(
+    0,
+    Math.round(input.annualOpportunityRateBps ?? DEFAULT_ANNUAL_OPPORTUNITY_RATE_BPS)
+  );
+  const safetyBufferSeconds = Math.max(
+    0,
+    Math.round(input.safetyBufferSeconds ?? DEFAULT_SAFETY_BUFFER_SECONDS)
+  );
+
+  const availableCandidates = (input.liquidity?.candidates ?? []).filter(
+    (c) =>
+      c.primaryStatus !== "unavailable" &&
+      c.primaryStatus !== "unverified" &&
+      (c.expiresAt === null || Date.parse(c.expiresAt) > nowMs)
+  );
+  const cpByRoute = new Map((input.routeCriticalPaths ?? []).map((cp) => [cp.routeId, cp]));
+
+  let bestRoute: ExecutableRouteCandidate | null = null;
+  let bestRouteCost = BigInt("999999999999999999");
+  for (const cand of availableCandidates) {
+    const cost = toBi(cand.costs.totalEstimatedCostUsdc ?? ZERO);
+    const cp = cpByRoute.get(cand.routeId);
+    const cpOk = !cp || cp.temporallyFeasibleConservative;
+    const bestCp = bestRoute ? cpByRoute.get(bestRoute.routeId) : undefined;
+    const bestCpOk = !bestCp || bestCp.temporallyFeasibleConservative;
+    if (!bestRoute || (cpOk && !bestCpOk) || (cpOk === bestCpOk && cost < bestRouteCost)) {
+      bestRoute = cand;
+      bestRouteCost = cost;
+    }
+  }
+
+  const estimatedFeePerTrancheUsdc = bestRoute?.costs.totalEstimatedCostUsdc
+    ? exactAdd(bestRoute.costs.totalEstimatedCostUsdc, ZERO)
+    : exactAdd(input.defaultFeePerTrancheUsdc ?? ZERO, ZERO);
+  const estimatedSlippageBps = Math.max(
+    0,
+    Math.min(10_000, Math.round(bestRoute?.priceImpactBps ?? input.defaultSlippageBps ?? 0))
+  );
+  const bestCp = bestRoute ? cpByRoute.get(bestRoute.routeId) : undefined;
+  const conservativeLeadSeconds = Math.max(
+    0,
+    Math.round(
+      bestCp?.conservativeCriticalPathSeconds ??
+        (bestRoute?.estimatedSettlementSeconds !== null &&
+        bestRoute?.estimatedSettlementSeconds !== undefined
+          ? Math.max(bestRoute.estimatedSettlementSeconds * 2, bestRoute.estimatedSettlementSeconds + 60)
+          : input.defaultConservativeLeadSeconds ?? 300)
+    )
+  );
+  const prematureLiquidationSpreadBps = Math.max(
+    0,
+    Math.round(
+      input.prematureLiquidationSpreadBps ??
+        Math.max(DEFAULT_PREMATURE_LIQUIDATION_SPREAD_BPS, estimatedSlippageBps)
+    )
+  );
+
+  const assumptions = {
+    annualOpportunityRateBps,
+    prematureLiquidationSpreadBps,
+    conservativeLeadSeconds,
+    safetyBufferSeconds,
+    estimatedFeePerTrancheUsdc,
+    estimatedSlippageBps,
+  };
+
+  const makeBlockedMode = (mode: FundingTimingMode, reason: string): FundingTimingModeEvaluation => ({
+    mode,
+    feasible: false,
+    immediateFundingAmountUsdc: ZERO,
+    deferredFundingAmountUsdc: ZERO,
+    executionFeeUsdc: ZERO,
+    estimatedSlippageUsdc: ZERO,
+    holdingYieldOrSlippageCostUsdc: ZERO,
+    opportunityCostUsdc: ZERO,
+    expectedCostUsdc: ZERO,
+    avoidedPrematureLiquidationUsdc: ZERO,
+    trancheCount: 0,
+    tranches: [],
+    infeasibilityReasons: [reason],
+    rationale: reason,
+  });
+
+  if (input.currentlyAvailable === null) {
+    const msg =
+      "Settlement balance observation is missing or unverified; cannot safely quantify shortfall or defer/execute conversion.";
+    return {
+      evaluatedAt,
+      recommendedTimingMode: "wait_and_defer",
+      recommendedRationale: `Fail-closed hold: ${msg}`,
+      currentlyAvailableUsdc: null,
+      effectiveReserveUsdc: effectiveReserve,
+      cumulativeHorizonShortfallUsdc: null,
+      deferralSafetyMarginSeconds: null,
+      assumptions,
+      modes: {
+        fund_immediately: makeBlockedMode("fund_immediately", msg),
+        staged_funding: makeBlockedMode("staged_funding", msg),
+        wait_and_defer: makeBlockedMode("wait_and_defer", msg),
+      },
+    };
+  }
+
+  const currentlyAvailable = exactAdd(input.currentlyAvailable, ZERO);
+  const objMatches = input.objective ? input.objective.matchesSettlement !== false : false;
+  const horizonMs =
+    input.objective && objMatches
+      ? parseIsoMs(input.objective.deadline, "objective.deadline")
+      : Number.POSITIVE_INFINITY;
+
+  const prioritySummary =
+    input.prioritySummary ??
+    scheduleObligationsByPriority({
+      obligations: input.obligations ?? [],
+      currentlyAvailable,
+      effectiveReserve,
+      extraUndeductedAllocations: extraUndeducted,
+      unreservedByObligation: input.unreservedByObligation,
+      contentionWindowSeconds: Math.max(DEFAULT_CONTENTION_WINDOW_SECONDS, conservativeLeadSeconds),
+      horizonMs,
+    });
+
+  // Track exact free spendable liquidity above reserve and extra encumbered allocations.
+  const floorTotal = exactAdd(effectiveReserve, extraUndeducted);
+  const immediateReserveDeficit = exactSubFloorZero(floorTotal, currentlyAvailable);
+  let remainingFree = exactSubFloorZero(currentlyAvailable, floorTotal);
+
+  interface RawDemandCheckpoint {
+    dueAtMs: number;
+    dueAtIso: IsoTimestamp;
+    obligationIds: string[];
+    includesObjectiveTarget: boolean;
+    shortfallBi: bigint;
+    priority: number;
+  }
+
+  const checkpointsByTs = new Map<number, RawDemandCheckpoint>();
+  const addDemandCheckpoint = (
+    dueAtMs: number,
+    dueAtIso: IsoTimestamp,
+    requiredAmount: BaseUnits,
+    obligationId: string | null,
+    includesObjectiveTarget: boolean,
+    priority: number
+  ) => {
+    const reqBi = toBi(requiredAmount);
+    if (reqBi <= ZERO_BI) return;
+    const freeBi = toBi(remainingFree);
+    const coveredBi = reqBi <= freeBi ? reqBi : freeBi;
+    remainingFree = (freeBi - coveredBi).toString();
+    const shortfallBi = reqBi - coveredBi;
+    if (shortfallBi <= ZERO_BI) return;
+
+    const existing = checkpointsByTs.get(dueAtMs);
+    if (existing) {
+      existing.shortfallBi += shortfallBi;
+      if (obligationId && !existing.obligationIds.includes(obligationId)) {
+        existing.obligationIds.push(obligationId);
+      }
+      if (includesObjectiveTarget) existing.includesObjectiveTarget = true;
+      if (priority > existing.priority) existing.priority = priority;
+    } else {
+      checkpointsByTs.set(dueAtMs, {
+        dueAtMs,
+        dueAtIso,
+        obligationIds: obligationId ? [obligationId] : [],
+        includesObjectiveTarget,
+        shortfallBi,
+        priority,
+      });
+    }
+  };
+
+  if (toBi(immediateReserveDeficit) > ZERO_BI) {
+    checkpointsByTs.set(nowMs, {
+      dueAtMs: nowMs,
+      dueAtIso: evaluatedAt,
+      obligationIds: [],
+      includesObjectiveTarget: false,
+      shortfallBi: toBi(immediateReserveDeficit),
+      priority: 100,
+    });
+  }
+
+  for (const alloc of prioritySummary.allocations) {
+    const obMs = parseIsoMs(alloc.deadline, "obligation.deadline");
+    addDemandCheckpoint(
+      obMs,
+      new Date(obMs).toISOString(),
+      alloc.unreservedRequired,
+      alloc.obligationId,
+      false,
+      alloc.priority
+    );
+  }
+
+  if (input.objective && objMatches) {
+    const objMs = parseIsoMs(input.objective.deadline, "objective.deadline");
+    addDemandCheckpoint(
+      objMs,
+      new Date(objMs).toISOString(),
+      input.objective.targetAmount,
+      null,
+      true,
+      100
+    );
+  }
+
+  const sortedCheckpoints = Array.from(checkpointsByTs.values()).sort((a, b) => a.dueAtMs - b.dueAtMs);
+  const cumulativeShortfallBi = sortedCheckpoints.reduce((acc, cp) => acc + cp.shortfallBi, ZERO_BI);
+  const cumulativeShortfallUsdc = cumulativeShortfallBi.toString();
+
+  const leadPlusBufferMs = (conservativeLeadSeconds + safetyBufferSeconds) * 1000;
+  const tranches: ScheduledFundingTranche[] = sortedCheckpoints.map((cp, idx) => {
+    const latestSafeStartMs = cp.dueAtMs - leadPlusBufferMs;
+    const deferrableSeconds = Math.max(0, Math.floor((latestSafeStartMs - nowMs) / 1000));
+    const executeImmediately = latestSafeStartMs <= nowMs;
+    return {
+      trancheId: `tranche-${idx + 1}`,
+      obligationIds: cp.obligationIds,
+      includesObjectiveTarget: cp.includesObjectiveTarget,
+      amountUsdc: cp.shortfallBi.toString(),
+      dueAt: cp.dueAtIso,
+      latestSafeStartAt: new Date(latestSafeStartMs).toISOString(),
+      leadTimeSeconds: conservativeLeadSeconds,
+      safetyBufferSeconds,
+      deferrableSeconds,
+      executeImmediately,
+      priority: cp.priority,
+    };
+  });
+
+  const computePrematureOpportunityCost = (amountBi: bigint, deferrableSec: number): bigint => {
+    if (amountBi <= ZERO_BI || deferrableSec <= 0) return ZERO_BI;
+    const yieldCost = divCeilBi(
+      amountBi * BigInt(annualOpportunityRateBps) * BigInt(deferrableSec),
+      BPS_DENOM_BI * SECONDS_PER_YEAR_BI
+    );
+    const spreadCost = divCeilBi(amountBi * BigInt(prematureLiquidationSpreadBps), BPS_DENOM_BI);
+    return yieldCost + spreadCost;
+  };
+
+  const computeSlippageCost = (amountBi: bigint): bigint =>
+    divCeilBi(amountBi * BigInt(estimatedSlippageBps), BPS_DENOM_BI);
+
+  const feePerTrancheBi = toBi(estimatedFeePerTrancheUsdc);
+  const maxDailySpendBi = input.policy?.maxDailySpendUsdc ? toBi(input.policy.maxDailySpendUsdc) : null;
+  const maxCapExBi = input.policy?.maxCapitalExpenditureUsdc
+    ? toBi(input.policy.maxCapitalExpenditureUsdc)
+    : null;
+  const maxExecCostBi = input.policy?.maxExecutionCostUsdc
+    ? toBi(input.policy.maxExecutionCostUsdc)
+    : null;
+
+  const anyUnreachableDeadline = tranches.some(
+    (t) => nowMs + conservativeLeadSeconds * 1000 > Date.parse(t.dueAt)
+  );
+  const unreachableMsg =
+    "Conservative execution lead time exceeds remaining time before at least one due commitment.";
+
+  // Covered exposure (available liquidity protecting near-term/horizon obligations without unnecessary conversion).
+  const coveredCommitmentTotalBi =
+    prioritySummary.allocations.reduce((acc, a) => acc + toBi(a.allocatedFromAvailable), ZERO_BI) +
+    (input.objective && objMatches ? minUnitsBi(toBi(input.objective.targetAmount), toBi(currentlyAvailable)) : ZERO_BI);
+
+  // 1. Evaluate `fund_immediately`
+  let fundImmEval: FundingTimingModeEvaluation;
+  if (cumulativeShortfallBi === ZERO_BI) {
+    fundImmEval = {
+      mode: "fund_immediately",
+      feasible: true,
+      immediateFundingAmountUsdc: ZERO,
+      deferredFundingAmountUsdc: ZERO,
+      executionFeeUsdc: ZERO,
+      estimatedSlippageUsdc: ZERO,
+      holdingYieldOrSlippageCostUsdc: ZERO,
+      opportunityCostUsdc: ZERO,
+      expectedCostUsdc: ZERO,
+      avoidedPrematureLiquidationUsdc: ZERO,
+      trancheCount: 0,
+      tranches: [],
+      infeasibilityReasons: [],
+      rationale: "Horizon shortfall is 0; immediate funding raises 0 additional capital.",
+    };
+  } else {
+    const immInfeasible: string[] = [];
+    if (anyUnreachableDeadline) immInfeasible.push(unreachableMsg);
+    if (maxDailySpendBi !== null && cumulativeShortfallBi > maxDailySpendBi) {
+      immInfeasible.push(
+        `Immediate lump-sum funding (${cumulativeShortfallUsdc}) exceeds maxDailySpendUsdc (${maxDailySpendBi.toString()}).`
+      );
+    }
+    if (maxCapExBi !== null && cumulativeShortfallBi > maxCapExBi) {
+      immInfeasible.push(
+        `Immediate lump-sum funding (${cumulativeShortfallUsdc}) exceeds maxCapitalExpenditureUsdc (${maxCapExBi.toString()}).`
+      );
+    }
+    if (maxExecCostBi !== null && feePerTrancheBi > maxExecCostBi) {
+      immInfeasible.push(
+        `Estimated execution fee (${feePerTrancheBi.toString()}) exceeds maxExecutionCostUsdc (${maxExecCostBi.toString()}).`
+      );
+    }
+
+    const immSlipBi = computeSlippageCost(cumulativeShortfallBi);
+    const immOppBi = tranches.reduce(
+      (acc, t) => acc + computePrematureOpportunityCost(toBi(t.amountUsdc), t.deferrableSeconds),
+      ZERO_BI
+    );
+    const immTotalBi = feePerTrancheBi + immSlipBi + immOppBi;
+
+    const earliestDue = tranches[0]?.dueAt ?? evaluatedAt;
+    const immTranche: ScheduledFundingTranche = {
+      trancheId: "tranche-immediate-all",
+      obligationIds: Array.from(new Set(tranches.flatMap((t) => t.obligationIds))),
+      includesObjectiveTarget: tranches.some((t) => t.includesObjectiveTarget),
+      amountUsdc: cumulativeShortfallUsdc,
+      dueAt: earliestDue,
+      latestSafeStartAt: evaluatedAt,
+      leadTimeSeconds: conservativeLeadSeconds,
+      safetyBufferSeconds,
+      deferrableSeconds: 0,
+      executeImmediately: true,
+      priority: Math.max(...tranches.map((t) => t.priority), DEFAULT_OBLIGATION_PRIORITY),
+    };
+
+    fundImmEval = {
+      mode: "fund_immediately",
+      feasible: immInfeasible.length === 0,
+      immediateFundingAmountUsdc: cumulativeShortfallUsdc,
+      deferredFundingAmountUsdc: ZERO,
+      executionFeeUsdc: feePerTrancheBi.toString(),
+      estimatedSlippageUsdc: immSlipBi.toString(),
+      holdingYieldOrSlippageCostUsdc: immOppBi.toString(),
+      opportunityCostUsdc: immOppBi.toString(),
+      expectedCostUsdc: immTotalBi.toString(),
+      avoidedPrematureLiquidationUsdc: ZERO,
+      trancheCount: 1,
+      tranches: [immTranche],
+      infeasibilityReasons: immInfeasible,
+      rationale:
+        immInfeasible.length === 0
+          ? `Raises full cumulative shortfall (${cumulativeShortfallUsdc}) at T=0; incurs immediate slippage (${immSlipBi.toString()}) + premature liquidation opportunity cost (${immOppBi.toString()}).`
+          : immInfeasible.join(" "),
+    };
+  }
+
+  // 2. Evaluate `staged_funding`
+  let stagedEval: FundingTimingModeEvaluation;
+  if (cumulativeShortfallBi === ZERO_BI) {
+    stagedEval = {
+      mode: "staged_funding",
+      feasible: true,
+      immediateFundingAmountUsdc: ZERO,
+      deferredFundingAmountUsdc: ZERO,
+      executionFeeUsdc: ZERO,
+      estimatedSlippageUsdc: ZERO,
+      holdingYieldOrSlippageCostUsdc: ZERO,
+      opportunityCostUsdc: ZERO,
+      expectedCostUsdc: ZERO,
+      avoidedPrematureLiquidationUsdc: coveredCommitmentTotalBi.toString(),
+      trancheCount: 0,
+      tranches: [],
+      infeasibilityReasons: [],
+      rationale: "Existing liquid balance covers all within-horizon commitments without raising additional tranches.",
+    };
+  } else {
+    const immTranches = tranches.filter((t) => t.executeImmediately);
+    const defTranches = tranches.filter((t) => !t.executeImmediately);
+    const immAmtBi = immTranches.reduce((acc, t) => acc + toBi(t.amountUsdc), ZERO_BI);
+    const defAmtBi = defTranches.reduce((acc, t) => acc + toBi(t.amountUsdc), ZERO_BI);
+    const stagedInfeasible: string[] = [];
+    if (anyUnreachableDeadline) stagedInfeasible.push(unreachableMsg);
+    if (maxExecCostBi !== null && feePerTrancheBi > maxExecCostBi) {
+      stagedInfeasible.push(
+        `Per-tranche execution fee (${feePerTrancheBi.toString()}) exceeds maxExecutionCostUsdc (${maxExecCostBi.toString()}).`
+      );
+    }
+    // Check per-tranche daily spend limit if all deferred tranches fall into separate windows vs single day.
+    if (maxDailySpendBi !== null && immAmtBi > maxDailySpendBi) {
+      stagedInfeasible.push(
+        `Immediate staged tranche (${immAmtBi.toString()}) exceeds maxDailySpendUsdc (${maxDailySpendBi.toString()}).`
+      );
+    }
+    for (const tr of defTranches) {
+      if (maxCapExBi !== null && toBi(tr.amountUsdc) > maxCapExBi) {
+        stagedInfeasible.push(
+          `Staged tranche ${tr.trancheId} (${tr.amountUsdc}) exceeds maxCapitalExpenditureUsdc (${maxCapExBi.toString()}).`
+        );
+      }
+    }
+
+    const stagedFeeBi = feePerTrancheBi * BigInt(tranches.length);
+    const stagedSlipBi = computeSlippageCost(cumulativeShortfallBi);
+    // Deferred tranches execute at their latestSafeStartAt, avoiding premature liquidation spread and limiting carry
+    // only to the lead + safety buffer window before dueAt.
+    const leadHoldSec = conservativeLeadSeconds + safetyBufferSeconds;
+    const stagedOppBi = defTranches.reduce(
+      (acc, t) =>
+        acc +
+        divCeilBi(
+          toBi(t.amountUsdc) * BigInt(annualOpportunityRateBps) * BigInt(leadHoldSec),
+          BPS_DENOM_BI * SECONDS_PER_YEAR_BI
+        ),
+      ZERO_BI
+    );
+    const stagedTotalBi = stagedFeeBi + stagedSlipBi + stagedOppBi;
+
+    stagedEval = {
+      mode: "staged_funding",
+      feasible: stagedInfeasible.length === 0,
+      immediateFundingAmountUsdc: immAmtBi.toString(),
+      deferredFundingAmountUsdc: defAmtBi.toString(),
+      executionFeeUsdc: stagedFeeBi.toString(),
+      estimatedSlippageUsdc: stagedSlipBi.toString(),
+      holdingYieldOrSlippageCostUsdc: stagedOppBi.toString(),
+      opportunityCostUsdc: stagedOppBi.toString(),
+      expectedCostUsdc: stagedTotalBi.toString(),
+      avoidedPrematureLiquidationUsdc: defAmtBi.toString(),
+      trancheCount: tranches.length,
+      tranches,
+      infeasibilityReasons: stagedInfeasible,
+      rationale:
+        stagedInfeasible.length === 0
+          ? `Reserves liquid buffer for near-term obligations; executes ${immAmtBi.toString()} immediately and schedules ${defTranches.length} deferred tranche(s) totaling ${defAmtBi.toString()} before latestSafeStartAt, avoiding premature liquidation.`
+          : stagedInfeasible.join(" "),
+    };
+  }
+
+  // 3. Evaluate `wait_and_defer`
+  const earliestTranche = tranches[0] ?? null;
+  const deferralSafetyMarginSeconds = earliestTranche
+    ? earliestTranche.deferrableSeconds
+    : input.objective && objMatches
+      ? Math.floor(
+          (parseIsoMs(input.objective.deadline, "objective.deadline") - nowMs) / 1000 -
+            (conservativeLeadSeconds + safetyBufferSeconds)
+        )
+      : null;
+
+  let waitEval: FundingTimingModeEvaluation;
+  if (cumulativeShortfallBi === ZERO_BI) {
+    const avoidedCovered =
+      toBi(currentlyAvailable) > ZERO_BI && coveredCommitmentTotalBi > ZERO_BI
+        ? coveredCommitmentTotalBi
+        : toBi(input.objective && objMatches ? input.objective.targetAmount : ZERO);
+    waitEval = {
+      mode: "wait_and_defer",
+      feasible: true,
+      immediateFundingAmountUsdc: ZERO,
+      deferredFundingAmountUsdc: ZERO,
+      executionFeeUsdc: ZERO,
+      estimatedSlippageUsdc: ZERO,
+      holdingYieldOrSlippageCostUsdc: ZERO,
+      opportunityCostUsdc: ZERO,
+      expectedCostUsdc: ZERO,
+      avoidedPrematureLiquidationUsdc: avoidedCovered.toString(),
+      trancheCount: 0,
+      tranches: [],
+      infeasibilityReasons: [],
+      rationale:
+        "currentlyAvailable fully covers near-term and horizon commitments plus reserve floor; deferring avoids zero-benefit conversion fees and slippage.",
+    };
+  } else {
+    const waitReasons: string[] = [];
+    if (toBi(immediateReserveDeficit) > ZERO_BI) {
+      waitReasons.push("Immediate reserve/allocation deficit exists at T=0.");
+    }
+    if (earliestTranche && earliestTranche.executeImmediately) {
+      waitReasons.push(
+        `First uncovered shortfall (${earliestTranche.amountUsdc} due ${earliestTranche.dueAt}) has already reached or passed latestSafeStartAt (${earliestTranche.latestSafeStartAt}).`
+      );
+    }
+    if (deferralSafetyMarginSeconds !== null && deferralSafetyMarginSeconds <= 0) {
+      waitReasons.push("Remaining safety margin does not allow safe deferral without violating latestSafeStartAt.");
+    }
+    const waitFeasible = waitReasons.length === 0;
+    const incomingCoversByStart =
+      waitFeasible &&
+      toBi(estimatedIncoming) >= cumulativeShortfallBi &&
+      input.incomingEtaMs !== undefined &&
+      input.incomingEtaMs !== null &&
+      earliestTranche !== null &&
+      input.incomingEtaMs <= Date.parse(earliestTranche.latestSafeStartAt);
+
+    waitEval = {
+      mode: "wait_and_defer",
+      feasible: waitFeasible,
+      immediateFundingAmountUsdc: ZERO,
+      deferredFundingAmountUsdc: cumulativeShortfallUsdc,
+      executionFeeUsdc: ZERO,
+      estimatedSlippageUsdc: ZERO,
+      holdingYieldOrSlippageCostUsdc: ZERO,
+      opportunityCostUsdc: ZERO,
+      expectedCostUsdc: ZERO,
+      avoidedPrematureLiquidationUsdc: waitFeasible ? cumulativeShortfallUsdc : ZERO,
+      trancheCount: 0,
+      tranches: [],
+      infeasibilityReasons: waitReasons,
+      rationale: waitFeasible
+        ? incomingCoversByStart
+          ? `Immediate obligations covered and ${deferralSafetyMarginSeconds}s safety margin remains before latestSafeStartAt while estimated incoming transfer arrives in time; defer immediate conversion.`
+          : `Immediate obligations covered with ${deferralSafetyMarginSeconds}s deferral margin before earliest latestSafeStartAt (${earliestTranche?.latestSafeStartAt}); safe to hold off immediate liquidation at T=0.`
+        : waitReasons.join(" "),
+    };
+  }
+
+  // Deterministic recommendation rule across the 3 modes:
+  let recommendedTimingMode: FundingTimingMode;
+  let recommendedRationale: string;
+
+  if (cumulativeShortfallBi === ZERO_BI) {
+    recommendedTimingMode = "wait_and_defer";
+    recommendedRationale = waitEval.rationale;
+  } else {
+    const deferredCount = stagedEval.tranches.filter((t) => !t.executeImmediately).length;
+    const incomingCoversBeforeStart =
+      waitEval.feasible &&
+      toBi(estimatedIncoming) >= cumulativeShortfallBi &&
+      input.incomingEtaMs !== undefined &&
+      input.incomingEtaMs !== null &&
+      earliestTranche !== null &&
+      input.incomingEtaMs <= Date.parse(earliestTranche.latestSafeStartAt);
+
+    if (incomingCoversBeforeStart && deferredCount <= 1) {
+      recommendedTimingMode = "wait_and_defer";
+      recommendedRationale = waitEval.rationale;
+    } else if (
+      stagedEval.feasible &&
+      deferredCount > 0 &&
+      (!fundImmEval.feasible || toBi(stagedEval.expectedCostUsdc) <= toBi(fundImmEval.expectedCostUsdc))
+    ) {
+      recommendedTimingMode = "staged_funding";
+      recommendedRationale = stagedEval.rationale;
+    } else if (fundImmEval.feasible) {
+      recommendedTimingMode = "fund_immediately";
+      recommendedRationale = fundImmEval.rationale;
+    } else if (stagedEval.feasible) {
+      recommendedTimingMode = "staged_funding";
+      recommendedRationale = stagedEval.rationale;
+    } else if (waitEval.feasible) {
+      recommendedTimingMode = "wait_and_defer";
+      recommendedRationale = waitEval.rationale;
+    } else {
+      recommendedTimingMode = "fund_immediately";
+      recommendedRationale =
+        "No timing mode satisfies all conservative deadline and policy constraints; immediate remediation or abstention required.";
+    }
+  }
+
+  return {
+    evaluatedAt,
+    recommendedTimingMode,
+    recommendedRationale,
+    currentlyAvailableUsdc: currentlyAvailable,
+    effectiveReserveUsdc: effectiveReserve,
+    cumulativeHorizonShortfallUsdc: cumulativeShortfallUsdc,
+    deferralSafetyMarginSeconds,
+    assumptions,
+    modes: {
+      fund_immediately: fundImmEval,
+      staged_funding: stagedEval,
+      wait_and_defer: waitEval,
+    },
+  };
+}
+
+function minUnitsBi(a: bigint, b: bigint): bigint {
+  return a <= b ? a : b;
 }
 
 function parseIsoMs(iso: string, label: string): number {
@@ -649,8 +1468,7 @@ export async function evaluateTemporalHorizon(
     const [obRows, objRows, allocRows, transferRows, authRows, uncertainX402Rows, dbEvidenceRows] =
       await Promise.all([
         tx.query(
-          `select id, workspace_id, network, name, asset_id, amount::text as amount,
-                  destination_account_id, deadline, status, created_at, updated_at
+          `select *, amount::text as amount_text
            from obligations
            where workspace_id = $1
            order by deadline asc, id asc`,
@@ -717,7 +1535,17 @@ export async function evaluateTemporalHorizon(
       ]);
 
     return {
-      obligations: obRows.rows.map((r) => toRecord<ObligationRecord>(r)),
+      obligations: obRows.rows.map((r) => {
+        const rec = toRecord<ObligationRecord & { amountText?: string }>(r);
+        const { amountText, ...rest } = rec;
+        return {
+          ...rest,
+          amount: amountText ?? String(rec.amount),
+          ...(rec.priority !== undefined && rec.priority !== null
+            ? { priority: Number(rec.priority) }
+            : {}),
+        };
+      }),
       objectives: objRows.rows.map((r) => toRecord<ObjectiveRecord>(r)),
       allocations: allocRows.rows.map((r) => toRecord<DbAllocationRow>(r)),
       transfers: transferRows.rows.map((r) => toRecord<DbTransferRow>(r)),
@@ -740,7 +1568,13 @@ export async function evaluateTemporalHorizon(
   // Merge DB records with snapshot records (latest DB status takes precedence, preserving snapshot-only fixtures).
   const obligationMap = new Map<string, ObligationRecord>();
   for (const ob of state.obligations) obligationMap.set(ob.id, ob);
-  for (const ob of dbData.obligations) obligationMap.set(ob.id, ob);
+  for (const ob of dbData.obligations) {
+    const prev = obligationMap.get(ob.id);
+    obligationMap.set(ob.id, {
+      ...ob,
+      priority: ob.priority ?? prev?.priority,
+    });
+  }
 
   const objectiveMap = new Map<string, ObjectiveRecord>();
   for (const obj of state.objectives) objectiveMap.set(obj.id, obj);
@@ -768,9 +1602,9 @@ export async function evaluateTemporalHorizon(
     objective = liveObjectives[0] ?? null;
   }
 
-  const allActiveObligations = Array.from(obligationMap.values())
-    .filter((ob) => ob.status === "active")
-    .sort((a, b) => Date.parse(a.deadline) - Date.parse(b.deadline));
+  const allActiveObligations = sortObligationsByDeadlineAndPriority(
+    Array.from(obligationMap.values()).filter((ob) => ob.status === "active")
+  );
 
   const activeSettlementObligations: ObligationRecord[] = [];
   for (const ob of allActiveObligations) {
@@ -1358,6 +2192,57 @@ export async function evaluateTemporalHorizon(
     potentialDeadlineViolation = !coveredByConservativeRoute;
   }
 
+  const positiveRouteLeads = routeCriticalPaths
+    .map((cp) => cp.conservativeCriticalPathSeconds)
+    .filter((sec) => Number.isFinite(sec) && sec > 0);
+  const minConservativeLead =
+    positiveRouteLeads.length > 0 ? Math.min(...positiveRouteLeads) : 300;
+
+  const prioritySummary = scheduleObligationsByPriority({
+    obligations: activeSettlementObligations,
+    currentlyAvailable,
+    effectiveReserve,
+    extraUndeductedAllocations,
+    unreservedByObligation,
+    contentionWindowSeconds: Math.max(DEFAULT_CONTENTION_WINDOW_SECONDS, Math.min(1800, Math.round(minConservativeLead))),
+    horizonMs,
+  });
+
+  if (prioritySummary.displacedObligationIds.length > 0) {
+    limitations.add(
+      `Priority contention displaced ${prioritySummary.displacedObligationIds.length} lower-priority obligation(s) (${prioritySummary.displacedObligationIds.join(", ")}) in favor of higher-priority obligations.`
+    );
+  }
+
+  const earliestIncomingEtaMs =
+    incomingEtaEvents.length > 0
+      ? Math.min(...incomingEtaEvents.map((e) => e.timestampMs))
+      : null;
+
+  const fundingTimingComparison = evaluateFundingTimingComparison({
+    nowIso: new Date(nowMs).toISOString(),
+    currentlyAvailable,
+    effectiveReserve,
+    extraUndeductedAllocations,
+    estimatedIncoming,
+    incomingEtaMs: earliestIncomingEtaMs,
+    obligations: activeSettlementObligations,
+    unreservedByObligation,
+    objective: objective
+      ? {
+          id: objective.id,
+          targetAmount: objective.targetAmount,
+          deadline: objective.deadline,
+          matchesSettlement: objectiveMatchesSettlement,
+        }
+      : null,
+    liquidity: input.liquidity ?? null,
+    routeCriticalPaths,
+    policy: state.policy,
+    defaultConservativeLeadSeconds: Math.round(minConservativeLead),
+    prioritySummary,
+  });
+
   return {
     workspaceId,
     environment: state.environment,
@@ -1372,5 +2257,7 @@ export async function evaluateTemporalHorizon(
     timeline,
     routeCriticalPaths,
     limitations: Array.from(limitations),
+    prioritySummary,
+    fundingTimingComparison,
   };
 }

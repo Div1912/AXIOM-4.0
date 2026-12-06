@@ -756,15 +756,53 @@ function buildReconstructionFromContext(
     finalizedByGroup.set(key, entry);
   };
 
+  const INTERMEDIATE_OUTCOME_KINDS = new Set([
+    "uniswap-swap",
+    "associate-token",
+    "token-association",
+    "approve-allowance",
+    "allowance-approval",
+    "cross-chain-transfer",
+    "hcs-anchor",
+    "x402-evidence",
+    "evidence-purchase",
+    "reconcile",
+  ]);
+  const normalizeObsAsset = (raw: string): string => {
+    const clean = raw.trim();
+    return /^0x/i.test(clean) ? clean.toLowerCase() : clean;
+  };
+  const targetSettlementAssetNorm = normalizeObsAsset(settlementAsset.assetId);
+  const targetDestAccount = objective.destinationAccountId.trim();
+
   for (const fo of dbCtx.observations) {
     if (fo.kind !== "settlement_outcome" || fo.verification !== "verified" || fo.observedAmount === null) {
       continue;
     }
     const obsMs = Date.parse(fo.observedAt);
     if (!Number.isFinite(obsMs) || obsMs <= observationAnchorMs) continue;
-    const net = fo.network ?? settlementAsset.network;
-    const asset = fo.assetId ?? settlementAsset.assetId;
-    const units = convertToSettlementOrUsdcUnits(net, asset, fo.observedAmount, settlementAsset);
+    if (fo.network !== settlementAsset.network || !fo.assetId) continue;
+    if (normalizeObsAsset(fo.assetId) !== targetSettlementAssetNorm) continue;
+
+    const foDetail =
+      fo.detail && typeof fo.detail === "object" && !Array.isArray(fo.detail)
+        ? (fo.detail as Record<string, unknown>)
+        : {};
+    const opKind =
+      typeof foDetail.operationKind === "string" && foDetail.operationKind.trim()
+        ? foDetail.operationKind.trim()
+        : typeof foDetail.kind === "string" && foDetail.kind.trim()
+          ? foDetail.kind.trim()
+          : null;
+    if (opKind && INTERMEDIATE_OUTCOME_KINDS.has(opKind)) continue;
+
+    const obsRecipient =
+      typeof foDetail.recipient === "string" && foDetail.recipient.trim()
+        ? foDetail.recipient.trim()
+        : null;
+    if (obsRecipient !== null && obsRecipient !== targetDestAccount) continue;
+
+    const units = convertToSettlementOrUsdcUnits(fo.network, fo.assetId, fo.observedAmount, settlementAsset);
     if (units !== null) {
       putGroup(fo.executionId ?? fo.id, "obs", units);
     }

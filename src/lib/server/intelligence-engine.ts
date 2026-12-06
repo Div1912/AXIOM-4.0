@@ -51,6 +51,10 @@ import {
   type BuildWorldModelOptions,
 } from "@/lib/server/world-model";
 import { worldRevisionHash } from "@/lib/server/world-model-math";
+import {
+  evaluateFundingTimingComparison,
+  scheduleObligationsByPriority,
+} from "@/lib/server/world-temporal";
 import type {
   AuditRecord,
   BaseUnits,
@@ -115,6 +119,72 @@ function computeObjectiveRevision(o: ObjectiveRecord): string {
       })
     )
     .digest("hex");
+}
+
+function enrichHorizonWithTimingAndPriority(
+  horizon: DynamicLiquidityHorizonResult,
+  snapshot: UnifiedFinancialWorldSnapshot,
+  objective: ObjectiveRecord,
+  policy: FinancialPolicyRecord,
+  nowIso?: string
+): DynamicLiquidityHorizonResult {
+  const evalNowIso = nowIso ?? horizon.temporal.evaluatedAt ?? snapshot.capturedAt;
+  const settlementObligations = snapshot.state.obligations.filter(
+    (ob) =>
+      ob.status === "active" &&
+      ob.network === snapshot.state.settlementNetwork &&
+      ob.assetId === snapshot.state.settlementAsset.assetId
+  );
+  const effectiveReserve =
+    snapshot.state.settlementAsset.symbol === "USDC"
+      ? BigInt(objective.minTreasuryReserveUsdc) >= BigInt(policy.minTreasuryReserveUsdc ?? "0")
+        ? objective.minTreasuryReserveUsdc
+        : (policy.minTreasuryReserveUsdc ?? "0")
+      : "0";
+
+  const prioritySummary =
+    snapshot.temporal.prioritySummary ??
+    scheduleObligationsByPriority({
+      obligations: settlementObligations,
+      currentlyAvailable: horizon.temporal.buckets.currentlyAvailable,
+      effectiveReserve,
+      horizonMs: Date.parse(objective.deadline),
+    });
+
+  const fundingTimingComparison =
+    snapshot.temporal.fundingTimingComparison ??
+    evaluateFundingTimingComparison({
+      nowIso: evalNowIso,
+      currentlyAvailable: horizon.temporal.buckets.currentlyAvailable,
+      effectiveReserve,
+      estimatedIncoming: horizon.temporal.buckets.estimatedIncoming,
+      obligations: settlementObligations,
+      objective: {
+        id: objective.id,
+        targetAmount: objective.targetAmount,
+        deadline: objective.deadline,
+        matchesSettlement:
+          objective.network === snapshot.state.settlementNetwork &&
+          objective.assetId === snapshot.state.settlementAsset.assetId,
+      },
+      liquidity: snapshot.liquidity,
+      routeCriticalPaths: horizon.criticalPaths,
+      policy,
+      prioritySummary,
+    });
+
+  const enrichedTemporal = {
+    ...horizon.temporal,
+    prioritySummary,
+    fundingTimingComparison,
+  };
+
+  return {
+    ...horizon,
+    temporal: enrichedTemporal,
+    prioritySummary,
+    fundingTimingComparison,
+  };
 }
 
 function minBaseUnits(a: BaseUnits, b: BaseUnits): BaseUnits {
@@ -372,7 +442,13 @@ export async function evaluateObjectiveIntelligence(
       maxStates: 64,
     });
 
-    horizon = analyzeDynamicLiquidityHorizon(snapshot, searchResult.candidates, options.nowIso);
+    horizon = enrichHorizonWithTimingAndPriority(
+      analyzeDynamicLiquidityHorizon(snapshot, searchResult.candidates, options.nowIso),
+      snapshot,
+      objective,
+      policy,
+      options.nowIso
+    );
 
     simulations = simulateStrategiesAdversarialTwin({
       snapshot,
@@ -642,6 +718,8 @@ export async function evaluateObjectiveIntelligence(
     revisitCount,
     executionEligible,
     auditRecordId: null,
+    prioritySummary: horizon.prioritySummary ?? null,
+    fundingTimingComparison: horizon.fundingTimingComparison ?? null,
     createdAt: nowTs,
     updatedAt: nowTs,
   };
@@ -1177,7 +1255,13 @@ export async function runAgentDigitalTwinStep(
   const interpretation = interpretObjectiveDeterministic(input.objective, snapshot.state);
   const capabilities = qualifyCapabilities(snapshot, interpretation);
   const search = searchCandidateStrategies({ snapshot, interpretation, capabilities });
-  const horizon = analyzeDynamicLiquidityHorizon(snapshot, search.candidates);
+  const rawHorizon = analyzeDynamicLiquidityHorizon(snapshot, search.candidates);
+  const horizon = enrichHorizonWithTimingAndPriority(
+    rawHorizon,
+    snapshot,
+    input.objective,
+    snapshot.state.policy
+  );
   const sims = simulateStrategiesAdversarialTwin({
     snapshot,
     horizon,
@@ -1193,6 +1277,8 @@ export async function runAgentDigitalTwinStep(
     robustFeasibleCount: sims.filter((s) => s.robustFeasible).length,
     empiricalCount: sims.filter((s) => s.empiricalMode === "empirical").length,
     remainingSafetyMarginSeconds: horizon.remainingSafetyMarginSeconds,
+    recommendedTimingMode: horizon.fundingTimingComparison?.recommendedTimingMode ?? null,
+    displacedObligationIds: horizon.prioritySummary?.displacedObligationIds ?? [],
   };
 }
 

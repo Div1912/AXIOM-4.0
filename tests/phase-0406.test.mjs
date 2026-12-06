@@ -249,19 +249,58 @@ test("a monitoring owner who loses write access stops monitoring instead of acti
   assert.ok((await memory.queryFinancialMemory(db, owner, ws.id, { kinds: ["balance"] })).records.length, "history is kept when monitoring stops");
 });
 
-test("scheduler status and the sweep endpoint never trust unauthenticated callers", async () => {
+test("scheduler status and the sweep endpoint enforce short-lived HMAC request binding, reject static Bearer tokens, and block replays", async () => {
+  const { createHmac, randomUUID } = await import("node:crypto");
   assert.deepEqual(await monitoring.schedulerStatus(db), { status: "disabled", detail: "CRON_SECRET is not configured.", lastSucceededAt: null });
-  process.env.CRON_SECRET = "c".repeat(40);
+  const secret = "c".repeat(40);
+  process.env.CRON_SECRET = secret;
   try {
     assert.equal((await monitoring.schedulerStatus(db)).status, "operational", "a scheduled success was just recorded");
     await sql("update scheduler_state set last_succeeded_at = now() - interval '1 hour'");
     assert.equal((await monitoring.schedulerStatus(db)).status, "unavailable");
     const route = await loadSource("src/app/api/agent/process/route.ts");
     assert.equal(route.GET, undefined, "state changes require POST");
-    const call = (authorization) => route.POST(new Request("http://localhost/api/agent/process", { method: "POST", headers: authorization ? { authorization } : {} }));
-    assert.equal((await call()).status, 401);
-    assert.equal((await call(`Bearer ${"c".repeat(39)}x`)).status, 401);
-    assert.equal((await call(`Bearer ${"c".repeat(40)}`)).status, 503, "authorized without an Origin header; no DATABASE_URL in unit tests");
+
+    // Static Bearer tokens (including exact CRON_SECRET) are strictly rejected to keep pg_net queues secret-free.
+    const callRaw = (headers = {}, body) =>
+      route.POST(new Request("http://localhost/api/agent/process", { method: "POST", headers, body }));
+    assert.equal((await callRaw()).status, 401);
+    assert.equal((await callRaw({ authorization: `Bearer ${"c".repeat(39)}x` })).status, 401);
+    assert.equal((await callRaw({ authorization: `Bearer ${secret}` })).status, 401);
+
+    const sign = (dispatchId, ts, path = "/api/agent/process", s = secret) =>
+      createHmac("sha256", s).update(`v1.${ts}.${dispatchId}.${path}`, "utf8").digest("hex");
+    const nowSec = Math.floor(Date.now() / 1000);
+    const id1 = randomUUID();
+    const sig1 = sign(id1, nowSec);
+
+    // Wrong path binding or stale timestamp fails closed (401)
+    assert.equal((await callRaw({
+      "content-type": "application/json",
+      "x-axiom-dispatch-id": id1,
+      "x-axiom-timestamp": String(nowSec - 300),
+      "x-axiom-path": "/api/agent/process",
+      "x-axiom-signature": sign(id1, nowSec - 300),
+    }, JSON.stringify({ dispatchId: id1 }))).status, 401);
+    assert.equal((await callRaw({
+      "content-type": "application/json",
+      "x-axiom-dispatch-id": id1,
+      "x-axiom-timestamp": String(nowSec),
+      "x-axiom-path": "/api/wrong",
+      "x-axiom-signature": sign(id1, nowSec, "/api/wrong"),
+    }, JSON.stringify({ dispatchId: id1 }))).status, 401);
+
+    // Valid short-lived HMAC request passes auth without Origin header (reaches 503 because DATABASE_URL is unset in unit tests)
+    const validHeaders = {
+      "content-type": "application/json",
+      "x-axiom-dispatch-id": id1,
+      "x-axiom-timestamp": String(nowSec),
+      "x-axiom-path": "/api/agent/process",
+      "x-axiom-signature": sig1,
+    };
+    assert.equal((await callRaw(validHeaders, JSON.stringify({ dispatchId: id1 }))).status, 503);
+    // Atomic replay protection rejects reusing the exact same signed request
+    assert.equal((await callRaw(validHeaders, JSON.stringify({ dispatchId: id1 }))).status, 401);
   } finally {
     delete process.env.CRON_SECRET;
   }

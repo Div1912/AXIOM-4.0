@@ -53,11 +53,46 @@ with memory as (
       'observedAmount', o.observed_amount::text, 'estimatedSeconds', o.estimated_seconds, 'observedSeconds', o.observed_seconds)
   from financial_observations o left join executions e on e.id = o.execution_id where o.workspace_id = $1
   union all
-  select 'evidence', case when ev.verification_status = 'valid' and ev.invalidated_at is null then 'verified' else 'unverified' end, ev.id, null, null,
+  select 'evidence',
+    case
+      when ev.verification_status = 'valid'
+       and ev.invalidated_at is null
+       and p.revoked_at is null
+       and p.authorization_status = 'authorized'
+       and (ev.expires_at is null or ev.expires_at > now())
+      then 'verified'
+      else 'unverified'
+    end,
+    ev.id, null, null,
     ev.objective_id, ev.cost_usdc::text, 'evidence_provider', ev.acquired_at,
-    jsonb_build_object('evidenceType', ev.evidence_type, 'providerId', ev.provider_id, 'status', ev.verification_status, 'expiresAt', ev.expires_at,
-      'invalidationReason', ev.invalidation_reason, 'unit', 'usdc_base_units')
-  from evidence_records ev where ev.workspace_id = $1
+    jsonb_build_object(
+      'evidenceType', ev.evidence_type,
+      'providerId', ev.provider_id,
+      'status', ev.verification_status,
+      'validityAtAcquisition', ev.verification_status,
+      'currentStatus', case
+        when ev.invalidated_at is not null then ev.invalidation_reason
+        when p.revoked_at is not null then 'provider_revoked'
+        when p.authorization_status <> 'authorized' then 'provider_unauthorized'
+        when ev.expires_at is not null and ev.expires_at <= now() then 'expired'
+        else ev.verification_status
+      end,
+      'eligibleForNewDecisions', (
+        ev.verification_status = 'valid'
+        and ev.invalidated_at is null
+        and p.revoked_at is null
+        and p.authorization_status = 'authorized'
+        and (ev.expires_at is null or ev.expires_at > now())
+      ),
+      'providerAuthorizationStatus', p.authorization_status,
+      'providerRevokedAt', p.revoked_at,
+      'expiresAt', ev.expires_at,
+      'invalidationReason', ev.invalidation_reason,
+      'unit', 'usdc_base_units'
+    )
+  from evidence_records ev
+  join evidence_providers p on p.id = ev.provider_id and p.workspace_id = ev.workspace_id
+  where ev.workspace_id = $1
   union all
   select 'strategy', case when st.verified_at is not null and st.verification <> 'unverified' then 'verified' else 'estimate' end, st.id, null, null,
     st.objective_id, st.estimated_settlement::text, 'strategy', coalesce(st.verified_at, st.created_at),

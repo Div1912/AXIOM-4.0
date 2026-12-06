@@ -94,7 +94,20 @@ export interface ObligationRecord extends Owned {
   deadline: IsoTimestamp;
   status: "active" | "settled" | "cancelled";
   objectiveId?: string | null;
+  /** Optional obligation priority in [1, 100]; higher = higher priority (default 50). */
+  priority?: number;
   updatedAt: IsoTimestamp;
+}
+
+export interface ObligationInput {
+  name: string;
+  asset: SettlementAsset;
+  amount: BaseUnits;
+  destinationAccountId: string;
+  deadline: string;
+  objectiveId?: string | null;
+  /** Optional obligation priority in [1, 100]; higher = higher priority (default 50). */
+  priority?: number;
 }
 
 export interface TreasuryAssetObservation {
@@ -112,6 +125,7 @@ export interface TreasuryAssetObservation {
   observedAt: IsoTimestamp | null;
   stale: boolean;
   availability: "ready" | "stale" | "unavailable";
+  tokenAssociated?: boolean | null;
   reservedAmount: BaseUnits;
   committedAmount: BaseUnits;
   inFlightAmount: BaseUnits;
