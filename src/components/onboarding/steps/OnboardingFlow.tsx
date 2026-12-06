@@ -124,6 +124,7 @@ function OnboardingWizard({
 
   const [completeError, setCompleteError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [holdOnStepOne, setHoldOnStepOne] = useState(false);
   const [walletDialogOpen, setWalletDialogOpen] = useState(false);
   const [walletDialogTab, setWalletDialogTab] = useState<"hedera" | "evm">(
     "hedera"
@@ -355,13 +356,19 @@ function OnboardingWizard({
           mode={mode}
           hederaEnvironment={hederaEnvironment}
           inspection={activeHederaInspection}
+          manualHold={holdOnStepOne}
           onRefreshInspection={refreshHederaInspection}
           onOpenWalletDialog={openWalletModal}
           onSwitchToDemo={() => {
             setMode("demo");
             setWorkspaceName("AXIOM Demo Treasury");
+            goToStep(2, true);
           }}
-          onContinue={() => goToStep(2)}
+          onClearHold={() => setHoldOnStepOne(false)}
+          onContinue={() => {
+            setHoldOnStepOne(false);
+            goToStep(2);
+          }}
         />
       )}
 
@@ -372,13 +379,15 @@ function OnboardingWizard({
           onNameChange={setWorkspaceName}
           hederaEnvironment={hederaEnvironment}
           settlementAccountId={effectiveSettlementAccountId}
-          externalFundingAddress={effectiveUnichainAddress}
           wallets={wallets}
           policy={conservativePolicy}
           validationErrors={workspaceValidationErrors}
           submitError={completeError}
           isSubmitting={isSubmitting}
-          onBack={() => goToStep(1)}
+          onBack={() => {
+            setHoldOnStepOne(true);
+            goToStep(1);
+          }}
           onLaunch={() => void handleCompleteOnboarding()}
         />
       )}
@@ -387,6 +396,7 @@ function OnboardingWizard({
         open={walletDialogOpen}
         onOpenChange={setWalletDialogOpen}
         defaultTab={walletDialogTab}
+        hederaOnly
         hederaEnvironment={hederaEnvironment}
         unichainEnvironment={unichainEnvironment}
         onConnected={(kind) => {

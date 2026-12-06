@@ -207,13 +207,16 @@ function useAuth() {
           statement: "Sign in to AXIOM. This authorizes no transaction.",
         })
       ),
-    // Local scope revokes this device's refresh token and clears cached authenticated wallet data locally.
+    // Local scope revokes this device's refresh token, clears server wallet cookie, and clears cached wallet data locally.
     signOut: async () => {
       lastAuthedUserRef.current = null;
       clearServerWorkspaceIdCache();
       purgeAuthenticatedLocalSessionData();
       setAuth({ status: "signed_out", session: null, message: null });
-      await getSupabase()?.auth.signOut({ scope: "local" });
+      await Promise.allSettled([
+        apiRequest("/api/auth/logout", {}),
+        getSupabase()?.auth.signOut({ scope: "local" }),
+      ]);
     },
   };
 }
@@ -236,7 +239,7 @@ interface WalletContextValue {
   connectHederaWithWalletConnect: (
     network: HederaEnvironment
   ) => Promise<boolean>;
-  verifyHederaOwnership: () => Promise<{
+  verifyHederaOwnership: (signal?: AbortSignal) => Promise<{
     verified: boolean;
     error?: string;
   }>;
@@ -270,6 +273,8 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   const activeEvmProviderRef = useRef<EIP1193Provider | null>(null);
   const previousHederaAccountRef = useRef<string | null>(null);
   const previousEvmAddressRef = useRef<string | null>(null);
+  const authRef = useRef(auth);
+  authRef.current = auth;
 
   const walletConnectConfigured = hasWalletConnectProjectId();
 
@@ -284,6 +289,9 @@ export function WalletProvider({ children }: { children: ReactNode }) {
         setAccountChangeNotice(
           `Hedera account changed from ${prev} to ${nextAccountId}. Previous verification and account-bound authorizations were cleared.`
         );
+        if (authRef.current.session?.user.provider === "hedera") {
+          void authRef.current.signOut();
+        }
       }
       previousHederaAccountRef.current = nextAccountId;
       setHedera((curr) => ({
@@ -301,6 +309,9 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   const handleHederaSessionDeleted = useCallback(() => {
     previousHederaAccountRef.current = null;
     setHedera(INITIAL_HEDERA);
+    if (authRef.current.session?.user.provider === "hedera") {
+      void authRef.current.signOut();
+    }
   }, []);
 
   const bindEvmListeners = useCallback((provider: EIP1193Provider) => {
@@ -547,22 +558,26 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     [handleHederaAccountSwitch, handleHederaSessionDeleted]
   );
 
-  const verifyHederaOwnership = useCallback(async () => {
+  const verifyHederaOwnership = useCallback(async (signal?: AbortSignal) => {
     if (!hedera.connected || !hedera.accountId || !hedera.network) {
       return { verified: false, error: "Connect a Hedera wallet first." };
     }
     const res = await verifyHederaOwnershipSignature(
       hedera.accountId,
-      hedera.network
+      hedera.network,
+      { extensionId: hedera.extensionId, signal }
     );
     if (res.verified) await refreshAuth();
     return res;
-  }, [hedera.accountId, hedera.connected, hedera.network, refreshAuth]);
+  }, [hedera.accountId, hedera.connected, hedera.extensionId, hedera.network, refreshAuth]);
 
   const disconnectHedera = useCallback(async () => {
     await disconnectHederaSession();
     previousHederaAccountRef.current = null;
     setHedera(INITIAL_HEDERA);
+    if (authRef.current.session?.user.provider === "hedera") {
+      await authRef.current.signOut();
+    }
   }, []);
 
   const connectEvmWithProvider = useCallback(

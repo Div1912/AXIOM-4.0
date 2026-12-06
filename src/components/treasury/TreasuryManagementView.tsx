@@ -179,7 +179,7 @@ export function TreasuryManagementView({
       ? queryTab
       : defaultTab;
 
-  const { wallets, disconnectHedera, disconnectEvm } = useWallets();
+  const { wallets, verifyHederaOwnership, disconnectHedera, disconnectEvm } = useWallets();
 
   const workspace = useSyncExternalStore<TreasuryWorkspace | null | undefined>(
     subscribeWorkspaceStore,
@@ -1120,7 +1120,7 @@ export function TreasuryManagementView({
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2 rounded-[4px] border border-white/10 bg-black/45 px-3 py-2 text-xs">
+                    <div className="grid grid-cols-2 gap-2 rounded-[4px] border border-white/10 bg-black/45 px-3 py-2 text-xs sm:grid-cols-3">
                       <div>
                         <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
                           Network
@@ -1140,6 +1140,20 @@ export function TreasuryManagementView({
                           )}
                         </div>
                       </div>
+                      {acc.kind === "hedera" && (
+                        <div>
+                          <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
+                            HTS USDC
+                          </div>
+                          <div className="mt-0.5 font-mono-tabular text-white">
+                            {activeHedera?.usdcAssociated === true
+                              ? "Associated"
+                              : activeHedera?.usdcAssociated === false
+                                ? "Not associated"
+                                : "Unknown"}
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2.5 text-xs">
@@ -1151,6 +1165,26 @@ export function TreasuryManagementView({
                       </span>
 
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {acc.kind === "hedera" &&
+                          acc.connectionStatus === "Connected" &&
+                          !acc.ownershipVerified && (
+                            <button
+                              type="button"
+                              disabled={mutatingWalletId === "verify-hedera"}
+                              onClick={async () => {
+                                setServerError(null);
+                                setMutatingWalletId("verify-hedera");
+                                const res = await verifyHederaOwnership();
+                                setMutatingWalletId(null);
+                                if (!res.verified && res.error) setServerError(res.error);
+                              }}
+                              className="rounded-[3px] border border-[#AFDDFF]/45 bg-[#AFDDFF]/12 px-2.5 py-1 font-manrope text-[11px] text-[#AFDDFF] hover:bg-[#AFDDFF]/20 disabled:opacity-50"
+                            >
+                              {mutatingWalletId === "verify-hedera"
+                                ? "Verifying..."
+                                : "Verify Ownership"}
+                            </button>
+                          )}
                         <button
                           type="button"
                           onClick={() => {

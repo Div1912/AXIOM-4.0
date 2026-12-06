@@ -359,10 +359,60 @@ export async function connectHederaWalletConnect(
   };
 }
 
+const SIGN_MESSAGE_TIMEOUT_MS = 45_000;
+
+function raceWithTimeoutAndAbort<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error("Signature request was cancelled."));
+      return;
+    }
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error("Signature request was cancelled."));
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener("abort", onAbort);
+      reject(
+        new Error(
+          "Wallet signature request timed out. Open HashPack to check for pending prompts, or disconnect and reconnect."
+        )
+      );
+    }, timeoutMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        resolve(val);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
 /** Signs a server-issued challenge; the server verifies it against the account key on the Mirror Node. */
 export async function verifyHederaOwnershipSignature(
   accountId: string,
-  network: HederaEnvironment
+  network: HederaEnvironment,
+  options?: { extensionId?: string | null; signal?: AbortSignal; timeoutMs?: number }
 ): Promise<{ verified: boolean; error?: string }> {
   if (!activeConnector || !activeConnector.walletConnectClient) {
     return {
@@ -370,23 +420,52 @@ export async function verifyHederaOwnershipSignature(
       error: "No active Hedera WalletConnect session found.",
     };
   }
+  const hasSigner = activeConnector.signers.some(
+    (s) => s.getAccountId()?.toString() === accountId.trim()
+  );
+  if (!hasSigner || activeConnector.walletConnectClient.session.getAll().length === 0) {
+    return {
+      verified: false,
+      error: "Hedera wallet session is no longer active. Click Disconnect and reconnect HashPack.",
+    };
+  }
   try {
-    const challenge = await apiRequest<{ id: string; message: string }>("/api/wallets/challenge", {
+    const challenge = await apiRequest<{ id: string; message: string; challengeToken?: string }>("/api/wallets/challenge", {
       network: `hedera-${network}`,
       accountId,
     });
+    if (options?.signal?.aborted) {
+      return { verified: false, error: "Verification request cancelled." };
+    }
     if ("error" in challenge) return { verified: false, error: challenge.error.message };
-    const res = await activeConnector.signMessage({
+    if (typeof window !== "undefined" && options?.extensionId) {
+      window.postMessage({ type: `hedera-extension-open-${options.extensionId}` }, "*");
+    }
+    const signPromise = activeConnector.signMessage({
       signerAccountId: `hedera:${network}:${accountId}`,
       message: challenge.data.message,
     });
+    // Prevent unhandled rejection warnings if timeout/cancel wins the race before WC settles later.
+    signPromise.catch(() => {});
+    const res = await raceWithTimeoutAndAbort(
+      signPromise,
+      options?.timeoutMs ?? SIGN_MESSAGE_TIMEOUT_MS,
+      options?.signal
+    );
     const { base64StringToSignatureMap } = await import("@hashgraph/hedera-wallet-connect");
-    const pair = base64StringToSignatureMap(res.result.signatureMap).sigPair[0];
+    const rawSignatureMap =
+      (res as { result?: { signatureMap?: string }; signatureMap?: string })?.result?.signatureMap ??
+      (res as { signatureMap?: string })?.signatureMap;
+    if (!rawSignatureMap) {
+      return { verified: false, error: "Wallet returned no signature payload." };
+    }
+    const pair = base64StringToSignatureMap(rawSignatureMap).sigPair[0];
     const signature = pair?.ed25519 ?? pair?.ECDSASecp256k1;
     if (!signature) return { verified: false, error: "Wallet returned no supported signature." };
     const verified = await apiRequest("/api/wallets/verify", {
       challengeId: challenge.data.id,
       signature: Array.from(signature, (b) => b.toString(16).padStart(2, "0")).join(""),
+      ...(challenge.data.challengeToken ? { challengeToken: challenge.data.challengeToken } : {}),
     });
     return "error" in verified ? { verified: false, error: verified.error.message } : { verified: true };
   } catch (err) {

@@ -26,6 +26,7 @@ interface WalletConnectionDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   defaultTab?: "hedera" | "evm";
+  hederaOnly?: boolean;
   hederaEnvironment: HederaEnvironment;
   unichainEnvironment: UnichainEnvironment;
   onConnected?: (kind: "hedera" | "evm") => void;
@@ -35,6 +36,7 @@ export function WalletConnectionDialog({
   open,
   onOpenChange,
   defaultTab = "hedera",
+  hederaOnly = false,
   hederaEnvironment,
   unichainEnvironment,
   onConnected,
@@ -67,7 +69,7 @@ export function WalletConnectionDialog({
     { kind: "wc" } | { kind: "provider"; key: string }
   >({ kind: "wc" });
 
-  const tab = tabOverride ?? defaultTab;
+  const tab = hederaOnly ? "hedera" : (tabOverride ?? defaultTab);
   // Radix Dialog locks body pointer-events & traps focus; suspend it while WalletConnect's external QR modal is active.
   const isExternalWcModalActive =
     activeAttemptKey === "hedera-wc" || activeAttemptKey === "evm-wc";
@@ -164,31 +166,37 @@ export function WalletConnectionDialog({
             className="mt-4"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <Tabs.List
-                aria-label="Wallet network compatibility"
-                className="grid w-full grid-cols-2 gap-2 sm:w-auto"
-              >
-                <Tabs.Trigger
-                  value="hedera"
-                  className={`inline-flex min-h-[38px] items-center justify-center gap-2 rounded-[3px] border px-3.5 font-manrope text-xs font-medium transition-colors ${
-                    tab === "hedera"
-                      ? "border-[#AFDDFF] bg-[#AFDDFF] text-black"
-                      : "border-white/15 bg-black/50 text-white/75 hover:text-white"
-                  }`}
+              {!hederaOnly ? (
+                <Tabs.List
+                  aria-label="Wallet network compatibility"
+                  className="grid w-full grid-cols-2 gap-2 sm:w-auto"
                 >
+                  <Tabs.Trigger
+                    value="hedera"
+                    className={`inline-flex min-h-[38px] items-center justify-center gap-2 rounded-[3px] border px-3.5 font-manrope text-xs font-medium transition-colors ${
+                      tab === "hedera"
+                        ? "border-[#AFDDFF] bg-[#AFDDFF] text-black"
+                        : "border-white/15 bg-black/50 text-white/75 hover:text-white"
+                    }`}
+                  >
+                    Hedera Wallets
+                  </Tabs.Trigger>
+                  <Tabs.Trigger
+                    value="evm"
+                    className={`inline-flex min-h-[38px] items-center justify-center gap-2 rounded-[3px] border px-3.5 font-manrope text-xs font-medium transition-colors ${
+                      tab === "evm"
+                        ? "border-[#AFDDFF] bg-[#AFDDFF] text-black"
+                        : "border-white/15 bg-black/50 text-white/75 hover:text-white"
+                    }`}
+                  >
+                    EVM / Unichain
+                  </Tabs.Trigger>
+                </Tabs.List>
+              ) : (
+                <span className="font-manrope text-xs font-medium text-white/80">
                   Hedera Wallets
-                </Tabs.Trigger>
-                <Tabs.Trigger
-                  value="evm"
-                  className={`inline-flex min-h-[38px] items-center justify-center gap-2 rounded-[3px] border px-3.5 font-manrope text-xs font-medium transition-colors ${
-                    tab === "evm"
-                      ? "border-[#AFDDFF] bg-[#AFDDFF] text-black"
-                      : "border-white/15 bg-black/50 text-white/75 hover:text-white"
-                  }`}
-                >
-                  EVM / Unichain
-                </Tabs.Trigger>
-              </Tabs.List>
+                </span>
+              )}
 
               <button
                 type="button"

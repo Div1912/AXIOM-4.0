@@ -20,7 +20,16 @@ export type ApiResponse<T> = { data: T } | { error: { code: ApiErrorCode; messag
 const NO_STORE = { "Cache-Control": "private, no-store" };
 const SAFE_METHODS = ["GET", "HEAD"];
 
-export const ok = <T>(data: T) => Response.json({ data } satisfies ApiResponse<T>, { headers: NO_STORE });
+export const ok = <T>(data: T, extraHeaders?: HeadersInit) => {
+  const headers = new Headers(NO_STORE);
+  if (extraHeaders) {
+    new Headers(extraHeaders).forEach((value, key) => {
+      if (key.toLowerCase() === "set-cookie") headers.append(key, value);
+      else headers.set(key, value);
+    });
+  }
+  return Response.json({ data } satisfies ApiResponse<T>, { headers });
+};
 
 export const fail = (code: ApiErrorCode, message: string) =>
   Response.json({ error: { code, message } } satisfies ApiResponse<never>, {

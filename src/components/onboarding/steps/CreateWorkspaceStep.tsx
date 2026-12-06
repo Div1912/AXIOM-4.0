@@ -3,7 +3,7 @@
 import { ArrowLeft, ArrowRight, Building2, CheckCircle2, Loader2, ShieldCheck } from "lucide-react";
 import { HederaLogo } from "@/components/icons/BrandMarks";
 import { ConnectionStatus } from "@/components/onboarding/ConnectionStatus";
-import { formatShortAddress, HEDERA_NETWORKS } from "@/lib/networks";
+import { HEDERA_NETWORKS } from "@/lib/networks";
 import type {
   ConnectedWallet,
   FinancialPolicy,
@@ -17,7 +17,6 @@ interface CreateWorkspaceStepProps {
   onNameChange: (name: string) => void;
   hederaEnvironment: HederaEnvironment;
   settlementAccountId: string;
-  externalFundingAddress: string | null;
   wallets: ConnectedWallet;
   policy: FinancialPolicy;
   validationErrors: string[];
@@ -33,7 +32,6 @@ export function CreateWorkspaceStep({
   onNameChange,
   hederaEnvironment,
   settlementAccountId,
-  externalFundingAddress,
   wallets,
   policy,
   validationErrors,
@@ -49,18 +47,18 @@ export function CreateWorkspaceStep({
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <span className="font-manrope text-xs text-[#AFDDFF]">
-            [ 02 // CREATE_WORKSPACE ]
-          </span>
-          <h1 className="mt-1.5 font-graphik text-2xl leading-tight tracking-tight text-white sm:text-3xl">
+          <h1 className="font-graphik text-2xl leading-tight tracking-tight text-white sm:text-3xl">
             Create your workspace.
           </h1>
+          <p className="mt-1.5 font-manrope text-sm text-[var(--axiom-ink-secondary)]">
+            Launch with conservative human-approval defaults. Policies remain editable in Settings.
+          </p>
         </div>
 
         <ConnectionStatus
           status={wallets.hedera.status}
           demo={mode === "demo"}
-          label={wallets.hedera.connected ? "CONNECTED" : "READY"}
+          label={wallets.hedera.connected ? "VERIFIED" : "READY"}
         />
       </div>
 
@@ -103,9 +101,6 @@ export function CreateWorkspaceStep({
             {mode === "demo"
               ? "Simulated Account"
               : (wallets.hedera.walletName ?? "Hedera Wallet")}
-            {externalFundingAddress
-              ? ` · EVM ${formatShortAddress(externalFundingAddress, 6, 4)}`
-              : ""}
           </div>
         </div>
 

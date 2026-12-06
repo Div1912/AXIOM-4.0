@@ -83,6 +83,8 @@ export function readServerConfig(env: Env = process.env) {
     x402: { facilitatorUrl: url("X402_FACILITATOR_URL") },
     // Shared secret for the internal orchestration sweep; at least 32 characters.
     cron: { secret: (get("CRON_SECRET")?.length ?? 0) >= 32 ? get("CRON_SECRET") : undefined },
+    // Dedicated secret for wallet-signed HTTP-only session cookies; at least 32 characters when set explicitly.
+    session: { secret: (get("AXIOM_SESSION_SECRET")?.length ?? 0) >= 32 ? get("AXIOM_SESSION_SECRET") : undefined },
     agent: {
       provider: "groq" as const,
       apiKey: get("GROQ_API_KEY"),

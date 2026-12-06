@@ -28,21 +28,33 @@ export const getSupabase = () => initSupabase();
 export async function apiRequest<T>(
   path: string,
   body?: unknown,
-  method: "POST" | "PATCH" | "DELETE" = "POST"
+  method: "POST" | "PATCH" | "DELETE" = "POST",
+  timeoutMs = 15_000
 ): Promise<ApiResponse<T>> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(
       path,
       body === undefined
-        ? { cache: "no-store" }
+        ? { cache: "no-store", signal: controller.signal }
         : {
             method,
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body),
+            signal: controller.signal,
           }
     );
     return (await res.json()) as ApiResponse<T>;
-  } catch {
-    return { error: { code: "unavailable", message: "AXIOM server is unreachable." } };
+  } catch (err) {
+    const timedOut = err instanceof Error && err.name === "AbortError";
+    return {
+      error: {
+        code: "unavailable",
+        message: timedOut ? "AXIOM server request timed out." : "AXIOM server is unreachable.",
+      },
+    };
+  } finally {
+    clearTimeout(timer);
   }
 }
