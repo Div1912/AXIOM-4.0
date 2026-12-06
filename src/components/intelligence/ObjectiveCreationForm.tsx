@@ -130,13 +130,10 @@ export function ObjectivesDirectoryView() {
         <div className="border-b border-white/10 pb-5">
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
             <div>
-              <div className="font-mono-tabular text-[11px] text-[#AFDDFF]">
-                [ INTELLIGENCE // OBJECTIVES ]
-              </div>
-              <h1 className="mt-1.5 font-graphik text-2xl tracking-tight text-white sm:text-[28px]">
+              <h1 className="font-graphik text-2xl tracking-tight text-white sm:text-[28px]">
                 Financial Objectives
               </h1>
-              <p className="mt-1 text-xs text-[var(--axiom-ink-secondary)]">
+              <p className="mt-1 text-sm text-[var(--axiom-ink-secondary)]">
                 Configured settlement goals and drafts for {effectiveWorkspace.name} (
                 {effectiveWorkspace.mode === "demo" ? "Simulation" : hederaNet.name}).
               </p>
@@ -761,15 +758,15 @@ function ObjectiveCreationInner({
               <div className="flex items-center justify-between gap-2">
                 <label
                   htmlFor="nl-objective"
-                  className="font-mono-tabular text-[11px] font-medium text-[#AFDDFF]"
+                  className="font-display text-sm font-semibold text-white"
                 >
-                  NATURAL LANGUAGE INPUT (OPTIONAL)
+                  Describe Your Goal (Optional)
                 </label>
                 <button
                   type="button"
                   onClick={handleExtract}
                   disabled={!promptText.trim()}
-                  className="inline-flex items-center gap-1 rounded-[3px] border border-[#AFDDFF]/45 bg-[#AFDDFF]/10 px-2.5 py-1 font-manrope text-[11px] font-medium text-[#AFDDFF] hover:bg-[#AFDDFF]/20 disabled:opacity-45"
+                  className="inline-flex items-center gap-1 rounded-[4px] border border-[#AFDDFF]/45 bg-[#AFDDFF]/10 px-2.5 py-1 font-manrope text-xs font-medium text-[#AFDDFF] hover:bg-[#AFDDFF]/20 disabled:opacity-45"
                 >
                   <Sparkles className="h-3 w-3" />
                   Extract Details
@@ -803,8 +800,8 @@ function ObjectiveCreationInner({
             {/* Financial Goal Configuration */}
             <div className="space-y-3 p-4 sm:p-5">
               <div className="flex items-center justify-between">
-                <span className="font-mono-tabular text-[11px] font-medium text-[#AFDDFF]">
-                  FINANCIAL GOAL · REACH TARGET SETTLEMENT BALANCE
+                <span className="font-display text-sm font-semibold text-white">
+                  Target Settlement Goal
                 </span>
               </div>
 
@@ -948,8 +945,8 @@ function ObjectiveCreationInner({
 
             {/* Financial Deadline */}
             <div className="space-y-3 p-4 sm:p-5">
-              <span className="block font-mono-tabular text-[11px] font-medium text-[#AFDDFF]">
-                DEADLINE
+              <span className="block font-display text-sm font-semibold text-white">
+                Settlement Deadline
               </span>
               <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
                 {PRESETS.map((p) => (
@@ -994,8 +991,8 @@ function ObjectiveCreationInner({
 
             {/* Financial Constraints */}
             <div className="space-y-3 p-4 sm:p-5">
-              <span className="block font-mono-tabular text-[11px] font-medium text-[#AFDDFF]">
-                FINANCIAL CONSTRAINTS (CAPPED BY WORKSPACE POLICY)
+              <span className="block font-display text-sm font-semibold text-white">
+                Risk &amp; Spending Guardrails
               </span>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -1092,9 +1089,9 @@ function ObjectiveCreationInner({
                 type="button"
                 aria-expanded={showAdvanced}
                 onClick={() => setShowAdvanced((s) => !s)}
-                className="flex w-full items-center justify-between font-mono-tabular text-[11px] font-medium text-white/80 hover:text-[#AFDDFF]"
+                className="flex w-full items-center justify-between font-manrope text-xs font-medium text-white/85 hover:text-[#AFDDFF]"
               >
-                <span>ADVANCED SETTINGS</span>
+                <span>Advanced Constraints &amp; Funding Sources</span>
                 {showAdvanced ? (
                   <ChevronUp className="h-4 w-4" />
                 ) : (

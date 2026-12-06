@@ -59,11 +59,18 @@ export interface BuildWorldModelOptions {
 interface CacheEntry {
   snapshot: UnifiedFinancialWorldSnapshot;
   digitalTwinInputs: DigitalTwinAndRegretInputs | null;
+  capturedAtMs: number;
   expiresAtMs: number;
+  freshnessValidUntilMs: number | null;
 }
 
 const DEFAULT_CACHE_TTL_MS = 15_000;
+const STALE_CACHE_TTL_MS = 10_000;
 const snapshotCache = new Map<string, CacheEntry>();
+const inflightBuilds = new Map<
+  string,
+  Promise<{ snapshot: UnifiedFinancialWorldSnapshot; digitalTwinInputs: DigitalTwinAndRegretInputs | null }>
+>();
 
 export function clearWorldModelCache(workspaceId?: string): void {
   if (!workspaceId) {
@@ -249,166 +256,201 @@ export async function buildUnifiedFinancialWorldModel(
 
   const includeLiquidity = options.includeLiquidity ?? true;
   const cacheKey = `${validWorkspaceId}:${targetObjective?.id ?? "workspace"}:${state.revisionHash}:${includeLiquidity ? "liq" : "noliq"}`;
-  if (options.useCache && !options.persistSnapshot) {
+  if (options.useCache && !options.persistSnapshot && !options.quoteAdapters) {
     const hit = snapshotCache.get(cacheKey);
-    if (hit && hit.expiresAtMs > nowMs && hit.snapshot.freshness.overall === "fresh") {
+    const freshnessStillValid = hit?.freshnessValidUntilMs === null || (hit && nowMs < hit.freshnessValidUntilMs);
+    if (hit && nowMs >= hit.capturedAtMs && hit.expiresAtMs > nowMs && freshnessStillValid) {
+      return { snapshot: hit.snapshot, digitalTwinInputs: hit.digitalTwinInputs };
+    }
+  } else if (options.useCache && !options.persistSnapshot && options.quoteAdapters) {
+    const hit = snapshotCache.get(cacheKey);
+    const freshnessStillValid = hit?.freshnessValidUntilMs === null || (hit && nowMs < hit.freshnessValidUntilMs);
+    if (hit && nowMs >= hit.capturedAtMs && hit.expiresAtMs > nowMs && freshnessStillValid && hit.snapshot.freshness.overall === "fresh") {
       return { snapshot: hit.snapshot, digitalTwinInputs: hit.digitalTwinInputs };
     }
   }
 
-  // Evaluate independent domains in parallel (each manages its own short read tx / external reads cleanly).
-  const [liquidity, evidence, adaptive] = await Promise.all([
-    includeLiquidity
-      ? inspectMarketLiquidity(db, userId, validWorkspaceId, {
-          objectiveId: targetObjective?.id,
-          stateSnapshot: state,
-          nowIso,
-          quoteAdapters: options.quoteAdapters,
-        })
-      : Promise.resolve(null),
-    evaluateContextualEvidence(db, userId, validWorkspaceId, {
-      objectiveId: targetObjective?.id,
-      targetNetwork: targetObjective?.network ?? state.settlementNetwork,
-      targetAssetId: targetObjective?.assetId ?? state.settlementAsset.assetId,
-      syncInvalidations: options.syncEvidenceInvalidations ?? false,
-      nowIso,
-    }),
-    getAdaptiveModelSnapshot(db, userId, validWorkspaceId, { nowIso }),
-  ]);
+  const canCoalesce = !options.persistSnapshot && !options.quoteAdapters && !options.nowIso && !options.networkStatusOverrides;
+  if (canCoalesce) {
+    const inflight = inflightBuilds.get(cacheKey);
+    if (inflight) return inflight;
+  }
 
-  const evidenceValid = evidence.validEvidenceIds.length > 0 && !evidence.conflictingClaimsDetected;
-
-  const risk = liquidity
-    ? await evaluateFinancialRisk(db, userId, validWorkspaceId, {
+  const buildPromise = (async () => {
+    // Evaluate independent domains in parallel (each manages its own short read tx / external reads cleanly).
+    const [liquidity, evidence, adaptive] = await Promise.all([
+      includeLiquidity
+        ? inspectMarketLiquidity(db, userId, validWorkspaceId, {
+            objectiveId: targetObjective?.id,
+            stateSnapshot: state,
+            nowIso,
+            quoteAdapters: options.quoteAdapters,
+          })
+        : Promise.resolve(null),
+      evaluateContextualEvidence(db, userId, validWorkspaceId, {
         objectiveId: targetObjective?.id,
-        state,
-        liquidity,
-        calibrations: adaptive.activeCalibrations,
-        evidenceValid,
+        targetNetwork: targetObjective?.network ?? state.settlementNetwork,
+        targetAssetId: targetObjective?.assetId ?? state.settlementAsset.assetId,
+        syncInvalidations: options.syncEvidenceInvalidations ?? false,
         nowIso,
-      })
-    : null;
+      }),
+      getAdaptiveModelSnapshot(db, userId, validWorkspaceId, { nowIso }),
+    ]);
 
-  const temporal = await evaluateTemporalHorizon(db, userId, validWorkspaceId, {
-    objectiveId: targetObjective?.id,
-    state,
-    liquidity,
-    evidence,
-    risk,
-    nowIso,
-  });
+    const evidenceValid = evidence.validEvidenceIds.length > 0 && !evidence.conflictingClaimsDetected;
 
-  // Synchronize liquidity route temporal feasibility with DAG critical-path results from 06.05.
-  if (liquidity && temporal.routeCriticalPaths.length > 0) {
-    const pathByRoute = new Map(temporal.routeCriticalPaths.map((p) => [p.routeId, p]));
-    for (const cand of liquidity.candidates) {
-      const cp = pathByRoute.get(cand.routeId);
-      if (!cp) continue;
-      cand.feasibility.temporally_feasible = cp.temporallyFeasibleConservative;
-      if (!cp.temporallyFeasibleConservative && cand.primaryStatus === "available") {
-        cand.primaryStatus = "unavailable";
-        cand.feasibility.unavailable = true;
-        cand.feasibility.available = false;
-      }
-      if (!cp.temporallyFeasibleConservative) {
-        const msg = `Conservative critical path (${cp.conservativeCriticalPathSeconds}s) violates deadline slack or uses inputs expiring before execution (${cp.expiredInputsAtExecution.join(", ") || "deadline exceeded"}).`;
-        if (!cand.blockers.includes(msg)) cand.blockers.push(msg);
+    const risk = liquidity
+      ? await evaluateFinancialRisk(db, userId, validWorkspaceId, {
+          objectiveId: targetObjective?.id,
+          state,
+          liquidity,
+          calibrations: adaptive.activeCalibrations,
+          evidenceValid,
+          nowIso,
+        })
+      : null;
+
+    const temporal = await evaluateTemporalHorizon(db, userId, validWorkspaceId, {
+      objectiveId: targetObjective?.id,
+      state,
+      liquidity,
+      evidence,
+      risk,
+      nowIso,
+    });
+
+    // Synchronize liquidity route temporal feasibility with DAG critical-path results from 06.05.
+    if (liquidity && temporal.routeCriticalPaths.length > 0) {
+      const pathByRoute = new Map(temporal.routeCriticalPaths.map((p) => [p.routeId, p]));
+      for (const cand of liquidity.candidates) {
+        const cp = pathByRoute.get(cand.routeId);
+        if (!cp) continue;
+        cand.feasibility.temporally_feasible = cp.temporallyFeasibleConservative;
+        if (!cp.temporallyFeasibleConservative && cand.primaryStatus === "available") {
+          cand.primaryStatus = "unavailable";
+          cand.feasibility.unavailable = true;
+          cand.feasibility.available = false;
+        }
+        if (!cp.temporallyFeasibleConservative) {
+          const msg = `Conservative critical path (${cp.conservativeCriticalPathSeconds}s) violates deadline slack or uses inputs expiring before execution (${cp.expiredInputsAtExecution.join(", ") || "deadline exceeded"}).`;
+          if (!cand.blockers.includes(msg)) cand.blockers.push(msg);
+        }
       }
     }
-  }
 
-  const freshness = deriveStaleDomains(state, liquidity, temporal, evidence, nowMs, maxFreshnessMs);
+    const freshness = deriveStaleDomains(state, liquidity, temporal, evidence, nowMs, maxFreshnessMs);
 
-  const dependencies = buildDependencyEdges(state, evidence, adaptive, risk);
-  const limitations = Array.from(
-    new Set([
-      ...(liquidity?.limitations ?? []),
-      ...evidence.limitations,
-      ...(risk?.limitations ?? []),
-      ...temporal.limitations,
-      ...adaptive.limitations,
-    ])
-  );
+    const dependencies = buildDependencyEdges(state, evidence, adaptive, risk);
+    const limitations = Array.from(
+      new Set([
+        ...(liquidity?.limitations ?? []),
+        ...evidence.limitations,
+        ...(risk?.limitations ?? []),
+        ...temporal.limitations,
+        ...adaptive.limitations,
+      ])
+    );
 
-  const revisionHash = worldRevisionHash({
-    stateRevisionHash: state.revisionHash,
-    policyVersion: state.policy.version,
-    objectiveId: targetObjective?.id ?? null,
-    liquidityRoutes:
-      liquidity?.candidates.map((c) => ({
-        routeId: c.routeId,
-        primaryStatus: c.primaryStatus,
-        executableExpectedOut: c.executableExpectedOut,
-        temporallyFeasible: c.feasibility.temporally_feasible,
-      })) ?? [],
-    validEvidenceIds: evidence.validEvidenceIds,
-    conflictingEvidence: evidence.conflictingClaimsDetected,
-    temporalShortfalls: {
-      currentShortfall: temporal.currentShortfall,
-      peakProjectedShortfall: temporal.peakProjectedShortfall,
-      potentialDeadlineViolation: temporal.potentialDeadlineViolation,
-    },
-    calibrationVersionMap: adaptive.calibrationVersionMap,
-    insufficientRiskHistory: risk?.insufficientHistoryFallbackActive ?? true,
+    const revisionHash = worldRevisionHash({
+      stateRevisionHash: state.revisionHash,
+      policyVersion: state.policy.version,
+      objectiveId: targetObjective?.id ?? null,
+      liquidityRoutes:
+        liquidity?.candidates.map((c) => ({
+          routeId: c.routeId,
+          primaryStatus: c.primaryStatus,
+          executableExpectedOut: c.executableExpectedOut,
+          temporallyFeasible: c.feasibility.temporally_feasible,
+        })) ?? [],
+      validEvidenceIds: evidence.validEvidenceIds,
+      conflictingEvidence: evidence.conflictingClaimsDetected,
+      temporalShortfalls: {
+        currentShortfall: temporal.currentShortfall,
+        peakProjectedShortfall: temporal.peakProjectedShortfall,
+        potentialDeadlineViolation: temporal.potentialDeadlineViolation,
+      },
+      calibrationVersionMap: adaptive.calibrationVersionMap,
+      insufficientRiskHistory: risk?.insufficientHistoryFallbackActive ?? true,
+    });
+
+    let snapshotId: string = randomUUID();
+    if (options.persistSnapshot) {
+      const persisted = await transaction(db, userId, async (tx) => {
+        await requireRole(tx, userId, validWorkspaceId, WRITERS);
+        const { rows } = await tx.query<{ id: string }>(
+          `insert into world_model_snapshots (
+             workspace_id, environment, objective_id, revision_hash, policy_version,
+             calibration_version_refs, state_summary, inconsistencies, captured_at
+           ) values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9::timestamptz)
+           returning id`,
+          [
+            validWorkspaceId,
+            state.environment,
+            targetObjective?.id ?? null,
+            revisionHash,
+            state.policy.version,
+            JSON.stringify(adaptive.calibrationVersionMap),
+            JSON.stringify(summarizeStateForPersistence(state, liquidity, temporal, evidence, risk)),
+            JSON.stringify(state.inconsistencies),
+            nowIso,
+          ]
+        );
+        return rows[0];
+      });
+      snapshotId = persisted.id;
+    }
+
+    const snapshot: UnifiedFinancialWorldSnapshot = {
+      snapshotId,
+      revisionHash,
+      workspaceId: validWorkspaceId,
+      environment: state.environment,
+      objectiveId: targetObjective?.id ?? null,
+      capturedAt: nowIso,
+      policyVersion: state.policy.version,
+      freshness,
+      state,
+      liquidity,
+      temporal,
+      evidence,
+      risk,
+      adaptive,
+      dependencies,
+      limitations,
+    };
+
+    const digitalTwinInputs = risk && liquidity ? buildDigitalTwinAndRegretInputs(risk, liquidity) : null;
+
+    if (options.useCache) {
+      const obsExpiryTimes = state.ledgers
+        .map((l) => (l.meta.observedAt ? Date.parse(l.meta.observedAt) + maxFreshnessMs : null))
+        .filter((t): t is number => t !== null && Number.isFinite(t));
+      const quoteExpiryTimes = (liquidity?.candidates ?? [])
+        .map((c) => (c.expiresAt ? Date.parse(c.expiresAt) : null))
+        .filter((t): t is number => t !== null && Number.isFinite(t));
+      const allExpiries = [...obsExpiryTimes, ...quoteExpiryTimes];
+      const freshnessValidUntilMs = allExpiries.length > 0 ? Math.min(...allExpiries) : null;
+      const ttlMs = freshness.overall === "fresh" ? DEFAULT_CACHE_TTL_MS : STALE_CACHE_TTL_MS;
+      if (freshness.overall === "fresh" || !options.quoteAdapters) {
+        snapshotCache.set(cacheKey, {
+          snapshot,
+          digitalTwinInputs,
+          capturedAtMs: nowMs,
+          expiresAtMs: Math.min(nowMs + ttlMs, nowMs + maxFreshnessMs),
+          freshnessValidUntilMs,
+        });
+      }
+    }
+
+    return { snapshot, digitalTwinInputs };
+  })();
+
+  if (!canCoalesce) return buildPromise;
+  const wrapped = buildPromise.finally(() => {
+    inflightBuilds.delete(cacheKey);
   });
-
-  let snapshotId: string = randomUUID();
-  if (options.persistSnapshot) {
-    const persisted = await transaction(db, userId, async (tx) => {
-      await requireRole(tx, userId, validWorkspaceId, WRITERS);
-      const { rows } = await tx.query<{ id: string }>(
-        `insert into world_model_snapshots (
-           workspace_id, environment, objective_id, revision_hash, policy_version,
-           calibration_version_refs, state_summary, inconsistencies, captured_at
-         ) values ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9::timestamptz)
-         returning id`,
-        [
-          validWorkspaceId,
-          state.environment,
-          targetObjective?.id ?? null,
-          revisionHash,
-          state.policy.version,
-          JSON.stringify(adaptive.calibrationVersionMap),
-          JSON.stringify(summarizeStateForPersistence(state, liquidity, temporal, evidence, risk)),
-          JSON.stringify(state.inconsistencies),
-          nowIso,
-        ]
-      );
-      return rows[0];
-    });
-    snapshotId = persisted.id;
-  }
-
-  const snapshot: UnifiedFinancialWorldSnapshot = {
-    snapshotId,
-    revisionHash,
-    workspaceId: validWorkspaceId,
-    environment: state.environment,
-    objectiveId: targetObjective?.id ?? null,
-    capturedAt: nowIso,
-    policyVersion: state.policy.version,
-    freshness,
-    state,
-    liquidity,
-    temporal,
-    evidence,
-    risk,
-    adaptive,
-    dependencies,
-    limitations,
-  };
-
-  const digitalTwinInputs = risk && liquidity ? buildDigitalTwinAndRegretInputs(risk, liquidity) : null;
-
-  if (options.useCache && freshness.overall === "fresh") {
-    snapshotCache.set(cacheKey, {
-      snapshot,
-      digitalTwinInputs,
-      expiresAtMs: Math.min(nowMs + DEFAULT_CACHE_TTL_MS, nowMs + maxFreshnessMs),
-    });
-  }
-
-  return { snapshot, digitalTwinInputs };
+  inflightBuilds.set(cacheKey, wrapped);
+  return wrapped;
 }
 
 export interface FinancialScenarioDemonstration {

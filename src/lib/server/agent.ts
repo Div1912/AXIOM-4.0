@@ -43,7 +43,7 @@ const STAGES: Stage[] = ["anticipate", "investigate", "construct", "challenge", 
 const ACTIVE: AgentRunStatus[] = ["queued", "running", "waiting", "blocked"];
 const LIVE_OBJECTIVES = ["created", "investigating", "planning", "verifying", "awaiting_authorization", "executing", "recovering"];
 const LEASE_SECONDS = 60;
-const INVOCATION_BUDGET_MS = 5_000;
+const INVOCATION_BUDGET_MS = 9_000;
 const MAX_INVOCATION_BUDGET_MS = 60_000;
 const BACKOFF_MS = 5_000;
 const CONTEXT_MAX_AGE_MS = 5 * 60_000;
@@ -533,6 +533,109 @@ async function begin(tx: Tx, c: Claim, task: TaskContract): Promise<RunContext |
   return ctx;
 }
 
+export type AgentProgressPhase =
+  | "queued"
+  | "analyzing"
+  | "reviewing"
+  | "ready_for_approval"
+  | "executing"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface AgentRunProgress {
+  phase: AgentProgressPhase;
+  label: string;
+  completedTasks: number;
+  totalTasks: number;
+  percent: number;
+  currentTaskKey: string | null;
+  currentTaskLabel: string | null;
+  stalled: boolean;
+  staleLeaseCount: number;
+  retryable: boolean;
+}
+
+const PROGRESS_PHASE_LABELS: Record<AgentProgressPhase, string> = {
+  queued: "Queued",
+  analyzing: "Analyzing",
+  reviewing: "Reviewing",
+  ready_for_approval: "Ready for approval",
+  executing: "Executing",
+  completed: "Completed",
+  failed: "Failed",
+  cancelled: "Cancelled",
+};
+
+/** Derives user-facing progress and stall diagnostics from persisted run and task rows. */
+export function deriveAgentRunProgress(
+  run: AgentRunRecord,
+  tasks: Array<AgentTaskRecord & { leaseExpiresAt?: string | null }>,
+  nowMs = Date.now()
+): AgentRunProgress {
+  const totalTasks = tasks.length;
+  const completedTasks = tasks.filter((t) => t.status === "completed" || t.status === "skipped").length;
+  const runningTask = tasks.find((t) => t.status === "running") ?? null;
+  const staleLeaseCount = tasks.filter(
+    (t) => t.status === "running" && Boolean(t.leaseExpiresAt) && Date.parse(String(t.leaseExpiresAt)) <= nowMs
+  ).length;
+  const updatedMs = Date.parse(run.updatedAt);
+  const stalled =
+    (run.status === "running" || run.status === "waiting") &&
+    (staleLeaseCount > 0 ||
+      (!runningTask && run.status === "running" && Number.isFinite(updatedMs) && nowMs - updatedMs > LEASE_SECONDS * 1000));
+
+  const deadlinePassed =
+    !STOPPED.includes(run.status) && Number.isFinite(Date.parse(run.deadline)) && Date.parse(run.deadline) <= nowMs;
+
+  let phase: AgentProgressPhase;
+  if (run.status === "cancelled") {
+    phase = "cancelled";
+  } else if (run.status === "failed" || deadlinePassed) {
+    phase = "failed";
+  } else if (run.status === "completed") {
+    const debate = tasks.find((t) => t.key === "financial-debate-and-proof-engine");
+    phase = debate?.result?.executionEligible === true ? "ready_for_approval" : "completed";
+  } else if (run.status === "blocked") {
+    phase = "reviewing";
+  } else if (run.status === "queued") {
+    phase = "queued";
+  } else if (run.stage === "construct" || run.stage === "challenge") {
+    phase = "reviewing";
+  } else if (run.stage === "execute" || run.stage === "recover") {
+    phase = "executing";
+  } else {
+    phase = "analyzing";
+  }
+
+  const currentTask =
+    runningTask ??
+    tasks.find((t) => t.status === "blocked") ??
+    tasks.find((t) => t.status === "pending") ??
+    null;
+
+  const retryable =
+    run.status === "blocked" ||
+    (run.status === "failed" && Boolean(run.failure?.retryable)) ||
+    stalled;
+
+  return {
+    phase,
+    label: PROGRESS_PHASE_LABELS[phase],
+    completedTasks,
+    totalTasks,
+    percent: totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0,
+    currentTaskKey: currentTask?.key ?? null,
+    currentTaskLabel:
+      typeof currentTask?.result?.message === "string"
+        ? currentTask.result.message
+        : currentTask?.key ?? null,
+    stalled,
+    staleLeaseCount,
+    retryable,
+  };
+}
+
 async function runClaim(db: Database, c: Claim) {
   const task = CONTRACTS.get(c.task_key);
   if (!task) throw new Error("Unknown task.");
@@ -552,9 +655,17 @@ async function runClaim(db: Database, c: Claim) {
       if (fresh) await settle(tx, fresh, c, outcome);
     });
   } catch (err) {
-    if (!(err instanceof StoreError && err.code === "forbidden")) throw err;
-    await transaction(db, null, (tx) =>
-      tx.query("select axiom_private.abort_agent_run($1, 'access_revoked', 'Initiator lost workspace access.')", [c.run_id]));
+    if (err instanceof StoreError && err.code === "forbidden") {
+      await transaction(db, null, (tx) =>
+        tx.query("select axiom_private.abort_agent_run($1, 'access_revoked', 'Initiator lost workspace access.')", [c.run_id]));
+      return;
+    }
+    // Settle immediately on unexpected driver/runtime failure instead of leaving the task leased until expiry.
+    await transaction(db, c.initiated_by, async (tx) => {
+      const fresh = await guard(tx, c);
+      if (fresh) await settle(tx, fresh, c, failureOutcome(err, c));
+    }).catch(() => undefined);
+    throw err;
   }
 }
 
@@ -593,9 +704,9 @@ export function createAgentRun(db: Database, userId: string, workspaceId: string
     if (policy.permissions.executionPaused) throw new StoreError("conflict", "Paused by emergency controls.");
     const revision = objectiveRevision(objective);
 
-    // Runs planned against superseded terms are invalidated, not left waiting.
+    // Runs planned against superseded terms or past deadlines are invalidated, not left waiting.
     const stale = await tx.query<Row>(`select * from agent_runs where objective_id = $1 and status = any($2)
-      and (objective_revision <> $3 or policy_version <> $4) for update`, [id, ACTIVE, revision, policy.version]);
+      and (objective_revision <> $3 or policy_version <> $4 or deadline <= now()) for update`, [id, ACTIVE, revision, policy.version]);
     for (const row of stale.rows) {
       const ctx = { run: toRecord<AgentRunRecord>(row), objective, policy, results: {}, settledExecutions: 0 };
       await stopRun(tx, ctx, checkRun(ctx) ?? { block: false, code: "superseded", message: "Superseded by a newer run." });
@@ -637,12 +748,15 @@ export async function getAgentRun(db: Database, userId: string, workspaceId: str
   const id = requireUuid(runId, "run");
   return transaction(db, userId, async (tx) => {
     await requireRole(tx, userId, workspaceId, ALL_MEMBERS);
-    const run = (await tx.query<Row>("select * from agent_runs where workspace_id = $1 and id = $2", [workspaceId, id])).rows[0];
-    if (!run) throw new StoreError("not_found", "Run not found in this workspace.");
-    const tasks = (await tx.query<Row>(
-      `select id, run_id, key, stage, position, depends_on, status, attempts, max_attempts, not_before, result, error, updated_at
+    const runRow = (await tx.query<Row>("select * from agent_runs where workspace_id = $1 and id = $2", [workspaceId, id])).rows[0];
+    if (!runRow) throw new StoreError("not_found", "Run not found in this workspace.");
+    const taskRows = (await tx.query<Row>(
+      `select id, run_id, key, stage, position, depends_on, status, attempts, max_attempts, not_before, lease_expires_at, result, error, updated_at
        from agent_tasks where run_id = $1 order by position`, [id])).rows;
-    return { run: toRecord<AgentRunRecord>(run), tasks: tasks.map((t) => toRecord<AgentTaskRecord>(t)) };
+    const run = toRecord<AgentRunRecord>(runRow);
+    const tasks = taskRows.map((t) => toRecord<AgentTaskRecord & { leaseExpiresAt?: string | null }>(t));
+    const progress = deriveAgentRunProgress(run, tasks);
+    return { run, tasks, progress };
   });
 }
 
@@ -672,12 +786,28 @@ export function cancelAgentRun(db: Database, userId: string, workspaceId: string
   });
 }
 
-/** Retries blocked runs or transient failures from anticipate, so every module sees fresh treasury context. */
+/** Retries blocked runs, transient failures, or stalled/interrupted runs from anticipate with fresh treasury context. */
 export function retryAgentRun(db: Database, userId: string, workspaceId: string, runId: string) {
   const id = requireUuid(runId, "run");
   return transaction(db, userId, async (tx) => {
     const ctx = await loadContext(tx, userId, workspaceId, id);
-    if (!(ctx.run.status === "blocked" || (ctx.run.status === "failed" && ctx.run.failure?.retryable))) {
+    const taskRows = (await tx.query<Row>(
+      "select id, run_id, key, stage, position, depends_on, status, attempts, max_attempts, not_before, lease_expires_at, result, error, updated_at from agent_tasks where run_id = $1",
+      [id]
+    )).rows.map((t) => toRecord<AgentTaskRecord & { leaseExpiresAt?: string | null }>(t));
+
+    // Idempotent retry click when already freshly queued.
+    if (ctx.run.status === "queued" && taskRows.every((t) => t.attempts === 0)) {
+      return ctx.run;
+    }
+
+    const progress = deriveAgentRunProgress(ctx.run, taskRows);
+    const canRetry =
+      ctx.run.status === "blocked" ||
+      (ctx.run.status === "failed" && ctx.run.failure?.retryable) ||
+      progress.stalled;
+
+    if (!canRetry) {
       throw new StoreError("conflict", "This run cannot be retried; start a new run.");
     }
     const problem = checkRun(ctx);

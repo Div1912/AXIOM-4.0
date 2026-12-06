@@ -65,10 +65,7 @@ export function ApplicationSectionView({ route }: { route: AppRoutePath }) {
       <div className="border-b border-white/10 pb-5">
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
           <div className="min-w-0">
-            <div className="font-mono-tabular text-[11px] tracking-wider text-[#AFDDFF]/85">
-              [ {meta.sectionTitle.toUpperCase()} ]
-            </div>
-            <h1 className="mt-1.5 font-graphik text-2xl tracking-tight text-white sm:text-[28px]">
+            <h1 className="font-graphik text-2xl tracking-tight text-white sm:text-[28px]">
               {meta.title}
             </h1>
             <p className="mt-1.5 max-w-[68ch] text-sm text-[var(--axiom-ink-secondary)]">
@@ -80,15 +77,12 @@ export function ApplicationSectionView({ route }: { route: AppRoutePath }) {
             {(route === "/app/overview" || route === "/app/settings") && (
               <Link
                 href="/app/onboarding?edit=1"
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[4px] border border-white/15 bg-black/50 px-3 font-manrope text-xs font-medium text-white transition-colors hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[5px] border border-white/15 bg-black/50 px-3 font-manrope text-xs font-medium text-white transition-colors hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
               >
                 <SlidersHorizontal className="h-3.5 w-3.5" />
                 Edit Configuration
               </Link>
             )}
-            <span className="inline-flex min-h-[36px] items-center rounded-[4px] border border-white/12 bg-black/45 px-3 font-mono-tabular text-[11px] text-white/75">
-              {meta.phaseTag}
-            </span>
           </div>
         </div>
 

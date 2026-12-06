@@ -27,7 +27,6 @@ import {
   CompactErrorBanner,
   CompactLoadingSkeleton,
 } from "@/components/ui/StatePanels";
-import { HEDERA_NETWORKS } from "@/lib/networks";
 import {
   appendPolicyHistoryRecords,
   buildApprovedInfrastructure,
@@ -192,7 +191,6 @@ function SettingsInner({
     [baselineDraft, draft]
   );
 
-  const hederaNet = HEDERA_NETWORKS[workspace.environment];
   const infraRows = useMemo(
     () => buildApprovedInfrastructure(workspace),
     [workspace]
@@ -346,34 +344,18 @@ function SettingsInner({
         <div className="border-b border-white/10 pb-4">
           <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-end">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2 font-mono-tabular text-[11px]">
-                <span className="text-[#AFDDFF]">
-                  [ SETTINGS // PERMISSIONS ]
-                </span>
-                <span className="text-white/30">·</span>
-                <span className="font-medium text-white">{workspace.name}</span>
-                <span
-                  className={`rounded-[3px] border px-1.5 py-0.5 text-[10px] ${
-                    workspace.mode === "demo"
-                      ? "border-[var(--axiom-warn)]/40 bg-[var(--axiom-warn-dim)] text-[var(--axiom-warn)]"
-                      : "border-white/15 bg-black/50 text-[#AFDDFF]"
-                  }`}
-                >
-                  {workspace.mode === "demo"
-                    ? "SIMULATION"
-                    : hederaNet.name.toUpperCase()}
-                </span>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="font-graphik text-2xl tracking-tight text-white sm:text-[28px]">
+                  Settings
+                </h1>
                 {isDirty && (
-                  <span className="rounded-[3px] border border-[var(--axiom-warn)]/45 bg-[var(--axiom-warn-dim)] px-1.5 py-0.5 text-[10px] text-[var(--axiom-warn)]">
-                    UNSAVED CHANGES
+                  <span className="rounded-[4px] border border-[var(--axiom-warn)]/40 bg-[var(--axiom-warn-dim)] px-2 py-0.5 font-manrope text-[11px] font-medium text-[var(--axiom-warn)]">
+                    Unsaved changes
                   </span>
                 )}
               </div>
-              <h1 className="mt-1 font-graphik text-2xl tracking-tight text-white sm:text-[28px]">
-                Settings
-              </h1>
-              <p className="mt-0.5 text-xs text-[var(--axiom-ink-secondary)]">
-                Control your financial workspace.
+              <p className="mt-1 text-sm text-[var(--axiom-ink-secondary)]">
+                Spending guardrails, network permissions, workspace identity, and display preferences.
               </p>
             </div>
 
@@ -1243,7 +1225,9 @@ function SettingsInner({
         >
           <span className="inline-flex items-center gap-1.5 text-[var(--axiom-ink-secondary)]">
             <ShieldCheck className="h-3.5 w-3.5 text-[#AFDDFF]" />
-            Policies persist locally per workspace ({workspace.mode}/{workspace.environment}); signing &amp; enforcement await Phase 04+.
+            {server.isGenuine
+              ? "Conservative safety policies are persisted per workspace and enforced prior to any execution."
+              : `Policies are saved locally for ${workspace.name} (Simulation Mode).`}
           </span>
           <div className="flex flex-wrap items-center gap-2">
             <Link

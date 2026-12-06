@@ -16,15 +16,12 @@ import {
   X,
 } from "lucide-react";
 import { AxiomMark, GithubMark } from "@/components/icons/BrandMarks";
-import { WorkspaceSelector } from "@/components/app-shell/WorkspaceSelector";
-import { useWallets } from "@/components/providers/WalletProvider";
 import {
   SIDEBAR_GROUPS,
   isNavItemActive,
   type AppNavIconId,
   type NavItemConfig,
 } from "@/lib/app-navigation";
-import { HEDERA_NETWORKS } from "@/lib/networks";
 import type { TreasuryWorkspace } from "@/types/onboarding";
 
 function renderNavIcon(icon: AppNavIconId, className: string) {
@@ -57,18 +54,18 @@ interface SidebarContentProps {
 }
 
 export function SidebarContent({
-  workspace,
-  workspaces,
   collapsed = false,
   onNavigate,
   onCloseMobile,
 }: SidebarContentProps) {
   const pathname = usePathname();
-  const { wallets } = useWallets();
 
-  const net = HEDERA_NETWORKS[workspace.environment];
-  const isDemo = workspace.mode === "demo";
-  const walletConnected = wallets.hedera.connected && Boolean(wallets.hedera.accountId);
+  const workspaceItems =
+    SIDEBAR_GROUPS.find((g) => g.id === "workspace")?.items ?? [];
+  const managementItems =
+    SIDEBAR_GROUPS.find((g) => g.id === "management")?.items ?? [];
+  const resourceItems =
+    SIDEBAR_GROUPS.find((g) => g.id === "resources")?.items ?? [];
 
   function handleNavKeyDown(e: KeyboardEvent<HTMLElement>) {
     if (
@@ -101,18 +98,24 @@ export function SidebarContent({
     links[nextIndex]?.focus();
   }
 
-  function renderNavLink(item: NavItemConfig) {
+  function renderNavLink(item: NavItemConfig, subtle = false) {
     const active = !item.external && isNavItemActive(pathname, item.href);
 
-    const linkClass = `group flex items-center rounded-[5px] border font-manrope text-[13px] transition-colors ${
-      collapsed
-        ? "h-10 w-full justify-center px-0"
-        : "min-h-[38px] gap-2.5 px-2.5 py-2"
-    } ${
-      active
-        ? "border-[#AFDDFF]/40 bg-[#AFDDFF]/12 text-white"
-        : "border-transparent text-white/75 hover:border-white/10 hover:bg-white/[0.04] hover:text-white"
-    }`;
+    const linkClass = subtle
+      ? `group flex items-center rounded-[5px] font-manrope text-xs transition-colors ${
+          collapsed
+            ? "h-9 w-full justify-center px-0"
+            : "min-h-[34px] gap-2.5 px-2.5 py-1.5"
+        } text-white/55 hover:bg-white/[0.04] hover:text-white/90`
+      : `group flex items-center rounded-[6px] border font-manrope text-[13px] transition-colors ${
+          collapsed
+            ? "h-10 w-full justify-center px-0"
+            : "min-h-[40px] gap-3 px-3 py-2"
+        } ${
+          active
+            ? "border-[#AFDDFF]/35 bg-[#AFDDFF]/10 text-white"
+            : "border-transparent text-white/70 hover:bg-white/[0.04] hover:text-white"
+        }`;
 
     const content = (
       <>
@@ -120,16 +123,20 @@ export function SidebarContent({
           className={`shrink-0 transition-colors ${
             active
               ? "text-[#AFDDFF]"
-              : "text-white/55 group-hover:text-[#AFDDFF]"
+              : subtle
+                ? "text-white/45 group-hover:text-white/80"
+                : "text-white/50 group-hover:text-[#AFDDFF]"
           }`}
         >
-          {renderNavIcon(item.icon, "h-4 w-4")}
+          {renderNavIcon(item.icon, subtle ? "h-3.5 w-3.5" : "h-4 w-4")}
         </span>
         {!collapsed && (
-          <span className="flex-1 truncate font-medium">{item.label}</span>
+          <span className={`flex-1 truncate ${active ? "font-medium" : "font-normal"}`}>
+            {item.label}
+          </span>
         )}
         {!collapsed && item.external && (
-          <ExternalLink className="h-3 w-3 shrink-0 text-white/35 group-hover:text-white/70" />
+          <ExternalLink className="h-3 w-3 shrink-0 text-white/30 group-hover:text-white/65" />
         )}
       </>
     );
@@ -170,7 +177,7 @@ export function SidebarContent({
           <Tooltip.Content
             side="right"
             sideOffset={8}
-            className="z-50 rounded-[4px] border border-white/15 bg-[#090C0F] px-2.5 py-1 font-manrope text-xs font-medium text-white shadow-xl"
+            className="z-50 rounded-[5px] border border-white/15 bg-[#090C0F] px-2.5 py-1 font-manrope text-xs font-medium text-white shadow-xl"
           >
             {item.label}
           </Tooltip.Content>
@@ -181,7 +188,7 @@ export function SidebarContent({
 
   return (
     <Tooltip.Provider delayDuration={150}>
-      <div className="flex h-full flex-col bg-[#07090B]/78 backdrop-blur-xl">
+      <div className="flex h-full flex-col bg-[#07090B]/84 backdrop-blur-xl">
         {/* Branding */}
         <div
           className={`flex h-14 shrink-0 items-center border-b border-white/10 ${
@@ -201,131 +208,45 @@ export function SidebarContent({
               </span>
             )}
           </Link>
-          {!collapsed &&
-            (onCloseMobile ? (
-              <button
-                type="button"
-                onClick={onCloseMobile}
-                aria-label="Close navigation menu"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-[4px] border border-white/12 bg-black/50 text-white/75 hover:border-[#AFDDFF]/55 hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            ) : (
-              <span className="rounded-[3px] border border-white/12 bg-white/[0.04] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[#AFDDFF]">
-                4.0
-              </span>
-            ))}
+          {!collapsed && onCloseMobile && (
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              aria-label="Close navigation menu"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-[5px] border border-white/12 bg-black/50 text-white/75 hover:border-[#AFDDFF]/55 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
 
-        {/* Workspace Selector */}
-        <div className={collapsed ? "p-2.5" : "p-3"}>
-          <WorkspaceSelector
-            workspace={workspace}
-            workspaces={workspaces}
-            collapsed={collapsed}
-            onNavigate={onNavigate}
-          />
-        </div>
-
-        {/* Navigation Groups */}
+        {/* Primary Navigation */}
         <nav
           aria-label="Application navigation"
           onKeyDown={handleNavKeyDown}
-          className="flex-1 space-y-5 overflow-y-auto px-2.5 py-2"
+          className="flex-1 overflow-y-auto px-3 py-4"
         >
-          {SIDEBAR_GROUPS.map((group) => (
-            <div key={group.id}>
-              {!collapsed && (
-                <div className="mb-1.5 px-2.5 font-mono-tabular text-[10px] uppercase tracking-wider text-white/40">
-                  {group.label}
-                </div>
-              )}
-              <div className="space-y-0.5">
-                {group.items.map(renderNavLink)}
-              </div>
-            </div>
-          ))}
+          <div className="space-y-1">
+            {workspaceItems.map((item) => renderNavLink(item))}
+          </div>
+
+          <div className="my-4 border-t border-white/8" />
+
+          <div className="space-y-1">
+            {managementItems.map((item) => renderNavLink(item))}
+          </div>
         </nav>
 
-        {/* Environment & Connection Footer */}
-        <div className="shrink-0 border-t border-white/10 p-3">
-          {collapsed ? (
-            <Tooltip.Root>
-              <Tooltip.Trigger asChild>
-                <div
-                  tabIndex={0}
-                  className="mx-auto flex h-9 w-9 items-center justify-center rounded-[4px] border border-white/12 bg-black/50"
-                  aria-label={`${isDemo ? "Simulation" : net.name} — ${
-                    isDemo
-                      ? "Demo Mode"
-                      : walletConnected
-                        ? `Connected ${wallets.hedera.accountId}`
-                        : "Wallet Disconnected"
-                  }`}
-                >
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      isDemo
-                        ? "bg-[var(--axiom-warn)]"
-                        : walletConnected
-                          ? "bg-[var(--axiom-accent)]"
-                          : "bg-white/35"
-                    }`}
-                  />
-                </div>
-              </Tooltip.Trigger>
-              <Tooltip.Portal>
-                <Tooltip.Content
-                  side="right"
-                  sideOffset={8}
-                  className="z-50 rounded-[4px] border border-white/15 bg-[#090C0F] px-2.5 py-1.5 font-mono-tabular text-[11px] text-white shadow-xl"
-                >
-                  <div>{isDemo ? "Simulated Demo" : net.name}</div>
-                  <div className="text-[10px] text-[var(--axiom-ink-secondary)]">
-                    {isDemo
-                      ? workspace.settlementAccountId
-                      : walletConnected
-                        ? wallets.hedera.accountId
-                        : "Wallet Disconnected"}
-                  </div>
-                </Tooltip.Content>
-              </Tooltip.Portal>
-            </Tooltip.Root>
-          ) : (
-            <div className="rounded-[4px] border border-white/10 bg-black/45 px-2.5 py-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-mono-tabular text-[10px] text-[var(--axiom-ink-secondary)]">
-                  ENVIRONMENT
-                </span>
-                <span
-                  className={`font-mono-tabular text-[10px] font-medium ${
-                    isDemo ? "text-[var(--axiom-warn)]" : "text-[#AFDDFF]"
-                  }`}
-                >
-                  {isDemo ? "SIMULATION" : net.environment.toUpperCase()}
-                </span>
-              </div>
-              <div className="mt-1 flex items-center gap-1.5">
-                <span
-                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                    isDemo
-                      ? "bg-[var(--axiom-warn)]"
-                      : walletConnected
-                        ? "bg-[var(--axiom-accent)]"
-                        : "bg-white/35"
-                  }`}
-                />
-                <span className="truncate font-mono-tabular text-[11px] text-white/85">
-                  {isDemo
-                    ? "No real keys active"
-                    : walletConnected
-                      ? wallets.hedera.accountId
-                      : "Wallet disconnected"}
-                </span>
-              </div>
+        {/* Subtle Compact Secondary Resources Footer */}
+        <div className="shrink-0 border-t border-white/8 px-3 py-3">
+          {!collapsed && (
+            <div className="mb-1.5 px-2.5 font-manrope text-[11px] font-medium text-white/40">
+              Resources
             </div>
           )}
+          <div className="space-y-0.5">
+            {resourceItems.map((item) => renderNavLink(item, true))}
+          </div>
         </div>
       </div>
     </Tooltip.Provider>
@@ -344,8 +265,8 @@ export function ApplicationSidebar({
   return (
     <aside
       aria-label="Primary application sidebar"
-      className={`hidden shrink-0 border-r border-white/10 transition-[width] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] lg:block ${
-        collapsed ? "w-[68px]" : "w-[232px]"
+      className={`hidden shrink-0 border-r border-white/10 lg:block ${
+        collapsed ? "w-[68px]" : "w-[224px]"
       }`}
     >
       <div className="sticky top-0 h-screen">

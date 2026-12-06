@@ -16,6 +16,6 @@ export const POST = route(async (req: Request, ctx: Ctx) => {
   const { id, objectiveId } = await ctx.params;
   const result = await createAgentRun(db, userId, id, objectiveId);
   // Best-effort first invocation; durable state lets the client, or the cron sweep, continue it.
-  after(() => processRun(db, userId, id, result.run.id).catch(() => undefined));
+  after(() => processRun(db, userId, id, result.run.id, { maxDurationMs: 20_000 }).catch(() => undefined));
   return ok(result);
 });

@@ -2798,6 +2798,13 @@ export async function inspectMarketLiquidity(
     ? BigInt(parseExactBaseUnits(adapters.pricing.usdcPerEth, "usdcPerEth", false))
     : null;
 
+  const objConstraints = (dbCtx.objective?.constraints ?? {}) as { allowedFundingAssets?: string[] };
+  const includeWeth =
+    env === "mainnet" &&
+    (Boolean(adapters?.includeWethCrossChain) ||
+      Boolean(objConstraints.allowedFundingAssets?.includes("WETH")) ||
+      (unichainWethSource.availableCapital !== null && unichainWethSource.availableCapital > ZERO_BI));
+
   // Step 2: Evaluate Hedera local and Cross-chain funding routes outside any DB transaction.
   const localEval = await evaluateHederaLocalCandidate({
     dbCtx,
@@ -2816,56 +2823,50 @@ export async function inspectMarketLiquidity(
     limitations,
   });
 
-  const crossChainUsdcEval = await evaluateCrossChainCandidate({
-    dbCtx,
-    stateSnapshot: input.stateSnapshot,
-    targetNetwork,
-    targetAsset,
-    requiredAmount,
-    sourceSymbol: "USDC",
-    effectiveMaxSlippageBps,
-    effectiveMaxExecutionCostUsdc,
-    nowMs,
-    nowIso,
-    recipientAccount,
-    unichainSource: unichainUsdcSource,
-    unichainEthState,
-    hbarUsdcRate: localEval.hbarUsdcRate,
-    usdcPerEthInit,
-    hasMockedAdapters,
-    adapters,
-    limitations,
-  });
-
-  const objConstraints = (dbCtx.objective?.constraints ?? {}) as { allowedFundingAssets?: string[] };
-  const includeWeth =
-    env === "mainnet" &&
-    (Boolean(adapters?.includeWethCrossChain) ||
-      Boolean(objConstraints.allowedFundingAssets?.includes("WETH")) ||
-      (unichainWethSource.availableCapital !== null && unichainWethSource.availableCapital > ZERO_BI));
-
-  const crossChainWethEval = includeWeth
-    ? await evaluateCrossChainCandidate({
-        dbCtx,
-        stateSnapshot: input.stateSnapshot,
-        targetNetwork,
-        targetAsset,
-        requiredAmount,
-        sourceSymbol: "WETH",
-        effectiveMaxSlippageBps,
-        effectiveMaxExecutionCostUsdc,
-        nowMs,
-        nowIso,
-        recipientAccount,
-        unichainSource: unichainWethSource,
-        unichainEthState,
-        hbarUsdcRate: localEval.hbarUsdcRate,
-        usdcPerEthInit,
-        hasMockedAdapters,
-        adapters,
-        limitations,
-      })
-    : null;
+  const [crossChainUsdcEval, crossChainWethEval] = await Promise.all([
+    evaluateCrossChainCandidate({
+      dbCtx,
+      stateSnapshot: input.stateSnapshot,
+      targetNetwork,
+      targetAsset,
+      requiredAmount,
+      sourceSymbol: "USDC",
+      effectiveMaxSlippageBps,
+      effectiveMaxExecutionCostUsdc,
+      nowMs,
+      nowIso,
+      recipientAccount,
+      unichainSource: unichainUsdcSource,
+      unichainEthState,
+      hbarUsdcRate: localEval.hbarUsdcRate,
+      usdcPerEthInit,
+      hasMockedAdapters,
+      adapters,
+      limitations,
+    }),
+    includeWeth
+      ? evaluateCrossChainCandidate({
+          dbCtx,
+          stateSnapshot: input.stateSnapshot,
+          targetNetwork,
+          targetAsset,
+          requiredAmount,
+          sourceSymbol: "WETH",
+          effectiveMaxSlippageBps,
+          effectiveMaxExecutionCostUsdc,
+          nowMs,
+          nowIso,
+          recipientAccount,
+          unichainSource: unichainWethSource,
+          unichainEthState,
+          hbarUsdcRate: localEval.hbarUsdcRate,
+          usdcPerEthInit,
+          hasMockedAdapters,
+          adapters,
+          limitations,
+        })
+      : Promise.resolve(null),
+  ]);
 
   const mixedCandidate = await evaluateMixedCandidate({
     dbCtx,

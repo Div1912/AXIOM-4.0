@@ -133,10 +133,34 @@ export async function appendAuditInTx(
 
 // Identity and workspaces --------------------------------------------------------------------------------------
 
-/** Maps a verified identity (Supabase Auth user ID) to its single AXIOM user; repeated calls never duplicate it. */
+const ensuredUsersByDb = new WeakMap<Database, { resolved: Map<string, string>; inflight: Map<string, Promise<string>> }>();
+const MAX_ENSURED_USER_CACHE = 5_000;
+
+/** Maps a verified identity (Supabase Auth or Hedera ref) to its single AXIOM user; repeated calls never duplicate it. */
 export async function ensureUser(db: Database, identityRef: string): Promise<string> {
-  const rows = await read(db, null, "select axiom_private.ensure_user($1) as id", [identityRef]);
-  return rows[0].id as string;
+  let entry = ensuredUsersByDb.get(db);
+  if (!entry) {
+    entry = { resolved: new Map(), inflight: new Map() };
+    ensuredUsersByDb.set(db, entry);
+  }
+  const cached = entry.resolved.get(identityRef);
+  if (cached) return cached;
+
+  const existing = entry.inflight.get(identityRef);
+  if (existing) return existing;
+
+  const promise = read(db, null, "select axiom_private.ensure_user($1) as id", [identityRef])
+    .then((rows) => {
+      const id = rows[0].id as string;
+      if (entry.resolved.size >= MAX_ENSURED_USER_CACHE) entry.resolved.clear();
+      entry.resolved.set(identityRef, id);
+      return id;
+    })
+    .finally(() => {
+      entry.inflight.delete(identityRef);
+    });
+  entry.inflight.set(identityRef, promise);
+  return promise;
 }
 
 export interface WorkspaceInput {

@@ -98,25 +98,29 @@ export function CrossChainAndUniswapPanel({
 
   const primaryCc = ccCaps[0];
   const primaryUni = uniCaps[0];
+  const isCcUnsupported =
+    primaryCc?.status?.toLowerCase().includes("unsupported") ||
+    primaryCc?.status?.toLowerCase().includes("offline") ||
+    primaryCc?.detail?.toLowerCase().includes("testnet");
 
   return (
     <section
       aria-label="Unichain Uniswap and Cross-Chain Liquidity"
-      className="space-y-2 rounded-[6px] border border-white/12 bg-[#0B0E11]/78 p-4 text-xs backdrop-blur-md"
+      className="space-y-2.5 rounded-lg border border-white/10 bg-[#0B0E11]/80 p-4 text-xs"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2 font-mono-tabular text-[11px]">
-          <span className="text-[var(--axiom-ink-secondary)]">CROSS-CHAIN &amp; UNICHAIN</span>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-medium text-white/90">Cross-Chain &amp; Unichain Liquidity</span>
           {primaryUni && (
-            <span className={statusTone(primaryUni.status)}>
-              Uniswap: {primaryUni.status.toUpperCase()}
+            <span className={`font-mono-tabular text-[11px] ${statusTone(primaryUni.status)}`}>
+              Uniswap: {primaryUni.status}
             </span>
           )}
           {primaryCc && (
             <>
               <span className="text-white/25">·</span>
-              <span className={statusTone(primaryCc.status)}>
-                USDT0 OFT: {primaryCc.status.toUpperCase()}
+              <span className={`font-mono-tabular text-[11px] ${statusTone(primaryCc.status)}`}>
+                USDT0 OFT: {isCcUnsupported ? "Unsupported on Testnet" : primaryCc.status}
               </span>
             </>
           )}
@@ -125,13 +129,13 @@ export function CrossChainAndUniswapPanel({
           type="button"
           disabled={busy}
           onClick={() => void handleQuote()}
-          className="rounded-[4px] border border-white/15 bg-black/60 px-2.5 py-1 font-mono-tabular text-[11px] text-[#AFDDFF] hover:border-[#AFDDFF]/50 disabled:opacity-50"
+          className="rounded-md border border-white/15 bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-[#AFDDFF] transition-colors duration-150 hover:border-[#AFDDFF]/50 hover:bg-white/[0.08] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#AFDDFF] disabled:opacity-50"
         >
           {busy ? "Checking route..." : "Quote USDT0 Cross-Chain Route"}
         </button>
       </div>
       {primaryCc && (
-        <p className="font-mono-tabular text-[11px] text-white/70">{primaryCc.detail}</p>
+        <p className="text-xs leading-relaxed text-white/70">{primaryCc.detail}</p>
       )}
       {quote && quote.supported && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-[4px] border border-white/10 bg-black/45 px-3 py-2 font-mono-tabular text-[11px]">
@@ -238,24 +242,24 @@ export function TrustAndX402StatusBar({ workspaceId }: { workspaceId: string }) 
   return (
     <section
       aria-label="Live ENS and x402 Trust Status"
-      className="space-y-2 rounded-[6px] border border-white/12 bg-[#0B0E11]/78 px-4 py-3 text-xs backdrop-blur-md"
+      className="space-y-2 rounded-lg border border-white/10 bg-[#0B0E11]/80 px-4 py-3 text-xs"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 font-mono-tabular text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span className="text-[var(--axiom-ink-secondary)]">ENS &amp; X402 INFRASTRUCTURE</span>
-          <span className="text-[#AFDDFF]">
-            Persisted ENS Providers: {providerCount ?? "…"}
+          <span className="font-medium text-white/90">ENS &amp; x402 Infrastructure</span>
+          <span className="font-mono-tabular text-[11px] text-[#AFDDFF]">
+            Configured ENS Providers: {providerCount ?? "…"}
           </span>
-          <span className="text-white/60">
-            ENSv2 L1 · ENSIP-25/26/31 (Draft)
+          <span className="text-[11px] text-white/60">
+            ENSv2 L1 · ENSIP-25/26/31 (Draft Standard)
           </span>
           {x402Info && (
             <>
               <span className="text-white/25">·</span>
-              <span className={statusTone(x402Info.facilitatorStatus)}>
-                x402 Facilitator: {x402Info.facilitatorStatus.toUpperCase()}
+              <span className={`font-mono-tabular text-[11px] ${statusTone(x402Info.facilitatorStatus)}`}>
+                x402 Facilitator: {x402Info.facilitatorStatus}
               </span>
-              <span className="text-white/80">
+              <span className="font-mono-tabular text-[11px] text-white/80">
                 Intel Budget Left: {formatIntegerTokenUnits(BigInt(x402Info.remainingBudgetUsdc), 6, 2)} USDC
               </span>
             </>

@@ -32,8 +32,8 @@ import {
 } from "lucide-react";
 import { PageContainer } from "@/components/app-shell/PageScaffold";
 import { CompactEmptyState, CompactLoadingSkeleton } from "@/components/ui/StatePanels";
+import { TechnicalDisclosure } from "@/components/ui/TechnicalDisclosure";
 import { SECTION_TABS } from "@/lib/app-navigation";
-import { HEDERA_NETWORKS } from "@/lib/networks";
 import {
   getAllObjectivesSnapshot,
   subscribeObjectivesStore,
@@ -237,8 +237,6 @@ export function TrustCenterView({
 
   if (!workspace || !model) return null;
 
-  const hederaNet = HEDERA_NETWORKS[workspace.environment];
-
   const filteredProviders = model.providers.filter((p) => {
     if (authFilter !== "all" && p.authorizationStatus !== authFilter) {
       return false;
@@ -366,30 +364,18 @@ export function TrustCenterView({
         <div className="border-b border-white/10 pb-4">
           <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-end">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2 font-mono-tabular text-[11px]">
-                <span className="text-[#AFDDFF]">[ TRUST // ENS CENTER ]</span>
-                <span className="text-white/30">·</span>
-                <span className="font-medium text-white">{workspace.name}</span>
-                <span
-                  className={`rounded-[3px] border px-1.5 py-0.5 text-[10px] ${
-                    model.isDemo
-                      ? "border-[var(--axiom-warn)]/40 bg-[var(--axiom-warn-dim)] text-[var(--axiom-warn)]"
-                      : "border-white/15 bg-black/50 text-[#AFDDFF]"
-                  }`}
-                >
-                  {model.isDemo ? "SIMULATION" : hederaNet.name.toUpperCase()}
-                </span>
-              </div>
-              <h1 className="mt-1 font-graphik text-2xl tracking-tight text-white sm:text-[28px]">
-                Trust Center
+              <h1 className="font-graphik text-2xl tracking-tight text-white sm:text-[28px]">
+                {intelligenceNav ? "Evidence & x402 Review" : "Trust Center"}
               </h1>
-              <p className="mt-0.5 text-xs text-[var(--axiom-ink-secondary)]">
-                Manage trusted intelligence sources.
+              <p className="mt-1 text-sm text-[var(--axiom-ink-secondary)]">
+                {intelligenceNav
+                  ? "Evaluate evidence provenance, EVSI acquisition rationale, and x402 budget usage."
+                  : "Manage trusted intelligence sources, ENS verification status, and evidence spending limits."}
               </p>
               {intelligenceNav && (
                 <nav
                   aria-label="Intelligence sections"
-                  className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]"
+                  className="mt-3 flex flex-wrap items-center gap-1.5 text-xs"
                 >
                   {SECTION_TABS.intelligence.map((tab) => {
                     const active = tab.href === "/app/intelligence/evidence";
@@ -398,7 +384,7 @@ export function TrustCenterView({
                         key={tab.href}
                         href={tab.href}
                         aria-current={active ? "page" : undefined}
-                        className={`rounded-[3px] border px-2 py-0.5 font-manrope transition-colors ${
+                        className={`rounded-[4px] border px-2.5 py-1 font-manrope transition-colors ${
                           active
                             ? "border-[#AFDDFF]/55 bg-[#AFDDFF]/12 text-[#AFDDFF]"
                             : "border-white/12 bg-black/45 text-[var(--axiom-ink-secondary)] hover:text-white"
@@ -472,14 +458,7 @@ export function TrustCenterView({
           </nav>
         </div>
 
-        {server.isGenuine && server.serverId && <HederaDefiStatus workspaceId={server.serverId} />}
         {server.isGenuine && server.serverId && <TrustAndX402StatusBar workspaceId={server.serverId} />}
-        {server.isGenuine && server.serverId && (
-          <WorldModelPanel workspaceId={server.serverId} focus="evidence" compact />
-        )}
-        {server.isGenuine && server.serverId && (
-          <IntelligenceDecisionPanel workspaceId={server.serverId} focus="evidence" compact />
-        )}
         {/* 2. Compact Provider & Evidence Metrics */}
         <section
           aria-label="Trust Center metrics"
@@ -1246,29 +1225,40 @@ export function TrustCenterView({
             <Lock className="h-3.5 w-3.5 text-[#AFDDFF]" />
             Workspace permissions are non-custodial UI controls; live x402 payments require backend authorization.
           </span>
-          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
             <Link
               href="/app/intelligence/evidence"
-              className="inline-flex items-center gap-1 rounded-[4px] border border-white/15 bg-black/55 px-3 py-1.5 font-manrope font-medium text-white hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
+              className="inline-flex items-center gap-1 rounded-[5px] border border-white/15 bg-black/55 px-3 py-1.5 font-manrope font-medium text-white hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
             >
               <FileSearch className="h-3.5 w-3.5" />
-              EVSI Explorer
+              Evidence Explorer
             </Link>
             <Link
               href="/app/intelligence/strategies"
-              className="rounded-[4px] border border-white/15 bg-black/55 px-3 py-1.5 font-manrope font-medium text-white hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
+              className="rounded-[5px] border border-white/15 bg-black/55 px-3 py-1.5 font-manrope font-medium text-white hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
             >
-              Strategy Lab
+              Strategy Comparison
             </Link>
             <Link
               href="/app/intelligence"
-              className="inline-flex items-center gap-1 rounded-[4px] bg-[#AFDDFF] px-3 py-1.5 font-manrope font-medium text-black hover:bg-[#c8e8ff]"
+              className="inline-flex items-center gap-1 rounded-[5px] bg-[#AFDDFF] px-3 py-1.5 font-manrope font-medium text-black hover:bg-[#c8e8ff]"
             >
               Intelligence
               <ArrowRight className="h-3.5 w-3.5" />
             </Link>
           </div>
         </section>
+
+        {server.isGenuine && server.serverId && (
+          <TechnicalDisclosure
+            title="Advanced Technical Details"
+            subtitle="EVSI evaluation portfolio, World Model evidence state, and Hedera DeFi capability checks"
+          >
+            <HederaDefiStatus workspaceId={server.serverId} />
+            <WorldModelPanel workspaceId={server.serverId} focus="evidence" compact />
+            <IntelligenceDecisionPanel workspaceId={server.serverId} focus="evidence" compact />
+          </TechnicalDisclosure>
+        )}
       </div>
 
       {/* Add Provider Dialog */}

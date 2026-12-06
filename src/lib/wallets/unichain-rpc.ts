@@ -14,6 +14,8 @@ function formatDecimalString(value: string, maxDecimals: number): string {
   });
 }
 
+const inflightUnichainInspections = new Map<string, Promise<UnichainAccountInspection>>();
+
 export async function inspectUnichainAccount(
   address: string,
   network: UnichainEnvironment,
@@ -32,49 +34,62 @@ export async function inspectUnichainAccount(
     };
   }
 
-  try {
-    const client = createPublicClient({
-      transport: http(rpcUrlOverride ?? net.rpcOrMirrorUrl, {
-        timeout: 8000,
-      }),
-    });
+  const rpcUrl = rpcUrlOverride ?? net.rpcOrMirrorUrl;
+  const inflightKey = `${network}:${address.toLowerCase()}:${rpcUrl}`;
+  const existing = inflightUnichainInspections.get(inflightKey);
+  if (existing) return existing;
 
-    const [nativeWei, rawUsdc] = await Promise.all([
-      client.getBalance({ address }),
-      client.readContract({
-        address: net.usdcAsset.identifier as `0x${string}`,
-        abi: erc20Abi,
-        functionName: "balanceOf",
-        args: [address],
-      }),
-    ]);
+  const promise = (async (): Promise<UnichainAccountInspection> => {
+    try {
+      const client = createPublicClient({
+        transport: http(rpcUrl, {
+          timeout: 5_000,
+          retryCount: 0,
+        }),
+      });
 
-    return {
-      address,
-      network,
-      status: "ready",
-      nativeEthBalance: formatDecimalString(formatEther(nativeWei), 4),
-      usdcBalance: formatDecimalString(
-        formatUnits(rawUsdc, net.usdcAsset.decimals),
-        2
-      ),
-      nativeWei: nativeWei.toString(),
-      usdcBaseUnits: rawUsdc.toString(),
-      fetchedAt: new Date().toISOString(),
-      error: null,
-    };
-  } catch (err) {
-    return {
-      address,
-      network,
-      status: "error",
-      nativeEthBalance: null,
-      usdcBalance: null,
-      fetchedAt: null,
-      error:
-        err instanceof Error
-          ? `Unichain RPC query unavailable: ${err.message}`
-          : "Unable to fetch Unichain balances from public RPC.",
-    };
-  }
+      const [nativeWei, rawUsdc] = await Promise.all([
+        client.getBalance({ address }),
+        client.readContract({
+          address: net.usdcAsset.identifier as `0x${string}`,
+          abi: erc20Abi,
+          functionName: "balanceOf",
+          args: [address],
+        }),
+      ]);
+
+      return {
+        address,
+        network,
+        status: "ready",
+        nativeEthBalance: formatDecimalString(formatEther(nativeWei), 4),
+        usdcBalance: formatDecimalString(
+          formatUnits(rawUsdc, net.usdcAsset.decimals),
+          2
+        ),
+        nativeWei: nativeWei.toString(),
+        usdcBaseUnits: rawUsdc.toString(),
+        fetchedAt: new Date().toISOString(),
+        error: null,
+      };
+    } catch (err) {
+      return {
+        address,
+        network,
+        status: "error",
+        nativeEthBalance: null,
+        usdcBalance: null,
+        fetchedAt: null,
+        error:
+          err instanceof Error
+            ? `Unichain RPC query unavailable: ${err.message}`
+            : "Unable to fetch Unichain balances from public RPC.",
+      };
+    }
+  })().finally(() => {
+    inflightUnichainInspections.delete(inflightKey);
+  });
+
+  inflightUnichainInspections.set(inflightKey, promise);
+  return promise;
 }

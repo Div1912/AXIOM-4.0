@@ -39,11 +39,8 @@ import { HederaMark, UnichainMark } from "@/components/icons/BrandMarks";
 import { EthMark, UsdcMark } from "@/components/icons/WalletMarks";
 import { WalletConnectionDialog } from "@/components/onboarding/WalletConnectionDialog";
 import { useWallets } from "@/components/providers/WalletProvider";
-import {
-  CompactEmptyState,
-  CompactErrorBanner,
-  CompactLoadingSkeleton,
-} from "@/components/ui/StatePanels";
+import { CompactEmptyState, CompactErrorBanner, CompactLoadingSkeleton } from "@/components/ui/StatePanels";
+import { TechnicalDisclosure } from "@/components/ui/TechnicalDisclosure";
 import { SECTION_TABS } from "@/lib/app-navigation";
 import { HEDERA_NETWORKS } from "@/lib/networks";
 import {
@@ -524,29 +521,11 @@ export function TreasuryManagementView({
         <div className="border-b border-white/10 pb-4">
           <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-end">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2 font-mono-tabular text-[11px]">
-                <span className="text-[#AFDDFF]">
-                  [ TREASURY // CAPITAL ]
-                </span>
-                <span className="text-white/30">·</span>
-                <span className="font-medium text-white">{effectiveWorkspace.name}</span>
-                <span
-                  className={`rounded-[3px] border px-1.5 py-0.5 text-[10px] ${
-                    model.isDemo
-                      ? "border-[var(--axiom-warn)]/40 bg-[var(--axiom-warn-dim)] text-[var(--axiom-warn)]"
-                      : "border-white/15 bg-black/50 text-[#AFDDFF]"
-                  }`}
-                >
-                  {model.isDemo
-                    ? "SIMULATION"
-                    : hederaNet.name.toUpperCase()}
-                </span>
-              </div>
-              <h1 className="mt-1 font-graphik text-2xl tracking-tight text-white sm:text-[28px]">
+              <h1 className="font-graphik text-2xl tracking-tight text-white sm:text-[28px]">
                 Treasury
               </h1>
-              <p className="mt-0.5 text-xs text-[var(--axiom-ink-secondary)]">
-                Manage capital across networks.
+              <p className="mt-1 text-sm text-[var(--axiom-ink-secondary)]">
+                Grouped network balances, wallet associations, scheduled obligations, and capital allocation.
               </p>
             </div>
 
@@ -670,15 +649,6 @@ export function TreasuryManagementView({
             />
           )}
 
-        {server.isGenuine && server.serverId && <MonitoringStatus workspaceId={server.serverId} />}
-        {server.isGenuine && server.serverId && <HederaDefiStatus workspaceId={server.serverId} />}
-        {server.isGenuine && server.serverId && (
-          <WorldModelPanel workspaceId={server.serverId} focus="treasury" compact />
-        )}
-        {server.isGenuine && server.serverId && (
-          <ExecutionLifecyclePanel workspaceId={server.serverId} focus="treasury" compact />
-        )}
-
         {/* 2. Compact Treasury Metrics Strip */}
         <section
           aria-label="Treasury metrics"
@@ -686,62 +656,64 @@ export function TreasuryManagementView({
             m.showInFlight ? "lg:grid-cols-4" : "lg:grid-cols-3"
           }`}
         >
-          <div className="rounded-[6px] border border-white/12 bg-[#0B0E11]/78 px-4 py-3 backdrop-blur-md">
-            <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
+          <div className="rounded-[8px] border border-white/12 bg-[#0B0E11]/78 px-4 py-3.5 backdrop-blur-md">
+            <div className="text-xs font-medium text-[var(--axiom-ink-secondary)]">
               Total Treasury Value
             </div>
-            <div className="mt-1 font-mono-tabular text-lg font-medium text-white">
+            <div className="mt-1.5 font-mono-tabular text-lg font-semibold text-white">
               {liveLoading
-                ? "Querying..."
+                ? "Updating..."
                 : m.totalTreasuryUsdMicro !== null
                   ? formatMicroUsd(m.totalTreasuryUsdMicro)
                   : "Unavailable"}
             </div>
-            <div className="mt-0.5 text-[11px] text-[var(--axiom-ink-secondary)]">
+            <div className="mt-0.5 text-xs text-[var(--axiom-ink-secondary)]">
               {m.totalValuationPartial
-                ? "Partial USD valuation (HBAR/ETH unpriced)"
+                ? "Partial USD valuation (HBAR/ETH listed separately)"
                 : "USD stablecoin reserves"}
             </div>
           </div>
 
-          <div className="rounded-[6px] border border-white/12 bg-[#0B0E11]/78 px-4 py-3 backdrop-blur-md">
-            <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
-              Available Capital (Hedera)
+          <div className="rounded-[8px] border border-white/12 bg-[#0B0E11]/78 px-4 py-3.5 backdrop-blur-md">
+            <div className="text-xs font-medium text-[var(--axiom-ink-secondary)]">
+              Available Settlement Balance
             </div>
-            <div className="mt-1 font-mono-tabular text-lg font-medium text-[#AFDDFF]">
+            <div className="mt-1.5 font-mono-tabular text-lg font-semibold text-[#AFDDFF]">
               {liveLoading
-                ? "Querying..."
+                ? "Updating..."
                 : m.availableCapitalUsdcMicro !== null
                   ? `${formatMicroUsd(m.availableCapitalUsdcMicro)} USDC`
                   : "Unavailable"}
             </div>
-            <div className="mt-0.5 text-[11px] text-[var(--axiom-ink-secondary)]">
-              Unreserved settlement liquidity (excludes Unichain)
+            <div className="mt-0.5 text-xs text-[var(--axiom-ink-secondary)]">
+              Unreserved Hedera liquidity (excludes Unichain)
             </div>
           </div>
 
-          <div className="rounded-[6px] border border-white/12 bg-[#0B0E11]/78 px-4 py-3 backdrop-blur-md">
-            <div className="flex items-center justify-between gap-2 font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
-              <span>Reserved Capital (Planning)</span>
-              <span>Committed: {formatMicroUsd(m.committedCapitalUsdcMicro)}</span>
+          <div className="rounded-[8px] border border-white/12 bg-[#0B0E11]/78 px-4 py-3.5 backdrop-blur-md">
+            <div className="flex items-center justify-between gap-2 text-xs text-[var(--axiom-ink-secondary)]">
+              <span className="font-medium">Reserved Capital</span>
+              <span className="font-mono-tabular text-[11px]">
+                Committed: {formatMicroUsd(m.committedCapitalUsdcMicro)}
+              </span>
             </div>
-            <div className="mt-1 font-mono-tabular text-lg font-medium text-white">
+            <div className="mt-1.5 font-mono-tabular text-lg font-semibold text-white">
               {formatMicroUsd(m.reservedCapitalUsdcMicro)} USDC
             </div>
-            <div className="mt-0.5 text-[11px] text-[var(--axiom-ink-secondary)]">
+            <div className="mt-0.5 text-xs text-[var(--axiom-ink-secondary)]">
               {m.reservationScopeNote}
             </div>
           </div>
 
           {m.showInFlight && (
-            <div className="rounded-[6px] border border-[var(--axiom-warn)]/35 bg-[#0B0E11]/78 px-4 py-3 backdrop-blur-md">
-              <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-warn)]">
+            <div className="rounded-[8px] border border-[var(--axiom-warn)]/35 bg-[#0B0E11]/78 px-4 py-3.5 backdrop-blur-md">
+              <div className="text-xs font-medium text-[var(--axiom-warn)]">
                 In-Flight Capital
               </div>
-              <div className="mt-1 font-mono-tabular text-lg font-medium text-white">
+              <div className="mt-1.5 font-mono-tabular text-lg font-semibold text-white">
                 {formatMicroUsd(m.inFlightCapitalUsdcMicro)} USDC
               </div>
-              <div className="mt-0.5 text-[11px] text-[var(--axiom-ink-secondary)]">
+              <div className="mt-0.5 text-xs text-[var(--axiom-ink-secondary)]">
                 Pending verification on destination network
               </div>
             </div>
@@ -1485,6 +1457,19 @@ export function TreasuryManagementView({
             ))}
           </div>
         </section>
+
+        {/* Progressive Disclosure: Network & Protocol Diagnostics */}
+        {server.isGenuine && server.serverId && (
+          <TechnicalDisclosure
+            title="Network & Protocol Diagnostics"
+            subtitle="Monitoring status, SaucerSwap pool reserves, World Model state, and execution engine"
+          >
+            <MonitoringStatus workspaceId={server.serverId} />
+            <HederaDefiStatus workspaceId={server.serverId} />
+            <WorldModelPanel workspaceId={server.serverId} focus="treasury" compact />
+            <ExecutionLifecyclePanel workspaceId={server.serverId} focus="treasury" compact />
+          </TechnicalDisclosure>
+        )}
       </div>
 
       {/* Existing Onboarding Wallet Connection Dialog Reused Directly */}

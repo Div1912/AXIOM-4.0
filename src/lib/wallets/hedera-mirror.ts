@@ -75,6 +75,9 @@ function formatTokenUnits(rawBalance: number, decimals: number): string {
   });
 }
 
+const inflightAccountInspections = new Map<string, Promise<HederaAccountInspection>>();
+const inflightTxFeeds = new Map<string, Promise<HederaTransactionFeed>>();
+
 export async function inspectHederaAccount(
   accountId: string,
   network: HederaEnvironment,
@@ -104,22 +107,27 @@ export async function inspectHederaAccount(
     };
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8500);
+  const base = (mirrorUrlOverride ?? netConfig.rpcOrMirrorUrl).replace(/\/$/, "");
+  const inflightKey = `${network}:${trimmed}:${base}`;
+  const existing = inflightAccountInspections.get(inflightKey);
+  if (existing) return existing;
 
-  try {
-    const base = (mirrorUrlOverride ?? netConfig.rpcOrMirrorUrl).replace(/\/$/, "");
-    const encodedAccount = encodeURIComponent(trimmed);
-    const usdcTokenId = netConfig.usdcAsset.identifier;
-    const reqInit = mirrorFetchInit(controller.signal, forceFresh);
-    const [accountRes, usdcTokenRes, tokensRes] = await Promise.all([
-      fetch(`${base}/api/v1/accounts/${encodedAccount}`, reqInit),
-      fetch(
-        `${base}/api/v1/accounts/${encodedAccount}/tokens?token.id=${encodeURIComponent(usdcTokenId)}`,
-        reqInit
-      ),
-      fetch(`${base}/api/v1/accounts/${encodedAccount}/tokens?limit=100`, reqInit),
-    ]);
+  const promise = (async (): Promise<HederaAccountInspection> => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 6_000);
+
+    try {
+      const encodedAccount = encodeURIComponent(trimmed);
+      const usdcTokenId = netConfig.usdcAsset.identifier;
+      const reqInit = mirrorFetchInit(controller.signal, forceFresh);
+      const [accountRes, usdcTokenRes, tokensRes] = await Promise.all([
+        fetch(`${base}/api/v1/accounts/${encodedAccount}`, reqInit),
+        fetch(
+          `${base}/api/v1/accounts/${encodedAccount}/tokens?token.id=${encodeURIComponent(usdcTokenId)}`,
+          reqInit
+        ),
+        fetch(`${base}/api/v1/accounts/${encodedAccount}/tokens?limit=100`, reqInit),
+      ]);
 
     if (accountRes.status === 404) {
       return {
@@ -245,9 +253,15 @@ export async function inspectHederaAccount(
           ? err.message
           : "Unable to query Hedera Mirror Node.",
     };
-  } finally {
-    clearTimeout(timeout);
-  }
+    } finally {
+      clearTimeout(timeout);
+    }
+  })().finally(() => {
+    inflightAccountInspections.delete(inflightKey);
+  });
+
+  inflightAccountInspections.set(inflightKey, promise);
+  return promise;
 }
 
 export interface MirrorTransactionSummary {
@@ -297,49 +311,60 @@ export async function fetchHederaAccountTransactions(
     return { status: "error", transactions: [], error: "Invalid Hedera Account ID." };
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 8500);
-  try {
-    const base = (mirrorUrlOverride ?? netConfig.rpcOrMirrorUrl).replace(/\/$/, "");
-    const res = await fetch(
-      `${base}/api/v1/transactions?account.id=${encodeURIComponent(
-        trimmed
-      )}&limit=${limit}&order=desc`,
-      mirrorFetchInit(controller.signal, true)
-    );
-    if (!res.ok) {
-      return {
-        status: res.status === 404 ? "unavailable" : "error",
-        transactions: [],
-        error: `Mirror Node returned HTTP ${res.status}`,
-      };
-    }
-    const json = (await res.json()) as MirrorTxResponse;
-    const txs: MirrorTransactionSummary[] = (json.transactions ?? [])
-      .filter((t) => Boolean(t.transaction_id))
-      .map((t) => {
-        const txId = t.transaction_id ?? "";
-        const feeTiny = typeof t.charged_tx_fee === "number" ? t.charged_tx_fee : 0;
+  const base = (mirrorUrlOverride ?? netConfig.rpcOrMirrorUrl).replace(/\/$/, "");
+  const inflightKey = `${network}:${trimmed}:${limit}:${base}`;
+  const existing = inflightTxFeeds.get(inflightKey);
+  if (existing) return existing;
+
+  const promise = (async (): Promise<HederaTransactionFeed> => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 6_000);
+    try {
+      const res = await fetch(
+        `${base}/api/v1/transactions?account.id=${encodeURIComponent(
+          trimmed
+        )}&limit=${limit}&order=desc`,
+        mirrorFetchInit(controller.signal, true)
+      );
+      if (!res.ok) {
         return {
-          transactionId: txId,
-          name: t.name ?? "TRANSACTION",
-          result: t.result ?? "UNKNOWN",
-          consensusTimestamp: t.consensus_timestamp ?? "",
-          timestampIso: mirrorTsToIso(t.consensus_timestamp),
-          chargedFeeHbar: `${formatTinybarsToHbar(feeTiny)} HBAR`,
-          entityId: t.entity_id ?? null,
-          explorerUrl: `${netConfig.explorerUrl}/transaction/${encodeURIComponent(txId)}`,
+          status: res.status === 404 ? "unavailable" : "error",
+          transactions: [],
+          error: `Mirror Node returned HTTP ${res.status}`,
         };
-      });
-    return { status: "ready", transactions: txs, error: null };
-  } catch (err) {
-    return {
-      status: "error",
-      transactions: [],
-      error:
-        err instanceof Error ? err.message : "Failed to load Hedera transactions.",
-    };
-  } finally {
-    clearTimeout(timeout);
-  }
+      }
+      const json = (await res.json()) as MirrorTxResponse;
+      const txs: MirrorTransactionSummary[] = (json.transactions ?? [])
+        .filter((t) => Boolean(t.transaction_id))
+        .map((t) => {
+          const txId = t.transaction_id ?? "";
+          const feeTiny = typeof t.charged_tx_fee === "number" ? t.charged_tx_fee : 0;
+          return {
+            transactionId: txId,
+            name: t.name ?? "TRANSACTION",
+            result: t.result ?? "UNKNOWN",
+            consensusTimestamp: t.consensus_timestamp ?? "",
+            timestampIso: mirrorTsToIso(t.consensus_timestamp),
+            chargedFeeHbar: `${formatTinybarsToHbar(feeTiny)} HBAR`,
+            entityId: t.entity_id ?? null,
+            explorerUrl: `${netConfig.explorerUrl}/transaction/${encodeURIComponent(txId)}`,
+          };
+        });
+      return { status: "ready", transactions: txs, error: null };
+    } catch (err) {
+      return {
+        status: "error",
+        transactions: [],
+        error:
+          err instanceof Error ? err.message : "Failed to load Hedera transactions.",
+      };
+    } finally {
+      clearTimeout(timeout);
+    }
+  })().finally(() => {
+    inflightTxFeeds.delete(inflightKey);
+  });
+
+  inflightTxFeeds.set(inflightKey, promise);
+  return promise;
 }

@@ -118,10 +118,10 @@ export function ApplicationShell({ children }: { children: ReactNode }) {
     return (
       <div className="relative flex min-h-screen items-center justify-center bg-transparent text-white">
         <OnboardingSnowBackdrop />
-        <div className="relative z-10 font-mono-tabular text-xs text-[#AFDDFF]/80">
+        <div className="relative z-10 font-manrope text-xs text-[#AFDDFF]/80">
           {workspace === null
-            ? "[ REDIRECTING_TO_ONBOARDING... ]"
-            : "[ INITIALIZING_WORKSPACE_SHELL... ]"}
+            ? "Redirecting to onboarding..."
+            : "Loading workspace..."}
         </div>
       </div>
     );
@@ -144,6 +144,7 @@ export function ApplicationShell({ children }: { children: ReactNode }) {
       <div className="relative z-10 flex min-w-0 flex-1 flex-col">
         <ApplicationHeader
           workspace={workspace}
+          workspaces={workspaces}
           sidebarCollapsed={sidebarCollapsed}
           onToggleSidebar={() => setSidebarPref(!sidebarCollapsed)}
           onOpenMobileNav={() => setMobileNavOpen(true)}
@@ -155,15 +156,15 @@ export function ApplicationShell({ children }: { children: ReactNode }) {
 
         {/* Clear Separation Banner for Demo Workspaces */}
         {workspace.mode === "demo" && (
-          <div className="border-b border-[var(--axiom-warn)]/30 bg-[#14120C]/80 px-4 py-1.5 backdrop-blur-md sm:px-6">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-              <span className="inline-flex items-center gap-1.5 font-mono-tabular text-[var(--axiom-warn)]">
-                <AlertTriangle className="h-3 w-3 shrink-0" />
-                SIMULATION WORKSPACE — Separated from live wallet settlement
+          <div className="border-b border-[var(--axiom-warn)]/25 bg-[#14120C]/80 px-4 py-1.5 backdrop-blur-md sm:px-6">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-manrope text-[var(--axiom-warn)]">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                Simulation workspace — separated from live wallet settlement
               </span>
               <Link
                 href="/app/onboarding?new=1"
-                className="font-manrope text-[#AFDDFF] hover:underline"
+                className="font-manrope font-medium text-[#AFDDFF] hover:underline"
               >
                 Create live workspace
               </Link>

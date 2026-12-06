@@ -424,7 +424,8 @@ export async function inspectErc8004Registries(input: {
 
   const client = createPublicClient({
     transport: http(rpcUrl, {
-      timeout: 8_000,
+      timeout: 5_000,
+      retryCount: 0,
       fetchOptions: { redirect: "manual" },
       onFetchResponse: async (res) => {
         if (res.status >= 300 && res.status < 400) {

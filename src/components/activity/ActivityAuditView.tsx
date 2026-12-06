@@ -27,11 +27,8 @@ import { WorldModelPanel } from "@/components/execution/WorldModelPanel";
 import { ExecutionLifecyclePanel } from "@/components/execution/ExecutionLifecyclePanel";
 import { IntelligenceDecisionPanel } from "@/components/intelligence/IntelligenceDecisionPanel";
 import { useWallets } from "@/components/providers/WalletProvider";
-import {
-  CompactEmptyState,
-  CompactErrorBanner,
-  CompactLoadingSkeleton,
-} from "@/components/ui/StatePanels";
+import { CompactEmptyState, CompactErrorBanner, CompactLoadingSkeleton } from "@/components/ui/StatePanels";
+import { TechnicalDisclosure } from "@/components/ui/TechnicalDisclosure";
 import { SECTION_TABS } from "@/lib/app-navigation";
 import {
   buildActivityAuditModel,
@@ -409,27 +406,11 @@ export function ActivityAuditView({
         <div className="border-b border-white/10 pb-4">
           <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-end">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2 font-mono-tabular text-[11px]">
-                <span className="text-[#AFDDFF]">
-                  [ ACTIVITY // AUDIT TRAIL ]
-                </span>
-                <span className="text-white/30">·</span>
-                <span className="font-medium text-white">{effectiveWorkspace.name}</span>
-                <span
-                  className={`rounded-[3px] border px-1.5 py-0.5 text-[10px] ${
-                    model.isDemo
-                      ? "border-[var(--axiom-warn)]/40 bg-[var(--axiom-warn-dim)] text-[var(--axiom-warn)]"
-                      : "border-white/15 bg-black/50 text-[#AFDDFF]"
-                  }`}
-                >
-                  {model.isDemo ? "SIMULATION" : hederaNet.name.toUpperCase()}
-                </span>
-              </div>
-              <h1 className="mt-1 font-graphik text-2xl tracking-tight text-white sm:text-[28px]">
-                Activity
+              <h1 className="font-graphik text-2xl tracking-tight text-white sm:text-[28px]">
+                Activity &amp; Audit Trail
               </h1>
-              <p className="mt-0.5 text-xs text-[var(--axiom-ink-secondary)]">
-                Track every financial decision.
+              <p className="mt-1 text-sm text-[var(--axiom-ink-secondary)]">
+                Human-readable financial timeline, transaction receipts, and verifiable HCS audit records.
               </p>
             </div>
 
@@ -516,17 +497,8 @@ export function ActivityAuditView({
             />
           )}
 
-        {server.isGenuine && server.serverId && (
+        {server.isGenuine && server.serverId && activeTab === "audit" && (
           <HcsAuditAnchorBar workspaceId={server.serverId} auditRecords={server.activity?.auditRecords} />
-        )}
-        {server.isGenuine && server.serverId && (
-          <WorldModelPanel workspaceId={server.serverId} focus="activity" />
-        )}
-        {server.isGenuine && server.serverId && (
-          <IntelligenceDecisionPanel workspaceId={server.serverId} focus="activity" />
-        )}
-        {server.isGenuine && server.serverId && (
-          <ExecutionLifecyclePanel workspaceId={server.serverId} focus="activity" compact />
         )}
 
         {actionError && (
@@ -1357,21 +1329,35 @@ export function ActivityAuditView({
         {/* Contextual Quick Navigation */}
         <section
           aria-label="Activity contextual actions"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-white/12 bg-[#0B0E11]/78 px-4 py-3 text-xs backdrop-blur-md"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-white/12 bg-[#0B0E11]/78 px-4 py-3 text-xs backdrop-blur-md"
         >
           <span className="text-[var(--axiom-ink-secondary)]">
-            HCS consensus logging, regret calibration, and execution signing remain offline until Phase 04+.
+            Every decision, transaction reference, and HCS anchor record is scoped to {effectiveWorkspace.name}.
           </span>
           <div className="flex flex-wrap items-center gap-2">
             <Link
               href="/app/activity/execution"
-              className="inline-flex items-center gap-1 rounded-[4px] bg-[#AFDDFF] px-3 py-1.5 font-manrope font-medium text-black hover:bg-[#c8e8ff]"
+              className="inline-flex items-center gap-1 rounded-[5px] bg-[#AFDDFF] px-3 py-1.5 font-manrope font-medium text-black hover:bg-[#c8e8ff]"
             >
               Execution Monitor
               <ArrowRight className="h-3.5 w-3.5" />
             </Link>
           </div>
         </section>
+
+        {server.isGenuine && server.serverId && (
+          <TechnicalDisclosure
+            title="Advanced Technical Details"
+            subtitle="HCS anchoring controls, World Model state, counterfactual decision logs, and execution graph"
+          >
+            {activeTab !== "audit" && (
+              <HcsAuditAnchorBar workspaceId={server.serverId} auditRecords={server.activity?.auditRecords} />
+            )}
+            <WorldModelPanel workspaceId={server.serverId} focus="activity" />
+            <IntelligenceDecisionPanel workspaceId={server.serverId} focus="activity" />
+            <ExecutionLifecyclePanel workspaceId={server.serverId} focus="activity" compact />
+          </TechnicalDisclosure>
+        )}
       </div>
     </PageContainer>
   );

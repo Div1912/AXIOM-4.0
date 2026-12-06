@@ -22,7 +22,10 @@ import type {
 
 const ZERO = BigInt(0);
 
-export type AgentBackendAvailability = "backend_unavailable" | "simulated_preview";
+export type AgentBackendAvailability =
+  | "backend_unavailable"
+  | "simulated_preview"
+  | "live_ready";
 
 export type LifecycleStageId =
   | "anticipate"
@@ -254,6 +257,7 @@ export function buildIntelligenceWorkspaceModel(params: {
   selectedObjectiveId: string | null;
   storedObjectives?: StoredFinancialObjective[];
   trustRevokedIdentities?: string[];
+  serverReady?: boolean;
 }): IntelligenceWorkspaceModel {
   const {
     workspace,
@@ -263,6 +267,7 @@ export function buildIntelligenceWorkspaceModel(params: {
     selectedObjectiveId,
     storedObjectives = [],
     trustRevokedIdentities = [],
+    serverReady = false,
   } = params;
 
   const isX402Revoked = trustRevokedIdentities.some(
@@ -776,12 +781,16 @@ export function buildIntelligenceWorkspaceModel(params: {
       objectiveId: selectedObjective?.id ?? null,
       timestampIso: workspace.updatedAt,
       content: `${
-        selectedObjective
-          ? `Objective "${selectedObjective.name}" is saved and waiting on the backend reasoning service. `
-          : "Autonomous agent reasoning backend is not yet connected. Create a financial objective to queue it for future investigation. "
+        serverReady
+          ? selectedObjective
+            ? `Intelligence Engine is ready for "${selectedObjective.name}". Run analysis or ask a question about strategies, risks, or execution.`
+            : "Intelligence Engine is ready. Create a financial objective or describe your liquidity goal below to begin."
+          : selectedObjective
+            ? `Objective "${selectedObjective.name}" is saved and waiting on the backend reasoning service. `
+            : "Autonomous agent reasoning backend is not yet connected. Create a financial objective to queue it for future investigation. "
       }${
         wallets.hedera.connected
-          ? `Read-only wallet session (${wallets.hedera.accountId}) grants zero execution authority.`
+          ? ` Read-only wallet session (${wallets.hedera.accountId}) grants zero execution authority.`
           : ""
       }`,
       action: { label: "New Objective", href: "/app/intelligence/objectives/new" },
@@ -814,7 +823,7 @@ export function buildIntelligenceWorkspaceModel(params: {
 
   return {
     isDemo: false,
-    agentAvailability: "backend_unavailable",
+    agentAvailability: serverReady ? "live_ready" : "backend_unavailable",
     hederaStatus,
     unichainStatus,
     availableSettlementUsdcMicro: availHederaMicro,

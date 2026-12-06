@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import * as Tooltip from "@radix-ui/react-tooltip";
 import { Check, ChevronsUpDown, Plus, SlidersHorizontal } from "lucide-react";
 import { HederaMark } from "@/components/icons/BrandMarks";
 import { ShellPopover } from "@/components/app-shell/ShellPopover";
@@ -13,18 +12,17 @@ import type { TreasuryWorkspace } from "@/types/onboarding";
 interface WorkspaceSelectorProps {
   workspace: TreasuryWorkspace;
   workspaces: TreasuryWorkspace[];
-  collapsed?: boolean;
+  compact?: boolean;
   onNavigate?: () => void;
 }
 
 export function WorkspaceSelector({
   workspace,
   workspaces,
-  collapsed = false,
+  compact = false,
   onNavigate,
 }: WorkspaceSelectorProps) {
   const [open, setOpen] = useState(false);
-  const net = HEDERA_NETWORKS[workspace.environment];
   const isDemo = workspace.mode === "demo";
 
   const triggerButton = (props: {
@@ -33,96 +31,57 @@ export function WorkspaceSelector({
     "aria-controls": string;
     "aria-haspopup": "dialog";
     onClick: () => void;
-  }) => {
-    const button = (
-      <button
-        type="button"
-        {...props}
-        aria-label={`Workspace: ${workspace.name}`}
-        className={`flex w-full items-center rounded-[5px] border border-white/12 bg-black/50 text-left transition-colors hover:border-[#AFDDFF]/55 hover:bg-white/[0.04] ${
-          collapsed ? "justify-center px-2 py-2.5" : "justify-between gap-2.5 px-2.5 py-2"
+  }) => (
+    <button
+      type="button"
+      {...props}
+      aria-label={`Switch workspace (${workspace.name})`}
+      className={`inline-flex items-center gap-2 rounded-[6px] border border-white/12 bg-white/[0.03] text-left transition-colors hover:border-[#AFDDFF]/45 hover:bg-white/[0.06] ${
+        compact ? "h-9 px-2.5" : "h-9 max-w-[230px] px-2.5"
+      }`}
+    >
+      <span
+        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[4px] ${
+          isDemo
+            ? "bg-[var(--axiom-warn-dim)] text-[var(--axiom-warn)]"
+            : "bg-[#AFDDFF]/12 text-[#AFDDFF]"
         }`}
       >
-        <div className="flex min-w-0 items-center gap-2.5">
-          <span
-            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-[4px] border ${
-              isDemo
-                ? "border-[var(--axiom-warn)]/45 bg-[var(--axiom-warn-dim)] text-[var(--axiom-warn)]"
-                : "border-[#AFDDFF]/40 bg-[#AFDDFF]/10 text-[#AFDDFF]"
-            }`}
-          >
-            <HederaMark className="h-4 w-4" />
-          </span>
-
-          {!collapsed && (
-            <div className="min-w-0">
-              <div className="truncate font-display text-xs font-semibold text-white">
-                {workspace.name}
-              </div>
-              <div className="flex items-center gap-1.5 font-mono-tabular text-[10px] text-[var(--axiom-ink-secondary)]">
-                <span>Hedera</span>
-                <span>·</span>
-                <span className={isDemo ? "text-[var(--axiom-warn)]" : "text-[#AFDDFF]"}>
-                  {isDemo ? "Demo" : net.environment === "mainnet" ? "Mainnet" : "Testnet"}
-                </span>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {!collapsed && (
-          <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-white/45" />
-        )}
-      </button>
-    );
-
-    if (!collapsed) return button;
-
-    return (
-      <Tooltip.Root>
-        <Tooltip.Trigger asChild>{button}</Tooltip.Trigger>
-        <Tooltip.Portal>
-          <Tooltip.Content
-            side="right"
-            sideOffset={8}
-            className="z-50 rounded-[4px] border border-white/15 bg-[#090C0F] px-2.5 py-1.5 font-manrope text-xs text-white shadow-xl"
-          >
-            <div className="font-medium">{workspace.name}</div>
-            <div className="font-mono-tabular text-[10px] text-[#AFDDFF]">
-              Hedera · {isDemo ? "Simulated Demo" : net.name}
-            </div>
-          </Tooltip.Content>
-        </Tooltip.Portal>
-      </Tooltip.Root>
-    );
-  };
+        <HederaMark className="h-3.5 w-3.5" />
+      </span>
+      <span className="max-w-[130px] truncate font-manrope text-xs font-medium text-white sm:max-w-[165px]">
+        {workspace.name}
+      </span>
+      <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-white/45" />
+    </button>
+  );
 
   return (
     <ShellPopover
       open={open}
       onOpenChange={setOpen}
       align="left"
-      widthClass="w-[264px]"
-      label="Treasury workspace selector"
+      widthClass="w-[272px]"
+      label="Treasury workspace switcher"
       trigger={triggerButton}
     >
       <div className="space-y-2.5">
         <div className="flex items-center justify-between border-b border-white/10 pb-2">
-          <span className="font-mono-tabular text-[10px] tracking-wider text-[var(--axiom-ink-secondary)]">
-            TREASURY WORKSPACE
+          <span className="font-manrope text-xs font-medium text-white/80">
+            Workspaces
           </span>
           <span
-            className={`rounded-[3px] px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium ${
+            className={`rounded-[4px] px-2 py-0.5 font-manrope text-[11px] font-medium ${
               isDemo
                 ? "bg-[var(--axiom-warn-dim)] text-[var(--axiom-warn)]"
                 : "bg-[var(--axiom-accent-dim)] text-[var(--axiom-accent)]"
             }`}
           >
-            {isDemo ? "DEMO" : "ACTIVE"}
+            {isDemo ? "Simulation" : "Live"}
           </span>
         </div>
 
-        <div className="space-y-1">
+        <div className="max-h-60 space-y-1 overflow-y-auto">
           {workspaces.map((item) => {
             const isActive = item.id === workspace.id;
             const itemNet = HEDERA_NETWORKS[item.environment];
@@ -136,19 +95,20 @@ export function WorkspaceSelector({
                   }
                   setOpen(false);
                 }}
-                className={`flex w-full items-center justify-between gap-2 rounded-[4px] border px-2.5 py-2 text-left transition-colors ${
+                className={`flex w-full items-center justify-between gap-2 rounded-[5px] border px-2.5 py-2 text-left transition-colors ${
                   isActive
                     ? "border-[#AFDDFF]/45 bg-[#AFDDFF]/10"
-                    : "border-white/10 bg-black/40 hover:border-white/25"
+                    : "border-transparent bg-white/[0.02] hover:border-white/15 hover:bg-white/[0.04]"
                 }`}
               >
                 <div className="min-w-0">
-                  <div className="truncate font-display text-xs font-semibold text-white">
+                  <div className="truncate font-manrope text-xs font-medium text-white">
                     {item.name}
                   </div>
-                  <div className="font-mono-tabular text-[10px] text-[var(--axiom-ink-secondary)]">
-                    {item.settlementAccountId} ·{" "}
-                    {item.mode === "demo" ? "Simulation" : itemNet.name}
+                  <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--axiom-ink-secondary)]">
+                    <span className="font-mono-tabular">{item.settlementAccountId}</span>
+                    <span>·</span>
+                    <span>{item.mode === "demo" ? "Simulation" : itemNet.shortName}</span>
                   </div>
                 </div>
                 {isActive && <Check className="h-3.5 w-3.5 shrink-0 text-[#AFDDFF]" />}
@@ -164,10 +124,10 @@ export function WorkspaceSelector({
               setOpen(false);
               onNavigate?.();
             }}
-            className="flex items-center gap-2 rounded-[4px] px-2.5 py-1.5 font-manrope text-xs text-white/85 transition-colors hover:bg-white/[0.06] hover:text-[#AFDDFF]"
+            className="flex items-center gap-2 rounded-[5px] px-2.5 py-1.5 font-manrope text-xs text-white/85 transition-colors hover:bg-white/[0.06] hover:text-[#AFDDFF]"
           >
             <SlidersHorizontal className="h-3.5 w-3.5 text-[#AFDDFF]" />
-            Manage Configuration
+            Workspace Settings
           </Link>
           <Link
             href="/app/onboarding?new=1"
@@ -175,10 +135,10 @@ export function WorkspaceSelector({
               setOpen(false);
               onNavigate?.();
             }}
-            className="flex items-center gap-2 rounded-[4px] px-2.5 py-1.5 font-manrope text-xs text-white/85 transition-colors hover:bg-white/[0.06] hover:text-[#AFDDFF]"
+            className="flex items-center gap-2 rounded-[5px] px-2.5 py-1.5 font-manrope text-xs text-white/85 transition-colors hover:bg-white/[0.06] hover:text-[#AFDDFF]"
           >
             <Plus className="h-3.5 w-3.5 text-[#AFDDFF]" />
-            New Workspace via Onboarding
+            New Workspace
           </Link>
         </div>
       </div>

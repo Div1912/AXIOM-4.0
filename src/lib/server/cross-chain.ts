@@ -253,11 +253,11 @@ function resolveMainnetRpcUrls(options?: CrossChainOptions) {
 }
 
 function unichainPublicClient(rpcUrl: string) {
-  return createPublicClient({ transport: http(rpcUrl, { timeout: 10_000 }) });
+  return createPublicClient({ transport: http(rpcUrl, { timeout: 6_000, retryCount: 0 }) });
 }
 
 function hederaMainnetRpcClient(rpcUrl: string) {
-  return createPublicClient({ transport: http(rpcUrl, { timeout: 10_000 }) });
+  return createPublicClient({ transport: http(rpcUrl, { timeout: 6_000, retryCount: 0 }) });
 }
 
 function expectedHederaPeerBytes32(): `0x${string}` {

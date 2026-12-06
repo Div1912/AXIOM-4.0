@@ -136,8 +136,8 @@ function createEnsPublicClient(rpcUrl: string): EnsClient {
   return createPublicClient({
     chain: mainnet,
     transport: http(rpcUrl, {
-      timeout: 8000,
-      retryCount: 1,
+      timeout: 5_000,
+      retryCount: 0,
       fetchOptions: { redirect: "manual" },
       onFetchResponse: async (res) => {
         if (res.status >= 300 && res.status < 400) {

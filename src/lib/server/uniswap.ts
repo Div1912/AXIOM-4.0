@@ -49,8 +49,8 @@ const BPS = BigInt(10_000);
 const FEE_DENOM = BigInt(1_000_000);
 const Q192 = BigInt(1) << BigInt(192);
 const ZERO_ADDRESS: Address = "0x0000000000000000000000000000000000000000";
-const RPC_TIMEOUT_MS = 15_000;
-const TRADING_API_TIMEOUT_MS = 5_000;
+const RPC_TIMEOUT_MS = 8_000;
+const TRADING_API_TIMEOUT_MS = 4_000;
 
 export const UNICHAIN_FEE_TIERS = [100, 500, 3000] as const;
 export const UNICHAIN_QUOTE_TTL_MS = 60_000;
@@ -679,7 +679,11 @@ interface TradingApiQuoteOutcome {
 }
 
 async function fetchBoundedJson(url: URL, init: RequestInit, maxBytes: number): Promise<unknown> {
-  const res = await fetch(url, { ...init, redirect: "manual" });
+  const res = await fetch(url, {
+    ...init,
+    redirect: "manual",
+    signal: init.signal ?? AbortSignal.timeout(TRADING_API_TIMEOUT_MS),
+  });
   if (res.status >= 300 && res.status < 400) {
     await res.body?.cancel().catch(() => {});
     throw new StoreError("forbidden", "HTTP redirects from external Uniswap API endpoints are blocked by SSRF policy.");

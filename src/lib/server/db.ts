@@ -54,8 +54,16 @@ export function requireUuid(value: string, label = "workspace"): string {
 
 /** TLS always verifies chain and hostname; Supabase needs its private root CA in DATABASE_CA_CERT. */
 export function createPool(connectionString: string, ca: string | undefined, max: number) {
-  const pool = new Pool({ connectionString, ssl: { ca, rejectUnauthorized: true }, max, connectionTimeoutMillis: 5000,
-    query_timeout: 15000, idleTimeoutMillis: 10000 });
+  const pool = new Pool({
+    connectionString,
+    ssl: { ca, rejectUnauthorized: true },
+    max,
+    connectionTimeoutMillis: 15_000,
+    query_timeout: 15_000,
+    idleTimeoutMillis: 30_000,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
+  });
   pool.on("error", (err) => console.error(`[db] idle connection error: ${(err as { code?: string }).code ?? err.name}`));
   return pool;
 }
@@ -63,10 +71,15 @@ export function createPool(connectionString: string, ca: string | undefined, max
 let pool: Pool | undefined;
 export const POOL_TIMEOUT = /timeout exceeded when trying to connect/;
 
+function resolveRuntimePoolMax(): number {
+  const raw = Number.parseInt(process.env.DATABASE_POOL_MAX ?? "", 10);
+  return Number.isFinite(raw) ? Math.min(Math.max(raw, 3), 20) : 6;
+}
+
 /** Restricted runtime role only; null when DATABASE_URL is not configured. Credentials never reach the client. */
 export function getDb(): Database | null {
   const { url, caCert } = readServerConfig().database;
-  return url ? (pool ??= createPool(url, caCert, 3)) : null;
+  return url ? (pool ??= createPool(url, caCert, resolveRuntimePoolMax())) : null;
 }
 
 /** Runs fn in one transaction as userId. RLS reads axiom.user_id, which is transaction-local and pooler safe. */

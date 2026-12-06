@@ -35,31 +35,53 @@ export const evmAddress = (entityId: string) => `0x${TokenId.fromString(entityId
 /** SDK form 0.0.x@seconds.nanos to Mirror Node form 0.0.x-seconds-nanos. */
 export const mirrorTransactionId = (id: string) => id.replace("@", "-").replace(/\.(\d+)$/, "-$1");
 
+const inflightMirrorReads = new Map<string, Promise<unknown>>();
+
 /** Mirror Node JSON with every integer kept as an exact decimal string (amounts can exceed 2^53). */
 export async function mirror<T = Json>(net: HederaNet, path: string, init?: RequestInit): Promise<T | null> {
-  const res = await fetch(`${mirrorBase(net)}${path}`, {
-    cache: init?.cache ?? "no-store",
-    ...init,
-    headers: {
-      accept: "application/json",
-      "content-type": "application/json",
-      "cache-control": "no-cache, no-store, max-age=0",
-      pragma: "no-cache",
-      ...(init?.headers ?? {}),
-    },
-    signal: AbortSignal.timeout(8_000),
-  }).catch(() => null);
-  if (!res) throw new StoreError("unavailable", "Hedera Mirror Node is unreachable.");
-  if (res.status === 404) return null;
-  const text = await res.text();
-  const exact = (_k: string, v: unknown, ctx?: { source?: string }) => (typeof v === "number" && Number.isInteger(v) && ctx?.source ? ctx.source : v);
-  const body = JSON.parse(text, exact as (k: string, v: unknown) => unknown) as T & { _status?: { messages?: { message?: string; detail?: string }[] } };
-  if (res.status === 400 && path.startsWith("/api/v1/contracts/call")) {
-    const m = body._status?.messages?.[0];
-    throw new StoreError("invalid", `Contract call reverted: ${(m?.detail || m?.message || "unknown reason").slice(0, 160)}`);
+  const base = mirrorBase(net);
+  const method = (init?.method ?? "GET").toUpperCase();
+  const isReadOnlyCoalesce =
+    (method === "GET" || (method === "POST" && path.startsWith("/api/v1/contracts/call"))) && !init?.signal;
+  const bodyKey = typeof init?.body === "string" ? init.body : "";
+  const inflightKey = isReadOnlyCoalesce ? `${base}${path}:${method}:${bodyKey}` : null;
+  if (inflightKey) {
+    const existing = inflightMirrorReads.get(inflightKey) as Promise<T | null> | undefined;
+    if (existing) return existing;
   }
-  if (!res.ok) throw new StoreError("unavailable", `Hedera Mirror Node returned HTTP ${res.status}.`);
-  return body;
+
+  const run = async (): Promise<T | null> => {
+    const res = await fetch(`${base}${path}`, {
+      cache: init?.cache ?? "no-store",
+      ...init,
+      headers: {
+        accept: "application/json",
+        "content-type": "application/json",
+        "cache-control": "no-cache, no-store, max-age=0",
+        pragma: "no-cache",
+        ...(init?.headers ?? {}),
+      },
+      signal: init?.signal ?? AbortSignal.timeout(9_000),
+    }).catch(() => null);
+    if (!res) throw new StoreError("unavailable", "Hedera Mirror Node is unreachable.");
+    if (res.status === 404) return null;
+    const text = await res.text();
+    const exact = (_k: string, v: unknown, ctx?: { source?: string }) => (typeof v === "number" && Number.isInteger(v) && ctx?.source ? ctx.source : v);
+    const body = JSON.parse(text, exact as (k: string, v: unknown) => unknown) as T & { _status?: { messages?: { message?: string; detail?: string }[] } };
+    if (res.status === 400 && path.startsWith("/api/v1/contracts/call")) {
+      const m = body._status?.messages?.[0];
+      throw new StoreError("invalid", `Contract call reverted: ${(m?.detail || m?.message || "unknown reason").slice(0, 160)}`);
+    }
+    if (!res.ok) throw new StoreError("unavailable", `Hedera Mirror Node returned HTTP ${res.status}.`);
+    return body;
+  };
+
+  if (!inflightKey) return run();
+  const promise = run().finally(() => {
+    inflightMirrorReads.delete(inflightKey);
+  });
+  inflightMirrorReads.set(inflightKey, promise);
+  return promise;
 }
 
 /** Read-only EVM call (or gas estimate / simulation) through the Mirror Node; never a transaction. */

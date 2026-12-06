@@ -1289,7 +1289,6 @@ export async function claimEligiblePlanOperations(
     const explicitAuthIds = opAuthRefRows
       .map((r) => r.authorization_id)
       .filter((id): id is string => typeof id === "string" && id.length > 0);
-    const hasNullAuthOp = opAuthRefRows.some((r) => !r.authorization_id);
 
     if (explicitAuthIds.length > 0) {
       const { rows: authRows } = await tx.query<{

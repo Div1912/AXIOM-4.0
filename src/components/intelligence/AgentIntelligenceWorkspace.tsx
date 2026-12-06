@@ -1,8 +1,5 @@
 "use client";
 
-import { HederaDefiStatus } from "@/components/execution/SwapPanel";
-import { WorldModelPanel } from "@/components/execution/WorldModelPanel";
-import { MonitoringStatus } from "@/components/monitoring/MonitoringStatus";
 import {
   useCallback,
   useEffect,
@@ -13,13 +10,15 @@ import {
   type FormEvent,
 } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import * as Tabs from "@radix-ui/react-tabs";
 import {
   AlertTriangle,
   ArrowRight,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Circle,
   Cpu,
   FileSearch,
   History,
@@ -32,25 +31,44 @@ import {
   Send,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   X,
+  XCircle,
 } from "lucide-react";
 import { PageContainer } from "@/components/app-shell/PageScaffold";
+import { ExecutionLifecyclePanel } from "@/components/execution/ExecutionLifecyclePanel";
+import { HederaDefiStatus, SwapPanel } from "@/components/execution/SwapPanel";
+import { WorldModelPanel } from "@/components/execution/WorldModelPanel";
+import { AgentRunPanel } from "@/components/intelligence/AgentRunPanel";
+import { IntelligenceDecisionPanel } from "@/components/intelligence/IntelligenceDecisionPanel";
+import { MonitoringStatus } from "@/components/monitoring/MonitoringStatus";
 import { useWallets } from "@/components/providers/WalletProvider";
+import { CompactErrorBanner, CompactLoadingSkeleton } from "@/components/ui/StatePanels";
+import {
+  formatFriendlyErrorMessage,
+  StatusPill,
+  TechnicalDisclosure,
+  toApproachableModuleName,
+} from "@/components/ui/TechnicalDisclosure";
 import { SECTION_TABS } from "@/lib/app-navigation";
+import { INTELLIGENCE_MODULES } from "@/lib/axiom-data";
 import {
   buildDemoObjectiveReply,
   buildIntelligenceWorkspaceModel,
   DEMO_PROMPT_SUGGESTIONS,
   type AgentMessage,
-  type TimelineNodeStatus,
 } from "@/lib/intelligence-workspace";
-import { HEDERA_NETWORKS } from "@/lib/networks";
 import {
+  assetDecimals,
+  computeDeadlineIsoFromPreset,
+  decimalToBaseUnits,
+  extractObjectiveFromPrompt,
   getAllObjectivesSnapshot,
   subscribeObjectivesStore,
   type StoredFinancialObjective,
 } from "@/lib/objectives";
 import {
+  formatIntegerTokenUnits,
   formatMicroUsd,
   formatObjectiveAmount,
   formatObjectiveDeadline,
@@ -62,45 +80,132 @@ import {
   subscribeTrustStore,
   type StoredTrustProvider,
 } from "@/lib/trust-center";
-import { CompactErrorBanner, CompactLoadingSkeleton } from "@/components/ui/StatePanels";
+import { useAgentRun } from "@/lib/use-agent-run";
 import { useServerTreasury } from "@/lib/use-server-treasury";
-import { AgentRunPanel } from "@/components/intelligence/AgentRunPanel";
-import { ExecutionLifecyclePanel } from "@/components/execution/ExecutionLifecyclePanel";
-import { IntelligenceDecisionPanel } from "@/components/intelligence/IntelligenceDecisionPanel";
-import { evaluateWorkspaceObjectiveIntelligence } from "@/lib/workspace-api";
+import {
+  createWorkspaceObjective,
+  evaluateWorkspaceObjectiveIntelligence,
+  fetchWorkspaceDecisions,
+} from "@/lib/workspace-api";
 import {
   getActiveWorkspaceSnapshot,
   subscribeWorkspaceStore,
 } from "@/lib/workspace-storage";
+import type { FinancialDecisionRecord } from "@/types/intelligence";
 import type { TreasuryWorkspace } from "@/types/onboarding";
 
 const ZERO = BigInt(0);
 const EMPTY_OBJECTIVES: StoredFinancialObjective[] = [];
 const EMPTY_PROVIDERS: StoredTrustProvider[] = [];
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-const TIMELINE_DOT: Record<TimelineNodeStatus, string> = {
-  completed: "border-[var(--axiom-accent)] bg-[var(--axiom-accent)]",
-  active: "border-[#AFDDFF] bg-[#AFDDFF]",
-  pending: "border-white/30 bg-transparent",
-  blocked: "border-[var(--axiom-warn)] bg-[var(--axiom-warn)]/40",
-  failed: "border-[var(--axiom-danger)] bg-[var(--axiom-danger)]",
-};
+interface HealthSummary {
+  reachable: boolean;
+  agentProviderStatus: string | null;
+  worldModelStatus: string | null;
+  databaseStatus: string | null;
+}
 
-const STANDBY_STAGES = [
-  "Anticipate",
-  "Investigate",
-  "Construct",
-  "Challenge",
-  "Verify",
-  "Execute",
-  "Recover",
-  "Evaluate",
-];
+const ANALYSIS_STEPS = [
+  { id: "understand", label: "Understanding your objective" },
+  { id: "liquidity", label: "Reviewing available liquidity" },
+  { id: "strategies", label: "Evaluating funding strategies" },
+  { id: "risk_evidence", label: "Assessing risk & evidence" },
+  { id: "verify", label: "Verifying recommended decision" },
+] as const;
+
+function fmtBaseUsdc(units: string | null | undefined): string {
+  if (units === null || units === undefined) return "Unavailable";
+  if (!/^-?\d+$/.test(units)) return units;
+  const neg = units.startsWith("-");
+  const abs = BigInt(neg ? units.slice(1) : units);
+  return `${neg ? "-" : ""}${formatIntegerTokenUnits(abs, 6, 2)} USDC`;
+}
+
+function explainEvsiDecision(decision: string): string {
+  switch (decision) {
+    case "acquire_x402":
+      return "Purchased — expected savings exceeded probe cost";
+    case "use_free_source":
+      return "Skipped paid probe — free on-chain data is sufficient";
+    case "skip_negative_net_value":
+      return "Skipped — probe cost exceeds expected benefit";
+    case "skip_over_budget":
+      return "Skipped — exceeds workspace intelligence budget";
+    case "skip_past_deadline":
+      return "Skipped — insufficient time remaining before deadline";
+    case "skip_redundant_overlap":
+      return "Skipped — redundant with already-verified evidence";
+    case "skip_no_decision_impact":
+      return "Skipped — would not change the recommended strategy";
+    default:
+      return "Skipped — insufficient data to justify acquisition cost";
+  }
+}
+
+function formatLiveDecisionReply(
+  question: string,
+  decision: FinancialDecisionRecord
+): string {
+  const q = question.toLowerCase();
+  const chosen = decision.searchResult.candidates.find(
+    (c) => c.strategyId === decision.selectedStrategyId
+  );
+
+  if (q.includes("missing") || q.includes("information") || q.includes("evsi") || q.includes("worth")) {
+    const portfolio = decision.evidencePortfolio;
+    const gaps = portfolio?.gaps.length ?? 0;
+    const evals = portfolio?.evaluations ?? [];
+    if (gaps === 0 && evals.length === 0) {
+      return `No blocking information gaps were detected. ${decision.selectedTradeoffReason}`;
+    }
+    const top = evals[0];
+    return top
+      ? `Found ${gaps} information gap(s). Top evaluation (${top.providerEns ?? "on-chain source"}): ${explainEvsiDecision(top.decision)}. ${top.reason}`
+      : `Found ${gaps} information gap(s). ${portfolio?.stoppedReason ?? decision.selectedTradeoffReason}`;
+  }
+
+  if (q.includes("delay") || q.includes("recover") || q.includes("fail") || q.includes("risk")) {
+    const sims = decision.simulations;
+    if (sims.length === 0) {
+      return `Risk check: ${decision.selectedTradeoffReason}`;
+    }
+    const primarySim =
+      sims.find((s) => s.strategyId === decision.selectedStrategyId) ?? sims[0];
+    const failed = primarySim.scenarios.filter((s) => !s.feasibleUnderScenario);
+    const recoveryNote = decision.recoveryPlan
+      ? ` Recovery plan (${decision.recoveryPlan.recoveryMode}) tracks verified destination funds without duplicating transfers.`
+      : " If a transfer stalls, AXIOM isolates unsettled funds and recomputes the remaining shortfall.";
+    return `${
+      primarySim.robustFeasible
+        ? "Passed all 7 stress scenarios."
+        : `${failed.length} of 7 stress scenarios exceed safety bounds (worst-case shortfall: ${fmtBaseUsdc(primarySim.worstCaseShortfallUsdc)}).`
+    }${recoveryNote}`;
+  }
+
+  if (q.includes("constraint") || q.includes("prevent") || q.includes("eligib")) {
+    const failedChecks =
+      decision.debateAndProof.primaryVerification?.failedConstraints ?? [];
+    if (failedChecks.length > 0) {
+      return `Execution is currently held by ${failedChecks.length} policy/verification check(s): ${failedChecks.join("; ")}.`;
+    }
+    return decision.executionEligible
+      ? "All policy guardrails and independent verification checks passed. Explicit operator/wallet approval is still required before any transaction executes."
+      : `Execution is withheld: ${decision.selectedTradeoffReason}`;
+  }
+
+  return chosen
+    ? `Recommended strategy: ${chosen.label}. Expected settlement ${fmtBaseUsdc(chosen.estimatedSettlement)} at est. cost ${fmtBaseUsdc(chosen.estimatedCostUsdc)} (~${chosen.conservativeDurationSeconds}s). ${decision.selectedTradeoffReason}`
+    : decision.selectedTradeoffReason;
+}
 
 export function AgentIntelligenceWorkspace() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const urlObjectiveId = searchParams.get("objective");
   const { wallets } = useWallets();
+
   const workspace = useSyncExternalStore<TreasuryWorkspace | null | undefined>(
     subscribeWorkspaceStore,
     getActiveWorkspaceSnapshot,
@@ -122,20 +227,29 @@ export function AgentIntelligenceWorkspace() {
     null
   );
   const [contextTab, setContextTab] = useState<
-    "decision" | "strategies" | "evidence" | "execution"
-  >("decision");
-  const [showEvsiDetails, setShowEvsiDetails] = useState(false);
+    "strategy" | "risk" | "evidence" | "execution" | "proof"
+  >("strategy");
+  const [showModules, setShowModules] = useState(false);
+  const [showThread, setShowThread] = useState(false);
 
-  // Per-objective conversation thread history + loading/retry state
-  const [threadsByKey, setThreadsByKey] = useState<Record<string, AgentMessage[]>>(
-    {}
-  );
+  // Live backend health & decision state
+  const [health, setHealth] = useState<HealthSummary | null>(null);
+  const [liveDecisionState, setLiveDecisionState] = useState<{
+    objectiveId: string;
+    decision: FinancialDecisionRecord | null;
+  } | null>(null);
+  const [evaluating, setEvaluating] = useState(false);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+
+  // Conversation state
+  const [threadsByKey, setThreadsByKey] = useState<Record<string, AgentMessage[]>>({});
   const [draftInput, setDraftInput] = useState("");
   const [isResponding, setIsResponding] = useState(false);
   const [chatError, setChatError] = useState<{
     message: string;
     lastQuestion: string;
   } | null>(null);
+  const [creatingFromPrompt, setCreatingFromPrompt] = useState(false);
   const pendingTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -146,10 +260,45 @@ export function AgentIntelligenceWorkspace() {
     };
   }, []);
 
+  // Probe /api/health accurately for live workspaces so we never report "offline" when live, nor lie if unreachable
+  useEffect(() => {
+    if (!server.isGenuine) return;
+    let closed = false;
+    void fetch("/api/health", { cache: "no-store" })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = (await res.json()) as {
+          integrations?: Record<string, { status?: string }>;
+        };
+        if (closed) return;
+        const ints = json.integrations ?? {};
+        setHealth({
+          reachable: true,
+          agentProviderStatus: ints.agentProvider?.status ?? null,
+          worldModelStatus: ints.worldModel?.status ?? null,
+          databaseStatus: ints.database?.status ?? null,
+        });
+      })
+      .catch(() => {
+        if (!closed) {
+          setHealth({
+            reachable: false,
+            agentProviderStatus: null,
+            worldModelStatus: null,
+            databaseStatus: null,
+          });
+        }
+      });
+    return () => {
+      closed = true;
+    };
+  }, [server.isGenuine]);
+
   const effectiveWorkspace = server.isGenuine ? (server.workspace ?? workspace) : workspace;
   const activeHederaInspection = server.isGenuine ? server.hederaInspection : null;
   const activeUnichainInspection = server.isGenuine ? server.unichainInspection : null;
   const effectiveObjectives = server.isGenuine ? server.objectives : storedObjectives;
+  const serverReady = server.isGenuine && server.status === "ready";
 
   const model = useMemo(() => {
     if (!effectiveWorkspace) return null;
@@ -164,6 +313,7 @@ export function AgentIntelligenceWorkspace() {
         effectiveWorkspace,
         storedProviders
       ),
+      serverReady,
     });
   }, [
     activeHederaInspection,
@@ -171,10 +321,81 @@ export function AgentIntelligenceWorkspace() {
     effectiveObjectives,
     effectiveWorkspace,
     selectedObjectiveId,
+    serverReady,
     storedProviders,
     urlObjectiveId,
     wallets,
   ]);
+
+  const selectedObjId = model?.selectedObjective?.id ?? null;
+  const validLiveObjectiveId =
+    server.isGenuine && server.serverId && selectedObjId && UUID_RE.test(selectedObjId)
+      ? selectedObjId
+      : null;
+
+  const liveDecision =
+    validLiveObjectiveId && liveDecisionState?.objectiveId === validLiveObjectiveId
+      ? liveDecisionState.decision
+      : null;
+  const decisionLoading = Boolean(
+    validLiveObjectiveId && liveDecisionState?.objectiveId !== validLiveObjectiveId
+  );
+
+  // Fetch persisted decision for the selected live objective
+  useEffect(() => {
+    if (!server.isGenuine || !server.serverId || !validLiveObjectiveId) {
+      return;
+    }
+    const targetObjectiveId = validLiveObjectiveId;
+    let cancelled = false;
+    void fetchWorkspaceDecisions(server.serverId, {
+      objectiveId: targetObjectiveId,
+      limit: 1,
+    }).then((res) => {
+      if (cancelled) return;
+      if ("data" in res) {
+        setLiveDecisionState({
+          objectiveId: targetObjectiveId,
+          decision: res.data.decisions[0] ?? null,
+        });
+      } else {
+        setLiveDecisionState({
+          objectiveId: targetObjectiveId,
+          decision: null,
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [server.isGenuine, server.serverId, validLiveObjectiveId]);
+
+  const agentRun = useAgentRun(
+    server.isGenuine ? server.serverId : null,
+    validLiveObjectiveId,
+    { drive: Boolean(validLiveObjectiveId) }
+  );
+
+  const runLiveEvaluation = useCallback(async () => {
+    if (!server.isGenuine || !server.serverId || !validLiveObjectiveId || evaluating) {
+      return;
+    }
+    setEvaluating(true);
+    setAnalysisError(null);
+    const res = await evaluateWorkspaceObjectiveIntelligence(server.serverId, {
+      objectiveId: validLiveObjectiveId,
+      persist: true,
+    });
+    setEvaluating(false);
+    if ("error" in res) {
+      setAnalysisError(res.error.message);
+      return;
+    }
+    setLiveDecisionState({
+      objectiveId: validLiveObjectiveId,
+      decision: res.data.decision,
+    });
+  }, [evaluating, server.isGenuine, server.serverId, validLiveObjectiveId]);
 
   const cancelPendingReply = useCallback(() => {
     if (pendingTimerRef.current !== null) {
@@ -184,13 +405,97 @@ export function AgentIntelligenceWorkspace() {
     setIsResponding(false);
   }, []);
 
+  const parsedGoalFromDraft = useMemo(() => {
+    const trimmed = draftInput.trim();
+    if (!trimmed) return null;
+    return extractObjectiveFromPrompt(trimmed);
+  }, [draftInput]);
+
+  const handleCreateFromNaturalLanguage = useCallback(
+    async (rawText: string) => {
+      if (!effectiveWorkspace || !server.isGenuine || !server.serverId || creatingFromPrompt) {
+        return;
+      }
+      const extracted = extractObjectiveFromPrompt(rawText);
+      if (!extracted) return;
+      setCreatingFromPrompt(true);
+      setAnalysisError(null);
+      try {
+        const asset = extracted.asset ?? effectiveWorkspace.defaultSettlementAsset;
+        const amountStr = extracted.targetAmount ?? "100";
+        const baseUnits = decimalToBaseUnits(amountStr, assetDecimals(asset));
+        if (!baseUnits) return;
+        const deadlineIso = computeDeadlineIsoFromPreset(
+          extracted.deadlinePreset ?? "10m",
+          "",
+          Date.now()
+        );
+        if (!deadlineIso) return;
+
+        const created = await createWorkspaceObjective(server.serverId, {
+          prompt: rawText.trim(),
+          name: extracted.name ?? `Reach ${amountStr} ${asset} on Hedera`,
+          description: rawText.trim(),
+          destinationAccountId: effectiveWorkspace.settlementAccountId,
+          asset,
+          targetAmount: baseUnits.toString(),
+          amountInterpretation: "target_total_balance",
+          deadlinePreset: extracted.deadlinePreset ?? "10m",
+          deadline: deadlineIso,
+          constraints: {
+            maxExecutionCostUsdc: Math.min(
+              5,
+              effectiveWorkspace.policy.maxExecutionCostUsdc ??
+                effectiveWorkspace.policy.maxPerOperationUsdc
+            ),
+            maxIntelligenceBudgetUsdc: effectiveWorkspace.policy.maxIntelligenceBudgetUsdc,
+            maxCapitalExpenditureUsdc:
+              effectiveWorkspace.policy.maxCapitalExpenditureUsdc ??
+              effectiveWorkspace.policy.maxDailySpendUsdc,
+            maxSlippageBps: effectiveWorkspace.policy.maxSlippageBps ?? 100,
+            minTreasuryReserveUsdc: effectiveWorkspace.policy.minTreasuryReserveUsdc ?? 0,
+            allowCrossChainFunding: effectiveWorkspace.policy.allowCrossChainFunding,
+            requireHumanApproval: effectiveWorkspace.policy.requireHumanApproval,
+            allowedFundingSources: ["hedera_local"],
+            allowedFundingNetworks: ["hedera"],
+            allowedFundingAssets: ["USDC", "HBAR"],
+            executionRestrictions: "",
+          },
+          status: "created",
+        });
+
+        if ("error" in created) {
+          setAnalysisError(created.error.message);
+          return;
+        }
+        setDraftInput("");
+        setSelectedObjectiveId(created.data.id);
+        await server.reload();
+        const evalRes = await evaluateWorkspaceObjectiveIntelligence(server.serverId, {
+          objectiveId: created.data.id,
+          persist: true,
+        });
+        if ("data" in evalRes) {
+          setLiveDecisionState({
+            objectiveId: created.data.id,
+            decision: evalRes.data.decision,
+          });
+        }
+        router.replace(`/app/intelligence?objective=${encodeURIComponent(created.data.id)}`);
+      } finally {
+        setCreatingFromPrompt(false);
+      }
+    },
+    [creatingFromPrompt, effectiveWorkspace, router, server]
+  );
+
   const submitQuestion = useCallback(
     (rawQuestion: string) => {
-      if (!workspace || !model) return;
+      if (!effectiveWorkspace || !model) return;
       const trimmed = rawQuestion.trim();
       if (!trimmed || isResponding) return;
 
-      const threadKey = `${workspace.id}:${model.selectedObjective?.id ?? "live"}`;
+      const threadKey = `${effectiveWorkspace.id}:${model.selectedObjective?.id ?? "live"}`;
       const userMsg: AgentMessage = {
         id: `usr-${Date.now()}`,
         role: "user",
@@ -200,17 +505,19 @@ export function AgentIntelligenceWorkspace() {
         simulated: model.isDemo,
       };
 
+      setShowThread(true);
       setChatError(null);
       setDraftInput("");
 
-      if (!model.isDemo || !model.selectedObjective) {
+      if (!model.isDemo) {
         setThreadsByKey((prev) => ({
           ...prev,
           [threadKey]: [...(prev[threadKey] ?? model.initialMessages), userMsg],
         }));
-        if (server.isGenuine && server.serverId && model.selectedObjective) {
+
+        if (server.isGenuine && server.serverId && validLiveObjectiveId) {
           setIsResponding(true);
-          const targetObjId = model.selectedObjective.id;
+          const targetObjId = validLiveObjectiveId;
           const srvId = server.serverId;
           void evaluateWorkspaceObjectiveIntelligence(srvId, {
             objectiveId: targetObjId,
@@ -224,14 +531,17 @@ export function AgentIntelligenceWorkspace() {
               });
               return;
             }
-            const d = res.data.decision;
+            setLiveDecisionState({
+              objectiveId: targetObjId,
+              decision: res.data.decision,
+            });
             const agentMsg: AgentMessage = {
               id: `agt-${Date.now()}`,
               role: "agent",
               objectiveId: targetObjId,
               timestampIso: new Date().toISOString(),
               simulated: false,
-              content: `[${d.status.toUpperCase()} · ${d.interpretation.interpretationMode}] ${d.selectedTradeoffReason} | Pareto options: ${d.searchResult.paretoSet.length}/${d.searchResult.candidates.length} · Debate findings: ${d.debateAndProof.findings.length} · Execution eligible: ${d.executionEligible ? "yes (requires approval)" : "no"}.`,
+              content: formatLiveDecisionReply(trimmed, res.data.decision),
             };
             setThreadsByKey((prev) => ({
               ...prev,
@@ -240,14 +550,25 @@ export function AgentIntelligenceWorkspace() {
           });
           return;
         }
+
+        // If user typed a natural-language objective when none is selected, create & evaluate it
+        if (serverReady && extractObjectiveFromPrompt(trimmed)) {
+          void handleCreateFromNaturalLanguage(trimmed);
+          return;
+        }
+
         setChatError({
           message:
-            "Select an active server-backed objective and authenticate to invoke the Core Intelligence Engine.",
+            server.status === "unauthorized"
+              ? "Sign in to your workspace to run live objective analysis."
+              : "Create or select a financial objective to run live analysis.",
           lastQuestion: trimmed,
         });
         return;
       }
 
+      // Demo simulation mode
+      if (!model.selectedObjective) return;
       setThreadsByKey((prev) => ({
         ...prev,
         [threadKey]: [...(prev[threadKey] ?? model.initialMessages), userMsg],
@@ -265,7 +586,7 @@ export function AgentIntelligenceWorkspace() {
           objective: targetObj,
           shortfallMicro: gap,
           availableMicro: avail,
-          workspace,
+          workspace: effectiveWorkspace,
         });
         const agentMsg: AgentMessage = {
           ...replyData,
@@ -277,29 +598,149 @@ export function AgentIntelligenceWorkspace() {
           [threadKey]: [...(prev[threadKey] ?? model.initialMessages), agentMsg],
         }));
         setIsResponding(false);
-      }, 280);
+      }, 240);
     },
-    [isResponding, model, server.isGenuine, server.serverId, workspace]
+    [
+      effectiveWorkspace,
+      handleCreateFromNaturalLanguage,
+      isResponding,
+      model,
+      server.isGenuine,
+      server.serverId,
+      server.status,
+      serverReady,
+      validLiveObjectiveId,
+    ]
   );
 
-  if (!workspace || !model) return null;
+  if (!effectiveWorkspace || !model) return null;
 
-  const hederaNet = HEDERA_NETWORKS[workspace.environment];
-  const threadKey = `${workspace.id}:${model.selectedObjective?.id ?? "live"}`;
+  const threadKey = `${effectiveWorkspace.id}:${model.selectedObjective?.id ?? "live"}`;
   const messages = threadsByKey[threadKey] ?? model.initialMessages;
 
-  const hederaLoading = !model.isDemo && model.hederaStatus === "loading";
-  const hederaFailed =
-    !model.isDemo &&
-    (model.hederaStatus === "error" || model.hederaStatus === "unavailable");
-
-  const availableDisplay = hederaLoading
-    ? "Querying..."
+  const hederaLoading =
+    !model.isDemo && (server.status === "loading" || model.hederaStatus === "loading");
+  const usdcDisplay = hederaLoading
+    ? "Updating..."
     : model.availableSettlementUsdcMicro !== null
-      ? `${formatMicroUsd(model.availableSettlementUsdcMicro)} USDC${
-          model.availableNativeHbarLabel ? ` · ${model.availableNativeHbarLabel}` : ""
-        }`
-      : model.availableNativeHbarLabel ?? "Unavailable";
+      ? `${formatMicroUsd(model.availableSettlementUsdcMicro).slice(1)} USDC`
+      : "Unavailable";
+  const hbarDisplay = hederaLoading
+    ? "Updating..."
+    : model.availableNativeHbarLabel ?? "Unavailable";
+
+  // Accurate engine readiness badge
+  const engineStatusBadge = (() => {
+    if (model.isDemo) {
+      return { label: "Simulation Preview", tone: "warn" as const };
+    }
+    if (server.status === "loading") {
+      return { label: "Connecting to Engine…", tone: "neutral" as const };
+    }
+    if (server.status === "unauthorized") {
+      return { label: "Sign In Required", tone: "warn" as const };
+    }
+    if (server.status === "error" || health?.reachable === false) {
+      return { label: "Engine Unreachable", tone: "danger" as const };
+    }
+    if (server.status === "ready") {
+      if (health && health.agentProviderStatus === "unavailable") {
+        return { label: "Engine Ready (Deterministic)", tone: "ice" as const };
+      }
+      return { label: "Intelligence Engine Ready", tone: "success" as const };
+    }
+    return { label: "Engine Standby", tone: "neutral" as const };
+  })();
+
+  // Objective progress calculation
+  const targetMicro = model.selectedObjective?.amountMicro ?? ZERO;
+  const availableForTarget =
+    model.selectedObjective?.asset === "HBAR"
+      ? (model.availableHederaHbarTinybars ?? ZERO)
+      : (model.availableSettlementUsdcMicro ?? ZERO);
+  const progressPct =
+    targetMicro > ZERO
+      ? Math.min(100, Number((availableForTarget * BigInt(100)) / targetMicro))
+      : 0;
+
+  // 5-Step Analysis Progress State
+  const runStatus = agentRun.view?.run.status;
+  const hasAnalysisResult = model.isDemo ? Boolean(model.decision) : Boolean(liveDecision);
+  const isAnalyzing =
+    evaluating ||
+    decisionLoading ||
+    runStatus === "queued" ||
+    runStatus === "running" ||
+    runStatus === "waiting";
+  const analysisStepStates = ANALYSIS_STEPS.map((step, idx) => {
+    if (hasAnalysisResult && !evaluating) return "completed" as const;
+    if (analysisError || runStatus === "failed") {
+      return idx === 0 ? ("completed" as const) : idx === 2 ? ("failed" as const) : ("pending" as const);
+    }
+    if (isAnalyzing) {
+      if (idx === 0) return "completed" as const;
+      if (idx === 1) return "active" as const;
+      return "pending" as const;
+    }
+    return "pending" as const;
+  });
+
+  // Unified Recommended Strategy Summary (live FinancialDecisionRecord OR demo DecisionSummary)
+  const recommendation = (() => {
+    if (model.isDemo && model.decision) {
+      return {
+        title: model.decision.strategyName,
+        reason: model.decision.justification,
+        settlementLabel: formatObjectiveAmount(model.selectedObjective!),
+        costLabel: model.decision.estimatedCostLabel,
+        deliveryLabel: model.decision.estimatedDeliveryLabel,
+        riskLabel: model.decision.uncertainty,
+        eligible: false,
+        eligibilityNote: "Simulation preview — live signing disabled",
+        verificationLabel: "Simulated Preview",
+        verificationTone: "warn" as const,
+      };
+    }
+    if (!model.isDemo && liveDecision) {
+      const chosen = liveDecision.searchResult.candidates.find(
+        (c) => c.strategyId === liveDecision.selectedStrategyId
+      );
+      const primarySim =
+        liveDecision.simulations.find(
+          (s) => s.strategyId === liveDecision.selectedStrategyId
+        ) ?? liveDecision.simulations[0];
+      return {
+        title: chosen?.label ?? `Decision (${liveDecision.status})`,
+        reason: liveDecision.selectedTradeoffReason,
+        settlementLabel: chosen
+          ? fmtBaseUsdc(chosen.estimatedSettlement)
+          : "See evaluation",
+        costLabel: chosen ? fmtBaseUsdc(chosen.estimatedCostUsdc) : "—",
+        deliveryLabel: chosen ? `~${chosen.conservativeDurationSeconds}s` : "—",
+        riskLabel: primarySim
+          ? primarySim.robustFeasible
+            ? "Passed 7/7 stress checks"
+            : `${primarySim.scenarios.filter((s) => !s.feasibleUnderScenario).length}/7 stress bounds triggered`
+          : "Conservative fallback",
+        eligible: liveDecision.executionEligible && liveDecision.status === "selected",
+        eligibilityNote: liveDecision.executionEligible
+          ? "Verified & eligible — requires explicit wallet/operator approval"
+          : "Execution withheld until policy and verification checks pass",
+        verificationLabel: liveDecision.executionEligible
+          ? "Verified & Eligible"
+          : liveDecision.status === "abstained"
+            ? "Abstained"
+            : "Needs Review",
+        verificationTone: liveDecision.executionEligible
+          ? ("success" as const)
+          : ("warn" as const),
+      };
+    }
+    return null;
+  })();
+
+  const canCompose =
+    model.isDemo || (server.isGenuine && server.status === "ready");
 
   const handleFormSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -309,45 +750,25 @@ export function AgentIntelligenceWorkspace() {
   return (
     <PageContainer layout="intelligence">
       <div className="space-y-5">
-        {/* 1. Header + Contextual Intelligence Section Tabs */}
+        {/* 1. Clean Header + Objective Switcher + Contextual Tabs */}
         <div className="border-b border-white/10 pb-5">
           <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2 font-mono-tabular text-[11px]">
-                <span className="text-[#AFDDFF]">[ INTELLIGENCE // AGENT ]</span>
-                <span className="text-white/30">·</span>
-                <span className="font-medium text-white">{workspace.name}</span>
-                <span
-                  className={`rounded-[3px] border px-1.5 py-0.5 text-[10px] ${
-                    model.isDemo
-                      ? "border-[var(--axiom-warn)]/40 bg-[var(--axiom-warn-dim)] text-[var(--axiom-warn)]"
-                      : "border-white/15 bg-black/50 text-[#AFDDFF]"
-                  }`}
-                >
-                  {model.isDemo
-                    ? "SIMULATION"
-                    : hederaNet.name.toUpperCase()}
-                </span>
-                <span
-                  className={`rounded-[3px] border px-1.5 py-0.5 text-[10px] ${
-                    model.agentAvailability === "simulated_preview"
-                      ? "border-[var(--axiom-warn)]/40 bg-[var(--axiom-warn-dim)] text-[var(--axiom-warn)]"
-                      : "border-white/15 bg-black/60 text-white/75"
-                  }`}
-                >
-                  {model.agentAvailability === "simulated_preview"
-                    ? "SIMULATED PREVIEW"
-                    : "AGENT BACKEND OFFLINE"}
-                </span>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="font-graphik text-2xl tracking-tight text-white sm:text-[28px]">
+                  Intelligence Workspace
+                </h1>
+                <StatusPill tone={engineStatusBadge.tone}>
+                  {engineStatusBadge.label}
+                </StatusPill>
               </div>
-              <h1 className="mt-1.5 font-graphik text-2xl tracking-tight text-white sm:text-[28px]">
-                Intelligence Workspace
-              </h1>
+              <p className="mt-1 text-sm text-[var(--axiom-ink-secondary)]">
+                Analyze liquidity gaps, evaluate funding strategies, and verify decisions before approving execution.
+              </p>
             </div>
 
             <div className="flex shrink-0 flex-wrap items-center gap-2.5">
-              {/* Objective Selector */}
-              <div className="flex items-center gap-1.5">
+              <div>
                 <label htmlFor="objective-selector" className="sr-only">
                   Select financial objective
                 </label>
@@ -358,12 +779,13 @@ export function AgentIntelligenceWorkspace() {
                   onChange={(e) => {
                     cancelPendingReply();
                     setChatError(null);
+                    setAnalysisError(null);
                     setSelectedObjectiveId(e.target.value || null);
                   }}
-                  className="min-h-[38px] max-w-[230px] rounded-[4px] border border-white/15 bg-black/60 px-2.5 font-manrope text-xs text-white focus:border-[#AFDDFF] disabled:cursor-not-allowed disabled:opacity-55"
+                  className="min-h-[38px] max-w-[240px] rounded-[6px] border border-white/15 bg-black/55 px-3 font-manrope text-xs text-white focus:border-[#AFDDFF] disabled:cursor-not-allowed disabled:opacity-55"
                 >
                   {model.objectives.length === 0 ? (
-                    <option value="">No objectives available</option>
+                    <option value="">No objectives created</option>
                   ) : (
                     model.objectives.map((obj) => (
                       <option key={obj.id} value={obj.id}>
@@ -376,7 +798,7 @@ export function AgentIntelligenceWorkspace() {
 
               <Link
                 href="/app/activity"
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[4px] border border-white/15 bg-black/50 px-3 font-manrope text-xs font-medium text-white transition-colors hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[6px] border border-white/15 bg-black/45 px-3 font-manrope text-xs font-medium text-white/85 transition-colors hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
               >
                 <History className="h-3.5 w-3.5" />
                 History
@@ -384,7 +806,7 @@ export function AgentIntelligenceWorkspace() {
 
               <Link
                 href="/app/intelligence/objectives/new"
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[4px] bg-[#AFDDFF] px-3.5 font-manrope text-xs font-medium text-black transition-colors hover:bg-[#c8e8ff]"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[6px] bg-[#AFDDFF] px-3.5 font-manrope text-xs font-medium text-black transition-colors hover:bg-[#c8e8ff]"
               >
                 <Plus className="h-3.5 w-3.5" />
                 New Objective
@@ -394,7 +816,7 @@ export function AgentIntelligenceWorkspace() {
 
           <nav
             aria-label="Intelligence sections"
-            className="mt-4 -mb-[21px] flex items-center gap-1 overflow-x-auto pb-px"
+            className="mt-5 -mb-[21px] flex items-center gap-1 overflow-x-auto pb-px"
           >
             {SECTION_TABS.intelligence.map((tab) => {
               const active = tab.href === "/app/intelligence";
@@ -425,102 +847,115 @@ export function AgentIntelligenceWorkspace() {
         </div>
 
         {server.isGenuine && server.status === "loading" && (
-          <CompactLoadingSkeleton rows={3} label="Loading persisted objectives and treasury state..." />
-        )}
-
-        {server.isGenuine && (server.status === "unauthorized" || server.status === "error") && (
-          <CompactErrorBanner
-            title={
-              server.status === "unauthorized"
-                ? "Workspace authentication required"
-                : "Unable to load persisted workspace data"
-            }
-            message={server.error ?? "Server request failed."}
-            onRetry={() => void server.reload()}
-            actionLabel={server.status === "unauthorized" ? "Sign in / Import" : undefined}
-            actionHref={server.status === "unauthorized" ? "/onboarding" : undefined}
+          <CompactLoadingSkeleton
+            rows={3}
+            label="Loading workspace objectives and balances..."
           />
         )}
 
-        {server.isGenuine && server.serverId && <MonitoringStatus workspaceId={server.serverId} />}
-        {server.isGenuine && server.serverId && <HederaDefiStatus workspaceId={server.serverId} />}
-        {server.isGenuine && server.serverId && (
-          <WorldModelPanel workspaceId={server.serverId} objectiveId={model.selectedObjective?.id} focus="intelligence" />
-        )}
-        {server.isGenuine && server.serverId && (
-          <IntelligenceDecisionPanel workspaceId={server.serverId} objectiveId={model.selectedObjective?.id} focus="intelligence" />
+        {server.isGenuine &&
+          (server.status === "unauthorized" || server.status === "error") && (
+            <CompactErrorBanner
+              title={
+                server.status === "unauthorized"
+                  ? "Workspace authentication required"
+                  : "Unable to reach workspace server"
+              }
+              message={server.error ?? "Server request failed."}
+              errorContext="network"
+              onRetry={() => void server.reload()}
+              actionLabel={server.status === "unauthorized" ? "Sign in / Import" : undefined}
+              actionHref={server.status === "unauthorized" ? "/app/onboarding" : undefined}
+            />
+          )}
+
+        {analysisError && (
+          <CompactErrorBanner
+            title="Analysis interrupted"
+            message={analysisError}
+            errorContext="analysis"
+            onRetry={() => void runLiveEvaluation()}
+          />
         )}
 
-        {server.isGenuine && server.serverId && model.selectedObjective && (
-          <AgentRunPanel workspaceId={server.serverId} objectiveId={model.selectedObjective.id} />
-        )}
-        {server.isGenuine && server.serverId && (
-          <ExecutionLifecyclePanel workspaceId={server.serverId} objectiveId={model.selectedObjective?.id} focus="intelligence" compact />
-        )}
-
-        {/* 2. Persistent Objective Context Panel */}
+        {/* (A) Objective Summary */}
         <section
-          aria-label="Financial objective context"
-          className="rounded-[6px] border border-white/12 bg-[#0B0E11]/80 p-4 backdrop-blur-md"
+          aria-label="Objective summary"
+          className="rounded-[8px] border border-white/12 bg-[#0B0E11]/82 p-5 backdrop-blur-md"
         >
           {model.selectedObjective ? (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="min-w-0">
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-display text-sm font-semibold text-white">
+                    <h2 className="font-display text-lg font-semibold text-white">
                       {model.selectedObjective.name}
-                    </span>
-                    <code className="rounded-[3px] border border-white/12 bg-black/50 px-1.5 py-0.5 font-mono-tabular text-[10px] text-white/70">
-                      {model.selectedObjective.id}
-                    </code>
-                    {model.isDemo && (
-                      <span className="rounded-[2px] border border-[var(--axiom-warn)]/40 bg-[var(--axiom-warn-dim)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--axiom-warn)]">
-                        SIMULATED
-                      </span>
-                    )}
+                    </h2>
+                    {model.isDemo && <StatusPill tone="warn">Simulated</StatusPill>}
                   </div>
+                  <p className="text-xs text-[var(--axiom-ink-secondary)]">
+                    Target destination: {model.selectedObjective.targetNetwork} ({effectiveWorkspace.settlementAccountId})
+                  </p>
                 </div>
-                <span className="rounded-[3px] border border-[#AFDDFF]/40 bg-[#AFDDFF]/10 px-2.5 py-1 font-mono-tabular text-[11px] font-medium text-[#AFDDFF]">
-                  {OBJECTIVE_STATUS_LABELS[model.selectedObjective.status]}
-                </span>
+
+                <div className="flex items-center gap-2">
+                  <StatusPill tone="ice">
+                    {OBJECTIVE_STATUS_LABELS[model.selectedObjective.status]}
+                  </StatusPill>
+                  {validLiveObjectiveId && (
+                    <button
+                      type="button"
+                      disabled={evaluating}
+                      onClick={() => void runLiveEvaluation()}
+                      className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[5px] border border-[#AFDDFF]/45 bg-[#AFDDFF]/12 px-3 font-manrope text-xs font-medium text-[#AFDDFF] transition-colors hover:bg-[#AFDDFF]/20 disabled:opacity-50"
+                    >
+                      {evaluating ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5" />
+                      )}
+                      {evaluating
+                        ? "Analyzing..."
+                        : liveDecision
+                          ? "Re-analyze"
+                          : "Analyze Objective"}
+                    </button>
+                  )}
+                </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3 border-t border-white/10 pt-3 font-mono-tabular text-xs sm:grid-cols-3 lg:grid-cols-6">
+              <div className="grid grid-cols-2 gap-4 border-t border-white/10 pt-4 sm:grid-cols-4">
                 <div>
-                  <div className="text-[10px] text-[var(--axiom-ink-secondary)]">
-                    REQUIRED SETTLEMENT
+                  <div className="text-xs text-[var(--axiom-ink-secondary)]">
+                    Target Balance
                   </div>
-                  <div className="mt-0.5 font-semibold text-white">
+                  <div className="mt-1 font-mono-tabular text-base font-semibold text-white">
                     {formatObjectiveAmount(model.selectedObjective)}
                   </div>
                 </div>
+
                 <div>
-                  <div className="text-[10px] text-[var(--axiom-ink-secondary)]">
-                    DESTINATION
+                  <div className="text-xs text-[var(--axiom-ink-secondary)]">
+                    Settlement Balance
                   </div>
-                  <div className="mt-0.5 text-white">
-                    {model.selectedObjective.targetNetwork}
+                  <div className="mt-1 font-mono-tabular text-base font-semibold text-[#AFDDFF]">
+                    {usdcDisplay}
+                  </div>
+                  <div className="mt-0.5 font-mono-tabular text-xs text-[var(--axiom-ink-secondary)]">
+                    Native HBAR: {hbarDisplay}
                   </div>
                 </div>
+
                 <div>
-                  <div className="text-[10px] text-[var(--axiom-ink-secondary)]">
-                    ELIGIBLE HEDERA
-                  </div>
-                  <div className="mt-0.5 font-semibold text-[#AFDDFF]">
-                    {availableDisplay}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-[var(--axiom-ink-secondary)]">
-                    SHORTFALL
+                  <div className="text-xs text-[var(--axiom-ink-secondary)]">
+                    Funding Shortfall
                   </div>
                   <div
-                    className={`mt-0.5 font-semibold ${
+                    className={`mt-1 font-mono-tabular text-base font-semibold ${
                       model.remainingShortfallMicro !== null &&
                       model.remainingShortfallMicro > ZERO
                         ? "text-[var(--axiom-warn)]"
-                        : "text-[var(--axiom-accent)]"
+                        : "text-[var(--axiom-success)]"
                     }`}
                   >
                     {model.remainingShortfallMicro !== null
@@ -528,49 +963,60 @@ export function AgentIntelligenceWorkspace() {
                           amountMicro: model.remainingShortfallMicro,
                           asset: model.selectedObjective.asset,
                         })
-                      : "Unknown"}
+                      : "Pending"}
                   </div>
                 </div>
+
                 <div>
-                  <div className="text-[10px] text-[var(--axiom-ink-secondary)]">
-                    DEADLINE
+                  <div className="text-xs text-[var(--axiom-ink-secondary)]">
+                    Deadline
                   </div>
-                  <div className="mt-0.5 text-white">
+                  <div className="mt-1 text-sm font-medium text-white">
                     {formatObjectiveDeadline(model.selectedObjective.deadlineIso)}
                   </div>
+                  <div className="mt-0.5 text-xs text-[var(--axiom-ink-secondary)]">
+                    Cap: {effectiveWorkspace.policy.maxPerOperationUsdc} USDC/op
+                  </div>
                 </div>
-                <div>
-                  <div className="text-[10px] text-[var(--axiom-ink-secondary)]">
-                    SPEND CAP
-                  </div>
-                  <div className="mt-0.5 text-white">
-                    {workspace.policy.maxPerOperationUsdc} USDC/op
-                  </div>
+              </div>
+
+              {/* Clean Progress Bar */}
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-xs">
+                  <span className="text-[var(--axiom-ink-secondary)]">
+                    Current Hedera coverage
+                  </span>
+                  <span className="font-mono-tabular font-medium text-white">
+                    {progressPct}%
+                  </span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
+                  <div
+                    className="h-full rounded-full bg-[#AFDDFF]"
+                    style={{ width: `${progressPct}%` }}
+                  />
                 </div>
               </div>
             </div>
           ) : (
             <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
               <div className="space-y-1">
-                <div className="flex items-center gap-2 font-display text-sm font-semibold text-white">
+                <div className="flex items-center gap-2 font-display text-base font-semibold text-white">
                   <Info className="h-4 w-4 text-[#AFDDFF]" />
-                  <span>No financial objectives created yet</span>
+                  <span>Define a financial objective to begin analysis</span>
                 </div>
                 <p className="text-xs text-[var(--axiom-ink-secondary)]">
-                  Hedera settlement liquidity ({workspace.settlementAccountId}):{" "}
-                  <strong className={hederaFailed ? "text-[var(--axiom-danger)]" : "text-white"}>
-                    {availableDisplay}
-                  </strong>
-                  {model.availableSettlementUsdcMicro === ZERO &&
-                    (model.availableHederaHbarTinybars ?? ZERO) > ZERO &&
-                    " (HBAR held natively; swappable to USDC via SaucerSwap V1)"}
+                  Current settlement balance ({effectiveWorkspace.settlementAccountId}):{" "}
+                  <strong className="font-mono-tabular text-white">{usdcDisplay}</strong>
+                  {" · "}
+                  <strong className="font-mono-tabular text-white">{hbarDisplay}</strong>
                   {model.externalUnichainUsdcMicro !== null &&
-                    ` · External Unichain sourcing: ${formatMicroUsd(model.externalUnichainUsdcMicro)} (not counted toward Hedera completion)`}
+                    ` · External sourcing: ${formatMicroUsd(model.externalUnichainUsdcMicro)}`}
                 </p>
               </div>
               <Link
                 href="/app/intelligence/objectives/new"
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-[4px] bg-[#AFDDFF] px-3.5 py-2 font-manrope text-xs font-medium text-black hover:bg-[#c8e8ff]"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-[6px] bg-[#AFDDFF] px-4 py-2 font-manrope text-xs font-medium text-black hover:bg-[#c8e8ff]"
               >
                 <Plus className="h-3.5 w-3.5" />
                 New Objective
@@ -579,624 +1025,832 @@ export function AgentIntelligenceWorkspace() {
           )}
         </section>
 
-        {/* 3. Main Intelligence Split (Adaptive Desktop -> Stacked Mobile) */}
-        <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-          {/* Primary Column: Conversation + Investigation Timeline */}
-          <div className="space-y-5 xl:col-span-7">
-            {/* Agent Interaction Interface */}
-            <section
-              aria-label="Objective intelligence conversation"
-              className="flex flex-col rounded-[6px] border border-white/12 bg-[#0B0E11]/78 backdrop-blur-md"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-3">
-                <div className="flex items-center gap-2">
-                  <MessageSquare className="h-4 w-4 text-[#AFDDFF]" />
-                  <h2 className="font-display text-sm font-semibold text-white">
-                    Objective Reasoning Thread
-                  </h2>
-                </div>
-                <span className="font-mono-tabular text-[10px] text-[var(--axiom-ink-secondary)]">
-                  {model.isDemo
-                    ? "DETERMINISTIC DEMO MODE"
-                    : "READ-ONLY / BACKEND PENDING"}
-                </span>
+        {/* (B) Compact 5-Step Agent Analysis Progress Indicator + (C) Recommended Strategy Card */}
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          {/* (B) Compact Agent Analysis Progress */}
+          <section
+            aria-label="Agent analysis progress"
+            className="rounded-[8px] border border-white/12 bg-[#0B0E11]/78 p-5 backdrop-blur-md lg:col-span-5"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-3">
+              <div>
+                <h2 className="font-display text-sm font-semibold text-white">
+                  Analysis Progress
+                </h2>
+                <p className="mt-0.5 text-xs text-[var(--axiom-ink-secondary)]">
+                  {isAnalyzing
+                    ? "Analysis is running..."
+                    : hasAnalysisResult
+                      ? "Evaluation ready for review"
+                      : "Waiting to analyze objective"}
+                </p>
               </div>
-
-              {/* Objective-Centric Prompt Chips */}
-              <div className="flex flex-wrap gap-1.5 border-b border-white/10 bg-black/30 px-4 py-2.5">
-                {DEMO_PROMPT_SUGGESTIONS.map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    disabled={!model.isDemo || isResponding}
-                    onClick={() => submitQuestion(prompt)}
-                    className="rounded-[3px] border border-white/12 bg-black/50 px-2.5 py-1 text-left font-manrope text-[11px] text-white/80 transition-colors hover:border-[#AFDDFF]/55 hover:text-[#AFDDFF] disabled:cursor-not-allowed disabled:opacity-45"
-                  >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
-
-              {/* Message Feed */}
-              <div className="max-h-[340px] space-y-3 overflow-y-auto px-4 py-4">
-                {messages.map((msg) => (
-                  <div
-                    key={msg.id}
-                    className={`rounded-[5px] border p-3 text-xs ${
-                      msg.role === "user"
-                        ? "ml-6 border-[#AFDDFF]/30 bg-[#AFDDFF]/10 text-white"
-                        : msg.role === "system"
-                          ? "border-white/12 bg-black/50 text-[var(--axiom-ink-secondary)]"
-                          : "mr-4 border-white/12 bg-black/60 text-white/90"
-                    }`}
-                  >
-                    <div className="mb-1 flex items-center justify-between gap-2 font-mono-tabular text-[10px]">
-                      <span className="font-semibold text-[#AFDDFF]">
-                        {msg.role === "user"
-                          ? "OPERATOR"
-                          : msg.role === "system"
-                            ? "WORKSPACE STATUS"
-                            : "AXIOM SUMMARY"}
-                      </span>
-                      {msg.simulated && (
-                        <span className="text-[var(--axiom-warn)]">
-                          SIMULATED
-                        </span>
-                      )}
-                    </div>
-                    <p className="leading-relaxed">{msg.content}</p>
-                    {msg.evidenceRefs && msg.evidenceRefs.length > 0 && (
-                      <div className="mt-2 flex flex-wrap gap-1.5">
-                        {msg.evidenceRefs.map((ref) => (
-                          <button
-                            key={ref}
-                            type="button"
-                            onClick={() => setContextTab("evidence")}
-                            className="rounded-[2px] border border-white/15 bg-black/50 px-1.5 py-0.5 font-mono-tabular text-[10px] text-[#AFDDFF] hover:border-[#AFDDFF]/60"
-                          >
-                            Evidence: {ref}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    {msg.action && (
-                      <Link
-                        href={msg.action.href}
-                        className="mt-2 inline-flex items-center gap-1 font-manrope text-[11px] font-medium text-[#AFDDFF] hover:underline"
-                      >
-                        {msg.action.label}
-                        <ArrowRight className="h-3 w-3" />
-                      </Link>
-                    )}
-                  </div>
-                ))}
-
-                {isResponding && (
-                  <div className="mr-4 flex items-center justify-between gap-3 rounded-[5px] border border-white/12 bg-black/50 px-3 py-2.5 text-xs text-[#AFDDFF]">
-                    <span className="inline-flex items-center gap-2">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      Preparing deterministic simulation response...
-                    </span>
-                    <button
-                      type="button"
-                      onClick={cancelPendingReply}
-                      className="inline-flex items-center gap-1 text-[11px] text-white/75 hover:text-white"
-                    >
-                      <X className="h-3 w-3" />
-                      Cancel
-                    </button>
-                  </div>
-                )}
-
-                {chatError && (
-                  <div className="rounded-[5px] border border-[var(--axiom-danger)]/40 bg-[var(--axiom-danger-dim)] p-3 text-xs">
-                    <div className="flex items-center gap-1.5 font-medium text-[var(--axiom-danger)]">
-                      <ShieldAlert className="h-3.5 w-3.5" />
-                      Agent query unavailable
-                    </div>
-                    <p className="mt-1 text-white/80">{chatError.message}</p>
-                    <div className="mt-2 flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => submitQuestion(chatError.lastQuestion)}
-                        className="inline-flex items-center gap-1 rounded-[3px] border border-white/20 bg-black/60 px-2 py-1 text-[11px] text-white"
-                      >
-                        <RotateCcw className="h-3 w-3" />
-                        Retry
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setChatError(null)}
-                        className="text-[11px] text-white/65 hover:text-white"
-                      >
-                        Dismiss
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Message Composer */}
-              <form
-                onSubmit={handleFormSubmit}
-                className="flex items-center gap-2 border-t border-white/10 bg-black/40 p-3"
+              <button
+                type="button"
+                aria-expanded={showModules}
+                onClick={() => setShowModules((v) => !v)}
+                className="inline-flex items-center gap-1 font-manrope text-xs font-medium text-[#AFDDFF] hover:underline"
               >
-                <input
-                  type="text"
-                  value={draftInput}
-                  disabled={!model.isDemo || isResponding}
-                  onChange={(e) => setDraftInput(e.target.value)}
-                  placeholder={
-                    model.isDemo
-                      ? "Ask about strategy choice, delays, recovery, or constraints..."
-                      : "Agent backend offline in Phase 03.04 — use Objective selector / Demo mode"
-                  }
-                  aria-label="Ask objective question"
-                  className="min-h-[38px] min-w-0 flex-1 rounded-[4px] border border-white/12 bg-black/60 px-3 font-manrope text-xs text-white placeholder:text-white/40 focus:border-[#AFDDFF] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-                />
-                <button
-                  type="submit"
-                  disabled={!model.isDemo || isResponding || !draftInput.trim()}
-                  className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-[4px] bg-[#AFDDFF] px-3.5 font-manrope text-xs font-medium text-black transition-colors hover:bg-[#c8e8ff] disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  <Send className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">Ask</span>
-                </button>
-              </form>
-            </section>
+                {showModules ? "Hide modules" : "Module execution"}
+                {showModules ? (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </div>
 
-            {/* Investigation & Decision Lifecycle Timeline */}
-            <section
-              aria-label="Investigation and decision timeline"
-              className="rounded-[6px] border border-white/12 bg-[#0B0E11]/78 p-4 backdrop-blur-md sm:p-5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
-                <div>
-                  <h2 className="font-display text-sm font-semibold text-white">
-                    Investigation &amp; Decision Timeline
-                  </h2>
-                  <p className="text-xs text-[var(--axiom-ink-secondary)]">
-                    Structured lifecycle across Anticipate, Investigate, Construct, Challenge, Verify, Execute, Recover, Evaluate
-                  </p>
+            <ol className="mt-4 space-y-2.5">
+              {ANALYSIS_STEPS.map((step, idx) => {
+                const st = analysisStepStates[idx];
+                return (
+                  <li key={step.id} className="flex items-center gap-3 text-xs">
+                    {st === "completed" ? (
+                      <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--axiom-success)]" />
+                    ) : st === "active" ? (
+                      <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#AFDDFF]" />
+                    ) : st === "failed" ? (
+                      <XCircle className="h-4 w-4 shrink-0 text-[var(--axiom-danger)]" />
+                    ) : (
+                      <Circle className="h-4 w-4 shrink-0 text-white/25" />
+                    )}
+                    <span
+                      className={
+                        st === "completed"
+                          ? "font-medium text-white"
+                          : st === "active"
+                            ? "font-medium text-[#AFDDFF]"
+                            : "text-[var(--axiom-ink-secondary)]"
+                      }
+                    >
+                      {step.label}
+                    </span>
+                  </li>
+                );
+              })}
+            </ol>
+
+            {showModules && (
+              <div className="mt-4 space-y-2 border-t border-white/10 pt-3">
+                <div className="text-xs font-medium text-white/80">
+                  Detailed Module Execution
+                </div>
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  {INTELLIGENCE_MODULES.map((mod) => (
+                    <div
+                      key={mod.id}
+                      className="rounded-[5px] border border-white/8 bg-black/35 px-2.5 py-2 text-xs"
+                    >
+                      <div className="font-medium text-white">
+                        {toApproachableModuleName(mod.id)}
+                      </div>
+                      <div className="text-[11px] text-[var(--axiom-ink-secondary)]">
+                        {mod.number} {mod.name}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
+            )}
+          </section>
 
-              {model.timeline.length === 0 ? (
-                <div className="mt-4 space-y-3">
-                  <div className="flex flex-wrap gap-1.5">
-                    {STANDBY_STAGES.map((stage) => (
-                      <span
-                        key={stage}
-                        className="rounded-[3px] border border-white/12 bg-black/45 px-2.5 py-1 font-mono-tabular text-[11px] text-white/60"
-                      >
-                        {stage} · Pending
-                      </span>
-                    ))}
+          {/* (C) Recommended Strategy Card */}
+          <section
+            aria-label="Recommended strategy"
+            className="flex flex-col justify-between rounded-[8px] border border-white/12 bg-[#0B0E11]/82 p-5 backdrop-blur-md lg:col-span-7"
+          >
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+                <div className="flex items-center gap-2">
+                  <Cpu className="h-4 w-4 text-[#AFDDFF]" />
+                  <h2 className="font-display text-sm font-semibold text-white">
+                    Recommended Strategy
+                  </h2>
+                </div>
+                {recommendation && (
+                  <StatusPill tone={recommendation.verificationTone}>
+                    {recommendation.verificationLabel}
+                  </StatusPill>
+                )}
+              </div>
+
+              {recommendation ? (
+                <div className="mt-4 space-y-4">
+                  <div>
+                    <h3 className="font-display text-base font-semibold text-white">
+                      {recommendation.title}
+                    </h3>
+                    <p className="mt-1.5 text-xs leading-relaxed text-[var(--axiom-ink-secondary)]">
+                      {recommendation.reason}
+                    </p>
                   </div>
-                  <p className="text-xs text-[var(--axiom-ink-secondary)]">
-                    No active investigation events exist for this live workspace yet.
-                  </p>
+
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <div className="rounded-[6px] border border-white/10 bg-black/40 p-3">
+                      <div className="text-[11px] text-[var(--axiom-ink-secondary)]">
+                        Est. Settlement
+                      </div>
+                      <div className="mt-1 font-mono-tabular text-xs font-semibold text-white">
+                        {recommendation.settlementLabel}
+                      </div>
+                    </div>
+                    <div className="rounded-[6px] border border-white/10 bg-black/40 p-3">
+                      <div className="text-[11px] text-[var(--axiom-ink-secondary)]">
+                        Est. Cost
+                      </div>
+                      <div className="mt-1 font-mono-tabular text-xs font-semibold text-white">
+                        {recommendation.costLabel}
+                      </div>
+                    </div>
+                    <div className="rounded-[6px] border border-white/10 bg-black/40 p-3">
+                      <div className="text-[11px] text-[var(--axiom-ink-secondary)]">
+                        Delivery Time
+                      </div>
+                      <div className="mt-1 font-mono-tabular text-xs font-semibold text-white">
+                        {recommendation.deliveryLabel}
+                      </div>
+                    </div>
+                    <div className="rounded-[6px] border border-white/10 bg-black/40 p-3">
+                      <div className="text-[11px] text-[var(--axiom-ink-secondary)]">
+                        Risk Check
+                      </div>
+                      <div className="mt-1 text-xs font-medium text-white">
+                        {recommendation.riskLabel}
+                      </div>
+                    </div>
+                  </div>
                 </div>
               ) : (
-                <ol className="mt-4 space-y-3 border-l border-white/12 pl-4">
-                  {model.timeline.map((ev) => (
-                    <li key={ev.id} className="relative">
-                      <span
-                        aria-hidden="true"
-                        className={`absolute -left-[21px] top-1.5 h-2.5 w-2.5 rounded-full border ${TIMELINE_DOT[ev.status]}`}
-                      />
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono-tabular text-[10px] font-semibold uppercase tracking-wider text-[#AFDDFF]">
-                            {ev.stageLabel}
-                          </span>
-                          <span className="font-display text-xs font-semibold text-white">
-                            {ev.title}
-                          </span>
-                        </div>
-                        <span className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
-                          {ev.status}
-                        </span>
-                      </div>
-                      <p className="mt-1 text-xs text-[var(--axiom-ink-secondary)]">
-                        {ev.description}
-                      </p>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                        {ev.modules.map((mod) => (
-                          <span
-                            key={mod}
-                            className="rounded-[2px] border border-white/10 bg-black/50 px-1.5 py-0.5 font-mono-tabular text-[9px] text-white/65"
-                          >
-                            {mod}
-                          </span>
-                        ))}
-                      </div>
-                    </li>
-                  ))}
-                </ol>
+                <div className="mt-6 space-y-3 py-4 text-center">
+                  <div className="font-display text-sm font-semibold text-white">
+                    {decisionLoading || evaluating
+                      ? "Evaluating funding strategies..."
+                      : "No strategy recommendation generated yet"}
+                  </div>
+                  <p className="mx-auto max-w-[46ch] text-xs text-[var(--axiom-ink-secondary)]">
+                    {validLiveObjectiveId
+                      ? "Run analysis to compare Hedera-local liquidity, cross-chain feasibility, and policy guardrails."
+                      : "Select or create an objective to generate a verified strategy recommendation."}
+                  </p>
+                  {validLiveObjectiveId && !evaluating && (
+                    <button
+                      type="button"
+                      onClick={() => void runLiveEvaluation()}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[6px] bg-[#AFDDFF] px-4 font-manrope text-xs font-medium text-black hover:bg-[#c8e8ff]"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Run Analysis
+                    </button>
+                  )}
+                </div>
               )}
-            </section>
+            </div>
+
+            {recommendation && (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-3.5">
+                <div className="flex items-center gap-2 text-xs text-[var(--axiom-ink-secondary)]">
+                  <Lock className="h-3.5 w-3.5 shrink-0 text-[#AFDDFF]" />
+                  <span>{recommendation.eligibilityNote}</span>
+                </div>
+                {recommendation.eligible ? (
+                  <button
+                    type="button"
+                    onClick={() => setContextTab("execution")}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[6px] bg-[#AFDDFF] px-4 font-manrope text-xs font-medium text-black hover:bg-[#c8e8ff]"
+                  >
+                    Review &amp; Approve Execution
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                ) : (
+                  <Link
+                    href={
+                      model.selectedObjective
+                        ? `/app/intelligence/strategies?objective=${encodeURIComponent(
+                            model.selectedObjective.id
+                          )}`
+                        : "/app/intelligence/strategies"
+                    }
+                    className="inline-flex items-center gap-1 font-manrope text-xs font-medium text-[#AFDDFF] hover:underline"
+                  >
+                    Compare alternatives
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </Link>
+                )}
+              </div>
+            )}
+          </section>
+        </div>
+
+        {/* Natural-Language Analysis Bar & Thread */}
+        <section
+          aria-label="Ask AXIOM about this objective"
+          className="rounded-[8px] border border-white/12 bg-[#0B0E11]/78 backdrop-blur-md"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-3">
+            <div className="flex items-center gap-2">
+              <MessageSquare className="h-4 w-4 text-[#AFDDFF]" />
+              <h2 className="font-display text-sm font-semibold text-white">
+                Ask AXIOM
+              </h2>
+              <span className="text-xs text-[var(--axiom-ink-secondary)]">
+                — natural-language analysis &amp; explanations
+              </span>
+            </div>
+            {messages.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowThread((v) => !v)}
+                className="font-manrope text-xs font-medium text-[#AFDDFF] hover:underline"
+              >
+                {showThread ? "Collapse thread" : `View thread (${messages.length})`}
+              </button>
+            )}
           </div>
 
-          {/* Secondary Contextual Column: 4 Tabs + Financial Authorization */}
-          <div className="space-y-5 xl:col-span-5">
-            {/* 4 Contextual Intelligence Panels */}
-            <Tabs.Root
-              value={contextTab}
-              onValueChange={(v) =>
-                setContextTab(
-                  v as "decision" | "strategies" | "evidence" | "execution"
-                )
-              }
-              className="rounded-[6px] border border-white/12 bg-[#0B0E11]/78 backdrop-blur-md"
-            >
-              <Tabs.List
-                aria-label="Contextual intelligence panels"
-                className="grid grid-cols-4 border-b border-white/10 bg-black/40 p-1"
+          <div className="flex flex-wrap gap-1.5 border-b border-white/10 bg-black/25 px-4 py-2.5">
+            {DEMO_PROMPT_SUGGESTIONS.map((prompt) => (
+              <button
+                key={prompt}
+                type="button"
+                disabled={!canCompose || isResponding}
+                onClick={() => submitQuestion(prompt)}
+                className="rounded-[4px] border border-white/12 bg-black/45 px-2.5 py-1 text-left font-manrope text-xs text-white/80 transition-colors hover:border-[#AFDDFF]/55 hover:text-[#AFDDFF] disabled:cursor-not-allowed disabled:opacity-45"
               >
-                {(
-                  [
-                    ["decision", "Decision"],
-                    ["strategies", "Strategies"],
-                    ["evidence", "Evidence"],
-                    ["execution", "Execution"],
-                  ] as const
-                ).map(([val, label]) => (
-                  <Tabs.Trigger
-                    key={val}
-                    value={val}
-                    className={`rounded-[4px] py-2 font-manrope text-xs font-medium transition-colors ${
-                      contextTab === val
-                        ? "bg-[#AFDDFF] text-black"
-                        : "text-white/70 hover:text-white"
-                    }`}
+                {prompt}
+              </button>
+            ))}
+          </div>
+
+          {showThread && (
+            <div className="max-h-[300px] space-y-2.5 overflow-y-auto px-4 py-3.5">
+              {messages.map((msg) => (
+                <div
+                  key={msg.id}
+                  className={`rounded-[6px] border p-3 text-xs ${
+                    msg.role === "user"
+                      ? "ml-6 border-[#AFDDFF]/30 bg-[#AFDDFF]/10 text-white"
+                      : msg.role === "system"
+                        ? "border-white/10 bg-black/45 text-[var(--axiom-ink-secondary)]"
+                        : "mr-4 border-white/12 bg-black/55 text-white/90"
+                  }`}
+                >
+                  <div className="mb-1 flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-medium text-[#AFDDFF]">
+                      {msg.role === "user"
+                        ? "You"
+                        : msg.role === "system"
+                          ? "Workspace"
+                          : "AXIOM"}
+                    </span>
+                    {msg.simulated && <StatusPill tone="warn">Simulated</StatusPill>}
+                  </div>
+                  <p className="leading-relaxed">{msg.content}</p>
+                  {msg.action && (
+                    <Link
+                      href={msg.action.href}
+                      className="mt-2 inline-flex items-center gap-1 font-manrope text-xs font-medium text-[#AFDDFF] hover:underline"
+                    >
+                      {msg.action.label}
+                      <ArrowRight className="h-3 w-3" />
+                    </Link>
+                  )}
+                </div>
+              ))}
+
+              {isResponding && (
+                <div className="mr-4 flex items-center justify-between gap-3 rounded-[6px] border border-white/12 bg-black/45 px-3 py-2.5 text-xs text-[#AFDDFF]">
+                  <span className="inline-flex items-center gap-2">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Running analysis...
+                  </span>
+                  <button
+                    type="button"
+                    onClick={cancelPendingReply}
+                    className="inline-flex items-center gap-1 text-xs text-white/75 hover:text-white"
                   >
-                    {label}
-                  </Tabs.Trigger>
-                ))}
-              </Tabs.List>
+                    <X className="h-3 w-3" />
+                    Cancel
+                  </button>
+                </div>
+              )}
 
-              {/* DECISION TAB */}
-              <Tabs.Content value="decision" className="space-y-4 p-4">
-                {model.decision ? (
-                  <>
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="font-mono-tabular text-[10px] text-[#AFDDFF]">
-                          SELECTED STRATEGY {model.decision.isEstimate ? "· ESTIMATE" : ""}
-                        </div>
-                        <h3 className="mt-1 font-display text-sm font-semibold text-white">
-                          {model.decision.strategyName}
-                        </h3>
-                      </div>
-                      <span className="rounded-[3px] border border-[var(--axiom-warn)]/40 bg-[var(--axiom-warn-dim)] px-2 py-0.5 font-mono-tabular text-[10px] text-[var(--axiom-warn)]">
-                        {model.decision.verificationStatus.toUpperCase()}
-                      </span>
-                    </div>
+              {chatError && (
+                <div className="rounded-[6px] border border-[var(--axiom-danger)]/35 bg-[var(--axiom-danger-dim)] p-3 text-xs">
+                  <div className="flex items-center gap-1.5 font-medium text-[var(--axiom-danger)]">
+                    <ShieldAlert className="h-3.5 w-3.5" />
+                    Analysis request interrupted
+                  </div>
+                  <p className="mt-1 text-white/85">
+                    {formatFriendlyErrorMessage(chatError.message, "analysis")}
+                  </p>
+                  <div className="mt-2 flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => submitQuestion(chatError.lastQuestion)}
+                      className="inline-flex items-center gap-1 rounded-[4px] border border-white/20 bg-black/55 px-2.5 py-1 text-xs text-white"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      Retry
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setChatError(null)}
+                      className="text-xs text-white/65 hover:text-white"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
-                    <p className="text-xs leading-relaxed text-[var(--axiom-ink-secondary)]">
-                      {model.decision.justification}
-                    </p>
+          {serverReady && parsedGoalFromDraft && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 bg-[#AFDDFF]/8 px-4 py-2 text-xs">
+              <span className="text-white/90">
+                Detected objective:{" "}
+                <strong>
+                  {parsedGoalFromDraft.targetAmount ?? ""} {parsedGoalFromDraft.asset ?? effectiveWorkspace.defaultSettlementAsset}
+                </strong>
+                {parsedGoalFromDraft.deadlinePreset
+                  ? ` within ${parsedGoalFromDraft.deadlinePreset}`
+                  : ""}
+              </span>
+              <button
+                type="button"
+                disabled={creatingFromPrompt}
+                onClick={() => void handleCreateFromNaturalLanguage(draftInput)}
+                className="inline-flex items-center gap-1.5 rounded-[5px] bg-[#AFDDFF] px-3 py-1 font-manrope text-xs font-medium text-black hover:bg-[#c8e8ff] disabled:opacity-50"
+              >
+                {creatingFromPrompt ? "Creating..." : "Create & Analyze Objective"}
+              </button>
+            </div>
+          )}
 
-                    <div className="grid grid-cols-2 gap-2.5 font-mono-tabular text-xs">
-                      <div className="rounded-[4px] border border-white/10 bg-black/45 p-2.5">
-                        <div className="text-[10px] text-[var(--axiom-ink-secondary)]">
-                          EST. COST
-                        </div>
-                        <div className="mt-0.5 text-white">
-                          {model.decision.estimatedCostLabel}
-                        </div>
-                      </div>
-                      <div className="rounded-[4px] border border-white/10 bg-black/45 p-2.5">
-                        <div className="text-[10px] text-[var(--axiom-ink-secondary)]">
-                          EST. DELIVERY
-                        </div>
-                        <div className="mt-0.5 text-white">
-                          {model.decision.estimatedDeliveryLabel}
-                        </div>
-                      </div>
-                    </div>
+          <form
+            onSubmit={handleFormSubmit}
+            className="flex items-center gap-2 border-t border-white/10 bg-black/35 p-3"
+          >
+            <input
+              type="text"
+              value={draftInput}
+              disabled={!canCompose || isResponding || creatingFromPrompt}
+              onChange={(e) => setDraftInput(e.target.value)}
+              placeholder={
+                model.isDemo
+                  ? "Ask about strategy choices, risk, delays, or constraints..."
+                  : serverReady
+                    ? model.selectedObjective
+                      ? "Ask about strategies, risk, or type a new goal (e.g. I need 50 USDC within 10 minutes)..."
+                      : "Describe a goal (e.g. I need 50 USDC on Hedera within 10 minutes)..."
+                    : "Sign in to your workspace to run live objective analysis"
+              }
+              aria-label="Ask objective question or describe a goal"
+              className="min-h-[38px] min-w-0 flex-1 rounded-[5px] border border-white/12 bg-black/55 px-3 font-manrope text-xs text-white placeholder:text-white/45 focus:border-[#AFDDFF] focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+            />
+            <button
+              type="submit"
+              disabled={!canCompose || isResponding || creatingFromPrompt || !draftInput.trim()}
+              className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-[5px] bg-[#AFDDFF] px-3.5 font-manrope text-xs font-medium text-black transition-colors hover:bg-[#c8e8ff] disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Ask</span>
+            </button>
+          </form>
+        </section>
 
-                    <div className="rounded-[4px] border border-[var(--axiom-warn)]/35 bg-[var(--axiom-warn-dim)] p-2.5 text-xs">
-                      <div className="font-mono-tabular text-[10px] font-semibold text-[var(--axiom-warn)]">
-                        KEY UNCERTAINTY
+        {/* (D) Clean 5-Tab Deep View (Strategy, Risk, Evidence, Execution, Decision Proof) */}
+        <Tabs.Root
+          value={contextTab}
+          onValueChange={(v) =>
+            setContextTab(
+              v as "strategy" | "risk" | "evidence" | "execution" | "proof"
+            )
+          }
+          className="rounded-[8px] border border-white/12 bg-[#0B0E11]/78 backdrop-blur-md"
+        >
+          <Tabs.List
+            aria-label="Objective details tabs"
+            className="flex overflow-x-auto border-b border-white/10 bg-black/35 px-2 pt-1"
+          >
+            {(
+              [
+                ["strategy", "Strategy"],
+                ["risk", "Risk"],
+                ["evidence", "Evidence"],
+                ["execution", "Execution"],
+                ["proof", "Decision Proof"],
+              ] as const
+            ).map(([val, label]) => (
+              <Tabs.Trigger
+                key={val}
+                value={val}
+                className={`whitespace-nowrap border-b-2 px-4 py-2.5 font-manrope text-xs font-medium transition-colors ${
+                  contextTab === val
+                    ? "border-[#AFDDFF] text-white"
+                    : "border-transparent text-[var(--axiom-ink-secondary)] hover:text-white"
+                }`}
+              >
+                {label}
+              </Tabs.Trigger>
+            ))}
+          </Tabs.List>
+
+          {/* STRATEGY TAB */}
+          <Tabs.Content value="strategy" className="space-y-3 p-5">
+            {liveDecision && liveDecision.searchResult.candidates.length > 0 ? (
+              <div className="space-y-2.5">
+                {liveDecision.searchResult.candidates.map((cand) => {
+                  const isChosen = cand.strategyId === liveDecision.selectedStrategyId;
+                  return (
+                    <div
+                      key={cand.strategyId}
+                      className={`rounded-[6px] border p-3.5 text-xs ${
+                        isChosen
+                          ? "border-[#AFDDFF]/45 bg-[#AFDDFF]/8"
+                          : "border-white/10 bg-black/40"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-display text-sm font-semibold text-white">
+                            {cand.label}
+                          </span>
+                          {isChosen && <StatusPill tone="ice">Recommended</StatusPill>}
+                        </div>
+                        <span className="font-mono-tabular text-xs text-white/85">
+                          Settlement: {fmtBaseUsdc(cand.estimatedSettlement)} · Cost:{" "}
+                          {fmtBaseUsdc(cand.estimatedCostUsdc)} · ~{cand.conservativeDurationSeconds}s
+                        </span>
                       </div>
-                      <p className="mt-1 text-white/85">
-                        {model.decision.uncertainty}
+                      <p className="mt-1.5 text-xs text-[var(--axiom-ink-secondary)]">
+                        {cand.tradeoffSummary}
                       </p>
                     </div>
-
-                    <div>
-                      <div className="font-mono-tabular text-[10px] text-[var(--axiom-ink-secondary)]">
-                        INVALIDATION CONDITIONS
-                      </div>
-                      <ul className="mt-1.5 space-y-1 text-xs text-white/80">
-                        {model.decision.invalidationConditions.map((cond) => (
-                          <li key={cond} className="flex items-start gap-1.5">
-                            <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-[#AFDDFF]" />
-                            <span>{cond}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-
-                    {/* Expandable EVSI Information Acquisition Drawer */}
-                    {model.acquisitions.length > 0 && (
-                      <div className="border-t border-white/10 pt-3">
-                        <button
-                          type="button"
-                          onClick={() => setShowEvsiDetails((s) => !s)}
-                          className="flex w-full items-center justify-between text-left font-mono-tabular text-[11px] text-[#AFDDFF]"
-                        >
-                          <span>INFORMATION ACQUISITION (EVSI SCHEMA)</span>
-                          {showEvsiDetails ? (
-                            <ChevronUp className="h-3.5 w-3.5" />
-                          ) : (
-                            <ChevronDown className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-                        {showEvsiDetails &&
-                          model.acquisitions.map((acq) => (
-                            <div
-                              key={acq.id}
-                              className="mt-2 space-y-1.5 rounded-[4px] border border-white/10 bg-black/45 p-3 text-xs"
-                            >
-                              <div className="font-semibold text-white">
-                                Gap: {acq.informationGap}
-                              </div>
-                              <div className="font-mono-tabular text-[11px] text-[var(--axiom-ink-secondary)]">
-                                Provider: {acq.proposedProvider}
-                              </div>
-                              <div className="font-mono-tabular text-[11px] text-white/85">
-                                Cost: {acq.purchaseCostUsdc} · Value:{" "}
-                                {acq.expectedValueUsdc}
-                              </div>
-                              <div className="font-mono-tabular text-[10px] text-[#AFDDFF]">
-                                Budget ceiling: {acq.remainingBudgetUsdc} · Not asset
-                                execution
-                              </div>
-                            </div>
-                          ))}
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <div className="space-y-3 py-4 text-center">
-                    <Cpu className="mx-auto h-5 w-5 text-[#AFDDFF]/70" />
-                    <div className="font-display text-sm font-semibold text-white">
-                      No decision summary available
-                    </div>
-                    <p className="text-xs text-[var(--axiom-ink-secondary)]">
-                      Decision synthesis requires an active financial objective
-                      and connected reasoning backend. Intelligence budget
-                      ceiling: {workspace.policy.maxIntelligenceBudgetUsdc} USDC.
-                    </p>
-                  </div>
-                )}
-              </Tabs.Content>
-
-              {/* STRATEGIES TAB */}
-              <Tabs.Content value="strategies" className="space-y-3 p-4">
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="space-y-2.5">
                 {model.strategies.map((strat) => (
                   <div
                     key={strat.id}
-                    className="rounded-[4px] border border-white/10 bg-black/45 p-3 text-xs"
+                    className="rounded-[6px] border border-white/10 bg-black/40 p-3.5 text-xs"
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="font-display font-semibold text-white">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-display text-sm font-semibold text-white">
                         {strat.label}
                       </span>
-                      <span className="shrink-0 rounded-[2px] border border-white/15 px-1.5 py-0.5 font-mono-tabular text-[10px] uppercase text-[#AFDDFF]">
-                        {strat.status}
-                      </span>
+                      <StatusPill
+                        tone={
+                          strat.status === "blocked"
+                            ? "danger"
+                            : strat.status === "simulated"
+                              ? "warn"
+                              : "neutral"
+                        }
+                      >
+                        {strat.status.replace(/_/g, " ")}
+                      </StatusPill>
                     </div>
-                    <div className="mt-1.5 font-mono-tabular text-[11px] text-white/80">
-                      Cost: {strat.estimatedCostLabel} · Time:{" "}
-                      {strat.estimatedTimeLabel}
+                    <div className="mt-1.5 font-mono-tabular text-xs text-white/80">
+                      Est. Cost: {strat.estimatedCostLabel} · Delivery: {strat.estimatedTimeLabel}
                     </div>
-                    <div className="mt-1 text-[11px] text-[var(--axiom-ink-secondary)]">
+                    <div className="mt-1 text-xs text-[var(--axiom-ink-secondary)]">
                       {strat.constraints.join(" · ")}
                     </div>
                   </div>
                 ))}
-                <Link
-                  href={
-                    model.selectedObjective
-                      ? `/app/intelligence/strategies?objective=${encodeURIComponent(
-                          model.selectedObjective.id
-                        )}`
-                      : "/app/intelligence/strategies"
-                  }
-                  className="inline-flex items-center gap-1 font-manrope text-xs font-medium text-[#AFDDFF] hover:underline"
-                >
-                  Open Strategy Lab
-                  <ArrowRight className="h-3 w-3" />
-                </Link>
-              </Tabs.Content>
+              </div>
+            )}
 
-              {/* EVIDENCE TAB */}
-              <Tabs.Content value="evidence" className="space-y-3 p-4">
-                {model.evidence.length === 0 ? (
-                  <div className="py-4 text-center text-xs text-[var(--axiom-ink-secondary)]">
-                    No evidence records collected yet.
-                  </div>
-                ) : (
-                  model.evidence.map((ev) => (
+            <div className="pt-1">
+              <Link
+                href={
+                  model.selectedObjective
+                    ? `/app/intelligence/strategies?objective=${encodeURIComponent(
+                        model.selectedObjective.id
+                      )}`
+                    : "/app/intelligence/strategies"
+                }
+                className="inline-flex items-center gap-1.5 font-manrope text-xs font-medium text-[#AFDDFF] hover:underline"
+              >
+                Open full Strategy Comparison
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
+          </Tabs.Content>
+
+          {/* RISK TAB */}
+          <Tabs.Content value="risk" className="space-y-3 p-5 text-xs">
+            {liveDecision && liveDecision.simulations.length > 0 ? (
+              <div className="space-y-2.5">
+                {liveDecision.simulations.map((sim) => {
+                  const failed = sim.scenarios.filter((s) => !s.feasibleUnderScenario);
+                  return (
                     <div
-                      key={ev.id}
-                      className="rounded-[4px] border border-white/10 bg-black/45 p-3 text-xs"
+                      key={sim.strategyId}
+                      className="rounded-[6px] border border-white/10 bg-black/40 p-3.5"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-1.5 font-display font-semibold text-white">
-                          <FileSearch className="h-3.5 w-3.5 text-[#AFDDFF]" />
-                          <span>{ev.source}</span>
-                        </div>
-                        <span className="rounded-[2px] border border-white/15 px-1.5 py-0.5 font-mono-tabular text-[10px] uppercase text-[#AFDDFF]">
-                          {ev.verificationStatus}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-display text-sm font-semibold text-white">
+                          {liveDecision.searchResult.candidates.find(
+                            (c) => c.strategyId === sim.strategyId
+                          )?.label ?? sim.strategyId}
                         </span>
+                        <StatusPill tone={sim.robustFeasible ? "success" : "warn"}>
+                          {sim.robustFeasible
+                            ? "Passed all 7 stress tests"
+                            : `${failed.length}/7 stress scenarios failed`}
+                        </StatusPill>
                       </div>
-                      <div className="mt-1 truncate font-mono-tabular text-[11px] text-white/75">
-                        Provider: {ev.providerIdentity} · ENS: {ev.ensStatus}
-                      </div>
-                      <div className="mt-1 text-[11px] text-[var(--axiom-ink-secondary)]">
-                        {ev.applicability} ({ev.freshnessLabel})
-                      </div>
+                      <p className="mt-1.5 text-[var(--axiom-ink-secondary)]">
+                        Worst-case remaining shortfall: {fmtBaseUsdc(sim.worstCaseShortfallUsdc)}
+                        {sim.failureBoundaries.length > 0
+                          ? ` · ${sim.failureBoundaries[0]}`
+                          : ""}
+                      </p>
                     </div>
-                  ))
-                )}
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="rounded-[6px] border border-white/10 bg-black/40 p-4 text-[var(--axiom-ink-secondary)]">
+                {model.decision
+                  ? model.decision.uncertainty
+                  : "Run analysis to stress-test liquidity depth, slippage shocks, and deadline margins."}
+              </div>
+            )}
 
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-2.5 text-xs">
-                  <Link
-                    href="/app/intelligence/evidence"
-                    className="inline-flex items-center gap-1 text-[#AFDDFF] hover:underline"
-                  >
-                    Evidence Explorer
-                    <ArrowRight className="h-3 w-3" />
-                  </Link>
-                  <Link
-                    href="/app/trust"
-                    className="inline-flex items-center gap-1 text-white/75 hover:text-[#AFDDFF]"
-                  >
-                    Trust Center
-                    <ArrowRight className="h-3 w-3" />
-                  </Link>
-                </div>
-              </Tabs.Content>
-
-              {/* EXECUTION TAB */}
-              <Tabs.Content value="execution" className="space-y-3 p-4 text-xs">
-                <div className="rounded-[4px] border border-white/10 bg-black/45 p-3">
-                  <div className="flex items-center justify-between font-mono-tabular">
-                    <span className="text-[10px] text-[var(--axiom-ink-secondary)]">
-                      EXECUTION LIFECYCLE
-                    </span>
-                    <span className="text-[11px] font-semibold uppercase text-[#AFDDFF]">
-                      {model.execution.status.replace(/_/g, " ")}
-                    </span>
-                  </div>
-                  <div className="mt-2 space-y-1 text-[11px] text-[var(--axiom-ink-secondary)]">
-                    <div>
-                      Capital location:{" "}
-                      <span className="font-mono-tabular text-white">
-                        {model.execution.committedCapitalLocation}
-                      </span>
-                    </div>
-                    <div>
-                      Destination settled:{" "}
-                      <span className="font-mono-tabular text-white">
-                        {model.execution.destinationSettled ? "Verified" : "No"}
-                      </span>
-                    </div>
-                    <div>
-                      Recovery state:{" "}
-                      <span className="text-white/85">
-                        {model.execution.recoveryStatus ?? "Standby"}
-                      </span>
-                    </div>
-                    <div>
-                      Tx / HCS references:{" "}
-                      <span className="font-mono-tabular text-white/70">
-                        {model.execution.txReferences.length > 0
-                          ? model.execution.txReferences.join(", ")
-                          : "None recorded"}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <Link
-                  href={
-                    model.selectedObjective
-                      ? `/app/activity/execution?objective=${encodeURIComponent(
-                          model.selectedObjective.id
-                        )}`
-                      : "/app/activity/execution"
-                  }
-                  className="inline-flex items-center gap-1 font-manrope text-xs font-medium text-[#AFDDFF] hover:underline"
-                >
-                  Open Execution Log
-                  <ArrowRight className="h-3 w-3" />
-                </Link>
-              </Tabs.Content>
-            </Tabs.Root>
-
-            {/* 5. Financial Authorization & Policy Guardrails */}
-            <section
-              aria-label="Financial authorization and workspace policies"
-              className="rounded-[6px] border border-white/12 bg-[#0B0E11]/78 p-4 backdrop-blur-md"
+            <Link
+              href={
+                model.selectedObjective
+                  ? `/app/intelligence/digital-twin?objective=${encodeURIComponent(
+                      model.selectedObjective.id
+                    )}`
+                  : "/app/intelligence/digital-twin"
+              }
+              className="inline-flex items-center gap-1.5 font-manrope text-xs font-medium text-[#AFDDFF] hover:underline"
             >
-              <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-3">
-                <div className="flex items-center gap-2">
-                  <Lock className="h-4 w-4 text-[#AFDDFF]" />
-                  <h2 className="font-display text-sm font-semibold text-white">
-                    Financial Authorization
-                  </h2>
-                </div>
-                <span className="font-mono-tabular text-[10px] text-[var(--axiom-accent)]">
-                  NON-CUSTODIAL
-                </span>
-              </div>
+              Open Risk &amp; Stress Testing
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </Tabs.Content>
 
-              <div className="mt-3 grid grid-cols-2 gap-2.5 font-mono-tabular text-xs">
-                <div className="rounded-[4px] border border-white/10 bg-black/45 p-2.5">
-                  <div className="text-[10px] text-[var(--axiom-ink-secondary)]">
-                    PER-OP / DAILY CAP
-                  </div>
-                  <div className="mt-0.5 text-white">
-                    {workspace.policy.maxPerOperationUsdc} /{" "}
-                    {workspace.policy.maxDailySpendUsdc} USDC
-                  </div>
-                </div>
-                <div className="rounded-[4px] border border-white/10 bg-black/45 p-2.5">
-                  <div className="text-[10px] text-[var(--axiom-ink-secondary)]">
-                    INTEL BUDGET
-                  </div>
-                  <div className="mt-0.5 text-white">
-                    {workspace.policy.maxIntelligenceBudgetUsdc} USDC
-                  </div>
-                </div>
-                <div className="rounded-[4px] border border-white/10 bg-black/45 p-2.5">
-                  <div className="text-[10px] text-[var(--axiom-ink-secondary)]">
-                    ALLOWED NETWORKS
-                  </div>
-                  <div className="mt-0.5 truncate text-white">
-                    {workspace.policy.allowedExecutionNetworks.join(", ")}
-                  </div>
-                </div>
-                <div className="rounded-[4px] border border-white/10 bg-black/45 p-2.5">
-                  <div className="text-[10px] text-[var(--axiom-ink-secondary)]">
-                    HUMAN APPROVAL
-                  </div>
-                  <div className="mt-0.5 text-white">
-                    {workspace.policy.requireHumanApproval ? "Required" : "Policy"}
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-3 rounded-[4px] border border-white/10 bg-black/45 p-3 text-xs">
-                <div className="flex items-start gap-2">
-                  {model.authorizationRequest ? (
-                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--axiom-warn)]" />
-                  ) : (
-                    <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#AFDDFF]" />
-                  )}
-                  <div className="space-y-1">
-                    <div className="font-medium text-white">
-                      {model.authorizationRequest
-                        ? model.authorizationRequest.proposedAction
-                        : "No pending execution authorization requests"}
+          {/* EVIDENCE TAB */}
+          <Tabs.Content value="evidence" className="space-y-3 p-5 text-xs">
+            {liveDecision?.evidencePortfolio && liveDecision.evidencePortfolio.evaluations.length > 0 && (
+              <div className="space-y-2">
+                {liveDecision.evidencePortfolio.evaluations.map((ev) => (
+                  <div
+                    key={`${ev.gapId}-${ev.providerId ?? "free"}`}
+                    className="rounded-[6px] border border-white/10 bg-black/40 p-3.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-medium text-white">
+                        {ev.providerEns ?? "On-chain Mirror / RPC source"}
+                      </span>
+                      <StatusPill
+                        tone={ev.decision === "acquire_x402" ? "ice" : "neutral"}
+                      >
+                        {explainEvsiDecision(ev.decision)}
+                      </StatusPill>
                     </div>
-                    <p className="text-[11px] text-[var(--axiom-ink-secondary)]">
-                      {model.authorizationRequest
-                        ? model.authorizationRequest.unavailableReason
-                        : "Connecting a wallet establishes read-only identity only and does not delegate signing authority."}
-                    </p>
+                    <p className="mt-1 text-[var(--axiom-ink-secondary)]">{ev.reason}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {model.evidence.length === 0 && !liveDecision ? (
+              <div className="py-4 text-center text-[var(--axiom-ink-secondary)]">
+                No evidence records collected yet.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {model.evidence.map((ev) => (
+                  <div
+                    key={ev.id}
+                    className="rounded-[6px] border border-white/10 bg-black/40 p-3.5"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="flex items-center gap-2 font-display text-xs font-semibold text-white">
+                        <FileSearch className="h-3.5 w-3.5 text-[#AFDDFF]" />
+                        <span>{ev.source}</span>
+                      </div>
+                      <StatusPill
+                        tone={
+                          ev.verificationStatus === "verified"
+                            ? "success"
+                            : ev.verificationStatus === "simulated"
+                              ? "warn"
+                              : "neutral"
+                        }
+                      >
+                        {ev.verificationStatus}
+                      </StatusPill>
+                    </div>
+                    <div className="mt-1 text-[var(--axiom-ink-secondary)]">
+                      {ev.applicability} ({ev.freshnessLabel})
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-4 pt-1">
+              <Link
+                href="/app/intelligence/evidence"
+                className="inline-flex items-center gap-1.5 font-manrope text-xs font-medium text-[#AFDDFF] hover:underline"
+              >
+                Open Evidence Review
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+              <Link
+                href="/app/trust"
+                className="inline-flex items-center gap-1.5 font-manrope text-xs text-white/75 hover:text-[#AFDDFF]"
+              >
+                Trust Center
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </div>
+          </Tabs.Content>
+
+          {/* EXECUTION TAB */}
+          <Tabs.Content value="execution" className="space-y-4 p-5 text-xs">
+            {server.isGenuine && server.serverId && validLiveObjectiveId ? (
+              <>
+                <SwapPanel
+                  workspaceId={server.serverId}
+                  objectiveId={validLiveObjectiveId}
+                  wallets={server.summary?.wallets ?? []}
+                />
+                <ExecutionLifecyclePanel
+                  workspaceId={server.serverId}
+                  objectiveId={validLiveObjectiveId}
+                  focus="intelligence"
+                />
+              </>
+            ) : (
+              <div className="rounded-[6px] border border-white/10 bg-black/40 p-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-white">Execution Status</span>
+                  <StatusPill tone="neutral">
+                    {model.execution.status.replace(/_/g, " ")}
+                  </StatusPill>
+                </div>
+                <p className="text-[var(--axiom-ink-secondary)]">
+                  Capital location: {model.execution.committedCapitalLocation} · Destination settled:{" "}
+                  {model.execution.destinationSettled ? "Verified" : "Pending"}
+                </p>
+              </div>
+            )}
+
+            <Link
+              href={
+                model.selectedObjective
+                  ? `/app/activity/execution?objective=${encodeURIComponent(
+                      model.selectedObjective.id
+                    )}`
+                  : "/app/activity/execution"
+              }
+              className="inline-flex items-center gap-1.5 font-manrope text-xs font-medium text-[#AFDDFF] hover:underline"
+            >
+              Open Full Execution Workspace
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </Tabs.Content>
+
+          {/* DECISION PROOF TAB */}
+          <Tabs.Content value="proof" className="space-y-4 p-5 text-xs">
+            {liveDecision?.debateAndProof.primaryVerification ? (
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="rounded-[6px] border border-[var(--axiom-success)]/30 bg-[var(--axiom-success-dim)]/40 p-3.5">
+                    <div className="font-medium text-[var(--axiom-success)]">
+                      Passed Guardrails (
+                      {liveDecision.debateAndProof.primaryVerification.verifiedConstraints.length})
+                    </div>
+                    <ul className="mt-2 space-y-1 text-white/85">
+                      {liveDecision.debateAndProof.primaryVerification.verifiedConstraints.map(
+                        (c) => (
+                          <li key={c} className="flex items-start gap-1.5">
+                            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--axiom-success)]" />
+                            <span>{c}</span>
+                          </li>
+                        )
+                      )}
+                    </ul>
+                  </div>
+
+                  <div className="rounded-[6px] border border-white/10 bg-black/40 p-3.5">
+                    <div className="font-medium text-white">
+                      Failed / Blocking Checks (
+                      {liveDecision.debateAndProof.primaryVerification.failedConstraints.length})
+                    </div>
+                    {liveDecision.debateAndProof.primaryVerification.failedConstraints.length ===
+                    0 ? (
+                      <p className="mt-2 text-[var(--axiom-ink-secondary)]">
+                        None — independent verification passed all constraints.
+                      </p>
+                    ) : (
+                      <ul className="mt-2 space-y-1 text-[var(--axiom-warn)]">
+                        {liveDecision.debateAndProof.primaryVerification.failedConstraints.map(
+                          (c) => (
+                            <li key={c} className="flex items-start gap-1.5">
+                              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                              <span>{c}</span>
+                            </li>
+                          )
+                        )}
+                      </ul>
+                    )}
                   </div>
                 </div>
+
+                {liveDecision.debateAndProof.findings.length > 0 && (
+                  <div className="rounded-[6px] border border-white/10 bg-black/40 p-3.5">
+                    <div className="font-medium text-white">
+                      Independent Review Findings
+                    </div>
+                    <ul className="mt-2 space-y-1.5 text-[var(--axiom-ink-secondary)]">
+                      {liveDecision.debateAndProof.findings.map((f) => (
+                        <li key={f.findingId}>
+                          <strong className="text-white">{f.severity}:</strong> {f.description}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
-            </section>
-          </div>
-        </div>
+            ) : model.decision ? (
+              <div className="space-y-3">
+                <div className="rounded-[6px] border border-white/10 bg-black/40 p-3.5">
+                  <div className="font-medium text-white">
+                    Invalidation Conditions
+                  </div>
+                  <ul className="mt-2 space-y-1 text-[var(--axiom-ink-secondary)]">
+                    {model.decision.invalidationConditions.map((cond) => (
+                      <li key={cond} className="flex items-start gap-2">
+                        <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#AFDDFF]" />
+                        <span>{cond}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-[6px] border border-white/10 bg-black/40 p-4 text-[var(--axiom-ink-secondary)]">
+                Policy guardrails: max {effectiveWorkspace.policy.maxPerOperationUsdc} USDC/op ·{" "}
+                {effectiveWorkspace.policy.maxDailySpendUsdc} USDC/day ·{" "}
+                {effectiveWorkspace.policy.requireHumanApproval
+                  ? "Human approval required"
+                  : "Policy-bounded"}
+                . Run analysis to inspect full independent verification proof.
+              </div>
+            )}
+
+            <div className="flex items-center gap-2 rounded-[6px] border border-white/10 bg-black/35 px-3.5 py-2.5 text-[var(--axiom-ink-secondary)]">
+              <ShieldCheck className="h-4 w-4 shrink-0 text-[#AFDDFF]" />
+              <span>
+                Non-custodial boundary: connecting a wallet never grants automatic signing or transfer authority.
+              </span>
+            </div>
+          </Tabs.Content>
+        </Tabs.Root>
+
+        {/* (E) Expandable Advanced Technical Details */}
+        {server.isGenuine && server.serverId && (
+          <TechnicalDisclosure
+            title="Advanced Technical Details"
+            subtitle="World model state, calibration metrics, raw trace IDs, and infrastructure diagnostics"
+          >
+            <MonitoringStatus workspaceId={server.serverId} />
+            <HederaDefiStatus workspaceId={server.serverId} />
+            <WorldModelPanel
+              workspaceId={server.serverId}
+              objectiveId={model.selectedObjective?.id}
+              focus="intelligence"
+            />
+            <IntelligenceDecisionPanel
+              workspaceId={server.serverId}
+              objectiveId={model.selectedObjective?.id}
+              focus="intelligence"
+            />
+            {validLiveObjectiveId && (
+              <AgentRunPanel
+                workspaceId={server.serverId}
+                objectiveId={validLiveObjectiveId}
+              />
+            )}
+            {liveDecision && (
+              <div className="rounded-[6px] border border-white/10 bg-black/40 p-3 font-mono-tabular text-[11px] text-white/75">
+                Decision ID: {liveDecision.id} · World Rev: {liveDecision.worldRevisionHash} · Policy v
+                {liveDecision.policyVersion}
+              </div>
+            )}
+          </TechnicalDisclosure>
+        )}
       </div>
     </PageContainer>
   );

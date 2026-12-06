@@ -62,16 +62,20 @@ export interface WorkspaceActivityResponse {
 }
 
 const serverIdCache = new Map<string, string>();
+const inflightServerIdResolution = new Map<string, Promise<string | null>>();
+const inflightBalanceRefreshes = new Map<string, ReturnType<typeof executeRefreshTreasuryBalances>>();
 let cacheOwnerUserId: string | null = null;
 
 export function clearServerWorkspaceIdCache(): void {
   serverIdCache.clear();
+  inflightServerIdResolution.clear();
   cacheOwnerUserId = null;
 }
 
 export function rememberServerWorkspaceId(userId: string, localOrServerId: string, serverId: string): void {
   if (cacheOwnerUserId && cacheOwnerUserId !== userId) {
     serverIdCache.clear();
+    inflightServerIdResolution.clear();
   }
   cacheOwnerUserId = userId;
   serverIdCache.set(localOrServerId, serverId);
@@ -85,30 +89,58 @@ export async function resolveServerWorkspaceId(
   if (workspace.mode === "demo") return null;
   if (cacheOwnerUserId !== userId) {
     serverIdCache.clear();
+    inflightServerIdResolution.clear();
     cacheOwnerUserId = userId;
   }
   const cached = serverIdCache.get(workspace.id);
   if (cached) return cached;
 
-  const res = await apiRequest<ServerWorkspaceEntry[]>("/api/workspaces?view=records");
-  if (!("data" in res)) return null;
-  for (const row of res.data) {
-    rememberServerWorkspaceId(userId, row.id, row.id);
-    if (row.importRef) rememberServerWorkspaceId(userId, row.importRef, row.id);
-  }
-  return serverIdCache.get(workspace.id) ?? null;
+  const inflightKey = `${userId}:${workspace.id}`;
+  const existing = inflightServerIdResolution.get(inflightKey);
+  if (existing) return existing;
+
+  const promise = (async () => {
+    const res = await apiRequest<ServerWorkspaceEntry[]>("/api/workspaces?view=records");
+    if (!("data" in res)) return null;
+    for (const row of res.data) {
+      rememberServerWorkspaceId(userId, row.id, row.id);
+      if (row.importRef) rememberServerWorkspaceId(userId, row.importRef, row.id);
+    }
+    return serverIdCache.get(workspace.id) ?? null;
+  })().finally(() => {
+    inflightServerIdResolution.delete(inflightKey);
+  });
+
+  inflightServerIdResolution.set(inflightKey, promise);
+  return promise;
 }
 
 export const fetchTreasurySummary = (serverId: string, refresh = false) =>
-  apiRequest<TreasurySummary>(`/api/workspaces/${serverId}/treasury${refresh ? "?refresh=1" : ""}`);
+  apiRequest<TreasurySummary>(
+    `/api/workspaces/${serverId}/treasury${refresh ? "?refresh=1" : ""}`,
+    undefined,
+    "GET",
+    refresh ? 30_000 : 15_000
+  );
 
-export const refreshTreasuryBalances = (serverId: string) =>
-  apiRequest<{ summary: TreasurySummary; snapshotsRecorded: number; observationErrors: string[] }>(
+function executeRefreshTreasuryBalances(serverId: string) {
+  return apiRequest<{ summary: TreasurySummary; snapshotsRecorded: number; observationErrors: string[] }>(
     `/api/workspaces/${serverId}/treasury`,
     {},
     "POST",
-    35_000
+    30_000
   );
+}
+
+export const refreshTreasuryBalances = (serverId: string) => {
+  const existing = inflightBalanceRefreshes.get(serverId);
+  if (existing) return existing;
+  const promise = executeRefreshTreasuryBalances(serverId).finally(() => {
+    inflightBalanceRefreshes.delete(serverId);
+  });
+  inflightBalanceRefreshes.set(serverId, promise);
+  return promise;
+};
 
 export const fetchWorkspaceWallets = (serverId: string) =>
   apiRequest<WalletRecord[]>(`/api/workspaces/${serverId}/wallets`);
@@ -175,7 +207,7 @@ export const updateWorkspaceMetadata = (
 ) => apiRequest<WorkspaceRecord>(`/api/workspaces/${serverId}`, patch, "PATCH");
 
 export const fetchWorkspaceActivity = (serverId: string) =>
-  apiRequest<WorkspaceActivityResponse>(`/api/workspaces/${serverId}/activity`);
+  apiRequest<WorkspaceActivityResponse>(`/api/workspaces/${serverId}/activity`, undefined, "GET", 25_000);
 
 // Adapters converting authoritative Postgres records into existing frontend view-model inputs ----------
 
@@ -402,28 +434,31 @@ export function toPolicyHistoryFromVersions(
 
 export const fetchWorkspaceUniswap = (serverId: string, owner?: string) =>
   apiRequest<{ environment: string; capabilities: Array<{ id: string; status: string; detail: string }>; tokenAccess: unknown }>(
-    `/api/workspaces/${serverId}/uniswap${owner ? `?owner=${encodeURIComponent(owner)}` : ""}`
+    `/api/workspaces/${serverId}/uniswap${owner ? `?owner=${encodeURIComponent(owner)}` : ""}`,
+    undefined,
+    "GET",
+    25_000
   );
 
 export const quoteWorkspaceUniswap = (
   serverId: string,
   body: { tokenIn: string; tokenOut: string; amountIn?: string; amountOut?: string; slippageBps: number; sender: string; recipient?: string }
-) => apiRequest<UniswapQuoteResult>(`/api/workspaces/${serverId}/uniswap`, body, "POST");
+) => apiRequest<UniswapQuoteResult>(`/api/workspaces/${serverId}/uniswap`, body, "POST", 25_000);
 
 export const prepareWorkspaceUniswapSwap = (serverId: string, body: Record<string, unknown>) =>
-  apiRequest<Record<string, unknown>>(`/api/workspaces/${serverId}/uniswap/prepare`, body, "POST");
+  apiRequest<Record<string, unknown>>(`/api/workspaces/${serverId}/uniswap/prepare`, body, "POST", 25_000);
 
 export const fetchWorkspaceCrossChain = (serverId: string, objectiveId?: string) =>
   apiRequest<{
     environment: string;
     capabilities: Array<{ id: string; status: string; detail: string }>;
     transfers: CrossChainTransferRecord[];
-  }>(`/api/workspaces/${serverId}/cross-chain${objectiveId ? `?objectiveId=${encodeURIComponent(objectiveId)}` : ""}`);
+  }>(`/api/workspaces/${serverId}/cross-chain${objectiveId ? `?objectiveId=${encodeURIComponent(objectiveId)}` : ""}`, undefined, "GET", 25_000);
 
 export const quoteWorkspaceCrossChain = (
   serverId: string,
   body: { objectiveId: string; amountUsdt0?: string; slippageBps?: number; recipientHederaAccount?: string; sourceWalletId?: string }
-) => apiRequest<CrossChainRouteQuote>(`/api/workspaces/${serverId}/cross-chain`, { action: "quote", ...body }, "POST");
+) => apiRequest<CrossChainRouteQuote>(`/api/workspaces/${serverId}/cross-chain`, { action: "quote", ...body }, "POST", 25_000);
 
 export const createWorkspaceCrossChainTransfer = (serverId: string, body: Record<string, unknown>) =>
   apiRequest<CrossChainTransferRecord>(`/api/workspaces/${serverId}/cross-chain`, { action: "create", ...body }, "POST");
@@ -453,32 +488,35 @@ export const fetchWorkspaceX402 = (serverId: string) =>
     payments: X402PaymentRecord[];
     budget: { totalBudgetUsdc: string; committedSpendUsdc: string; remainingBudgetUsdc: string };
     facilitator: { status: string; facilitatorUrl: string; schemes?: string[]; networks?: string[]; error?: string };
-  }>(`/api/workspaces/${serverId}/x402`);
+  }>(`/api/workspaces/${serverId}/x402`, undefined, "GET", 25_000);
 
 export const probeWorkspaceX402 = (
   serverId: string,
   body: { providerId: string; objectiveId?: string; resourcePath?: string; evsiExpectedValueUsdc?: string }
-) => apiRequest<Record<string, unknown>>(`/api/workspaces/${serverId}/x402`, body, "POST");
+) => apiRequest<Record<string, unknown>>(`/api/workspaces/${serverId}/x402`, body, "POST", 25_000);
 
 export const updateWorkspaceX402Payment = (
   serverId: string,
   paymentId: string,
   body: { action: "approve_and_settle" | "reject" | "reconcile"; signedPaymentHeader?: string }
-) => apiRequest<Record<string, unknown>>(`/api/workspaces/${serverId}/x402/${paymentId}`, body, "PATCH");
+) => apiRequest<Record<string, unknown>>(`/api/workspaces/${serverId}/x402/${paymentId}`, body, "PATCH", 30_000);
 
 export const fetchWorkspaceHcsTopics = (serverId: string) =>
   apiRequest<{ topics: HcsTopicRecord[]; capabilities: Array<{ id: string; status: string; detail: string }> }>(
-    `/api/workspaces/${serverId}/audit/topics`
+    `/api/workspaces/${serverId}/audit/topics`,
+    undefined,
+    "GET",
+    25_000
   );
 
 export const createWorkspaceHcsTopic = (serverId: string, memo?: string) =>
-  apiRequest<HcsTopicRecord>(`/api/workspaces/${serverId}/audit/topics`, { memo }, "POST");
+  apiRequest<HcsTopicRecord>(`/api/workspaces/${serverId}/audit/topics`, { memo }, "POST", 30_000);
 
 export const anchorWorkspaceAuditRecord = (serverId: string, auditRecordId: string) =>
-  apiRequest<HcsAnchorReceipt>(`/api/workspaces/${serverId}/audit/anchor`, { auditRecordId }, "POST");
+  apiRequest<HcsAnchorReceipt>(`/api/workspaces/${serverId}/audit/anchor`, { auditRecordId }, "POST", 30_000);
 
 export const verifyWorkspaceAuditAnchor = (serverId: string, auditRecordId: string) =>
-  apiRequest<Record<string, unknown>>(`/api/workspaces/${serverId}/audit/anchor?auditRecordId=${encodeURIComponent(auditRecordId)}`);
+  apiRequest<Record<string, unknown>>(`/api/workspaces/${serverId}/audit/anchor?auditRecordId=${encodeURIComponent(auditRecordId)}`, undefined, "GET", 25_000);
 
 export const fetchWorkspaceAgentIdentity = (serverId: string, network?: "mainnet" | "sepolia", tokenId?: string) => {
   const qs = new URLSearchParams();
@@ -489,7 +527,7 @@ export const fetchWorkspaceAgentIdentity = (serverId: string, network?: "mainnet
     identities: AgentIdentityRecord[];
     erc8004: Record<string, unknown>;
     authorityBoundary: Record<string, unknown>;
-  }>(`/api/workspaces/${serverId}/agent-identity${s ? `?${s}` : ""}`);
+  }>(`/api/workspaces/${serverId}/agent-identity${s ? `?${s}` : ""}`, undefined, "GET", 25_000);
 };
 
 export const registerWorkspaceAgentIdentity = (
@@ -580,12 +618,18 @@ export const evaluateWorkspaceObjectiveIntelligence = (
 
 export const fetchWorkspaceDemonstrations = (serverId: string) =>
   apiRequest<Record<string, unknown>>(
-    `/api/workspaces/${serverId}/intelligence?mode=demonstrations`
+    `/api/workspaces/${serverId}/intelligence?mode=demonstrations`,
+    undefined,
+    "GET",
+    45_000
   );
 
 export const fetchWorkspaceBenchmarkSuite = (serverId: string) =>
   apiRequest<Record<string, unknown>>(
-    `/api/workspaces/${serverId}/intelligence?mode=benchmark`
+    `/api/workspaces/${serverId}/intelligence?mode=benchmark`,
+    undefined,
+    "GET",
+    30_000
   );
 
 // Phase 08 Execution & Recovery client helpers
@@ -616,7 +660,10 @@ export const fetchWorkspaceExecutionPlans = (
   if (opts?.includeHistorical) qs.set("historical", "1");
   const s = qs.toString();
   return apiRequest<WorkspaceExecutionSummaryResponse>(
-    `/api/workspaces/${serverId}/execution-plans${s ? `?${s}` : ""}`
+    `/api/workspaces/${serverId}/execution-plans${s ? `?${s}` : ""}`,
+    undefined,
+    "GET",
+    25_000
   );
 };
 
@@ -630,9 +677,12 @@ export const triggerWorkspaceExecutionAction = (
     | { action: "reconcile"; operationId: string; txReference?: string }
     | { action: "recover"; planId: string; trigger: string; reason?: string; observedPartialSettled?: string }
     | { action: "demonstrations" }
-) => apiRequest<Record<string, unknown>>(`/api/workspaces/${serverId}/execution-plans`, body, "POST");
+) => apiRequest<Record<string, unknown>>(`/api/workspaces/${serverId}/execution-plans`, body, "POST", 35_000);
 
 export const fetchPhase08Demonstrations = (serverId: string) =>
   apiRequest<Record<string, unknown>>(
-    `/api/workspaces/${serverId}/execution-plans?mode=demonstrations`
+    `/api/workspaces/${serverId}/execution-plans?mode=demonstrations`,
+    undefined,
+    "GET",
+    35_000
   );

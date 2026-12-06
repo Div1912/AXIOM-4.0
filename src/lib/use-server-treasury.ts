@@ -28,6 +28,7 @@ const autoRefreshedIds = new Set<string>();
 export interface ServerTreasuryState {
   isGenuine: boolean;
   status: "idle" | "loading" | "ready" | "unauthorized" | "error";
+  backendStatus?: "online" | "checking" | "unauthorized" | "offline" | "demo";
   isRefreshing: boolean;
   serverId: string | null;
   error: string | null;
@@ -70,7 +71,7 @@ export function useServerTreasury(
   } | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
-  const loadForKey = useCallback(
+  const fetchBundle = useCallback(
     async (
       ws: TreasuryWorkspace,
       uid: string,
@@ -79,16 +80,15 @@ export function useServerTreasury(
     ) => {
       const serverId = await resolveServerWorkspaceId(ws, uid);
       if (!serverId) {
-        setLoaded({
+        return {
           key,
           serverId: null,
           summary: null,
-          policyVersions: [],
+          policyVersions: [] as FinancialPolicyRecord[],
           activity: null,
           error: "Workspace must be imported to your signed-in account.",
           unauthorized: true,
-        });
-        return;
+        };
       }
 
       const [sumRes, polRes, actRes] = await Promise.all([
@@ -102,16 +102,15 @@ export function useServerTreasury(
       ]);
 
       if ("error" in sumRes) {
-        setLoaded({
+        return {
           key,
           serverId,
           summary: null,
-          policyVersions: [],
+          policyVersions: [] as FinancialPolicyRecord[],
           activity: null,
           error: sumRes.error.message,
           unauthorized: sumRes.error.code === "unauthorized" || sumRes.error.code === "forbidden",
-        });
-        return;
+        };
       }
 
       let finalSummary = sumRes.data;
@@ -127,88 +126,42 @@ export function useServerTreasury(
         }
       }
 
-      setLoaded({
+      return {
         key,
         serverId,
         summary: finalSummary,
         policyVersions: polRes && "data" in polRes ? polRes.data.versions : [finalSummary.policy],
         activity: actRes && "data" in actRes ? actRes.data : null,
         error: null,
-      });
+      };
     },
     [includeActivity, includePolicies]
+  );
+
+  const loadForKey = useCallback(
+    async (
+      ws: TreasuryWorkspace,
+      uid: string,
+      key: string,
+      triggerRefreshIfEmpty: boolean
+    ) => {
+      const next = await fetchBundle(ws, uid, key, triggerRefreshIfEmpty);
+      setLoaded(next);
+    },
+    [fetchBundle]
   );
 
   useEffect(() => {
     if (!workspace || workspace.mode !== "wallet" || !userId || !fetchKey) return;
     let cancelled = false;
-    void (async () => {
-      const serverId = await resolveServerWorkspaceId(workspace, userId);
-      if (cancelled) return;
-      if (!serverId) {
-        setLoaded({
-          key: fetchKey,
-          serverId: null,
-          summary: null,
-          policyVersions: [],
-          activity: null,
-          error: "Workspace must be imported to your signed-in account.",
-          unauthorized: true,
-        });
-        return;
-      }
-
-      const [sumRes, polRes, actRes] = await Promise.all([
-        fetchTreasurySummary(serverId),
-        includePolicies
-          ? apiRequest<{ active: FinancialPolicyRecord | null; versions: FinancialPolicyRecord[] }>(
-              `/api/workspaces/${serverId}/policies`
-            )
-          : Promise.resolve(null),
-        includeActivity ? fetchWorkspaceActivity(serverId) : Promise.resolve(null),
-      ]);
-      if (cancelled) return;
-
-      if ("error" in sumRes) {
-        setLoaded({
-          key: fetchKey,
-          serverId,
-          summary: null,
-          policyVersions: [],
-          activity: null,
-          error: sumRes.error.message,
-          unauthorized: sumRes.error.code === "unauthorized" || sumRes.error.code === "forbidden",
-        });
-        return;
-      }
-
-      let finalSummary = sumRes.data;
-      if (
-        finalSummary.calculationInputs.observationStatus === "unavailable" &&
-        !autoRefreshedIds.has(serverId)
-      ) {
-        autoRefreshedIds.add(serverId);
-        const refRes = await refreshTreasuryBalances(serverId);
-        if (!cancelled && "data" in refRes) {
-          finalSummary = refRes.data.summary;
-        }
-      }
-      if (cancelled) return;
-
-      setLoaded({
-        key: fetchKey,
-        serverId,
-        summary: finalSummary,
-        policyVersions: polRes && "data" in polRes ? polRes.data.versions : [finalSummary.policy],
-        activity: actRes && "data" in actRes ? actRes.data : null,
-        error: null,
-      });
-    })();
+    void fetchBundle(workspace, userId, fetchKey, true).then((next) => {
+      if (!cancelled) setLoaded(next);
+    });
 
     return () => {
       cancelled = true;
     };
-  }, [fetchKey, includeActivity, includePolicies, userId, workspace]);
+  }, [fetchBundle, fetchKey, userId, workspace]);
 
   const activeLoaded = fetchKey && loaded?.key === fetchKey ? loaded : null;
 
@@ -250,6 +203,7 @@ export function useServerTreasury(
       return {
         isGenuine: false,
         status: "idle",
+        backendStatus: "demo",
         isRefreshing: false,
         serverId: null,
         error: null,
@@ -271,6 +225,7 @@ export function useServerTreasury(
       return {
         isGenuine: true,
         status: "loading",
+        backendStatus: "checking",
         isRefreshing: false,
         serverId: null,
         error: null,
@@ -292,6 +247,7 @@ export function useServerTreasury(
       return {
         isGenuine: true,
         status: "unauthorized",
+        backendStatus: "unauthorized",
         isRefreshing: false,
         serverId: null,
         error: auth.message ?? "Sign in required to load persisted workspace data.",
@@ -313,6 +269,7 @@ export function useServerTreasury(
       return {
         isGenuine: true,
         status: "loading",
+        backendStatus: "checking",
         isRefreshing,
         serverId: null,
         error: null,
@@ -334,6 +291,7 @@ export function useServerTreasury(
       return {
         isGenuine: true,
         status: activeLoaded.unauthorized ? "unauthorized" : "error",
+        backendStatus: activeLoaded.unauthorized ? "unauthorized" : "offline",
         isRefreshing,
         serverId: activeLoaded.serverId,
         error: activeLoaded.error ?? "Unable to load persisted treasury state.",
@@ -360,6 +318,7 @@ export function useServerTreasury(
     return {
       isGenuine: true,
       status: "ready",
+      backendStatus: "online",
       isRefreshing,
       serverId: activeLoaded.serverId,
       error: null,

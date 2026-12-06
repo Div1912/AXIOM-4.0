@@ -36,8 +36,9 @@ export function supportedOutput(net: HederaNet, tokenId: string) {
   return { tokenId, decimals: HEDERA_NETWORKS[net].usdcAsset.decimals };
 }
 
-/** HBAR to token pool state (WHBAR is the router's HBAR representation). A pool without reserves is not liquidity. */
-export async function liquidity(net: HederaNet, tokenOut: string) {
+const inflightLiquidity = new Map<string, Promise<Awaited<ReturnType<typeof fetchLiquidity>>>>();
+
+async function fetchLiquidity(net: HederaNet, tokenOut: string) {
   supportedOutput(net, tokenOut);
   const { factory, whbar } = SAUCERSWAP[net];
   const pair = (await read(net, evmAddress(factory), "getPair", [evmAddress(whbar), evmAddress(tokenOut)])) as string;
@@ -47,6 +48,19 @@ export async function liquidity(net: HederaNet, tokenOut: string) {
   const [reserveIn, reserveOut] = whbarFirst ? [r0, r1] : [r1, r0];
   return { available: reserveIn > BigInt(0) && reserveOut > BigInt(0), pool: pair.toLowerCase(), reserveIn: String(reserveIn), reserveOut: String(reserveOut),
     feeBps: Number(FEE_BPS) };
+}
+
+/** HBAR to token pool state (WHBAR is the router's HBAR representation). A pool without reserves is not liquidity. */
+export async function liquidity(net: HederaNet, tokenOut: string) {
+  supportedOutput(net, tokenOut);
+  const key = `${net}:${tokenOut}`;
+  const existing = inflightLiquidity.get(key);
+  if (existing) return existing;
+  const promise = fetchLiquidity(net, tokenOut).finally(() => {
+    inflightLiquidity.delete(key);
+  });
+  inflightLiquidity.set(key, promise);
+  return promise;
 }
 
 export interface SwapQuote {
@@ -95,13 +109,17 @@ export async function quoteSwap(net: HederaNet, q: { tokenOut: string; amountIn?
   if ((q.amountIn === undefined) === (q.amountOut === undefined)) throw new StoreError("invalid", "Provide exactly one of amountIn or amountOut.");
   const exact = BigInt(/^\d+$/.test(q.amountIn ?? q.amountOut ?? "") ? (q.amountIn ?? q.amountOut)! : "0");
   if (exact <= BigInt(0)) throw new StoreError("invalid", "Amounts must be positive integer base units.");
-  const pool = await liquidity(net, q.tokenOut);
-  if (!pool.available) throw new StoreError("conflict", "No SaucerSwap V1 liquidity for this pair.");
   const { router, whbar } = SAUCERSWAP[net];
   const path = [evmAddress(whbar), evmAddress(q.tokenOut)];
   const slip = BigInt(q.slippageBps);
   const mode = q.amountIn ? "exact_input" : "exact_output";
-  const amounts = (await read(net, evmAddress(router), mode === "exact_input" ? "getAmountsOut" : "getAmountsIn", [exact, path])) as bigint[];
+  const [pool, amounts, access, fees] = await Promise.all([
+    liquidity(net, q.tokenOut),
+    read(net, evmAddress(router), mode === "exact_input" ? "getAmountsOut" : "getAmountsIn", [exact, path]) as Promise<bigint[]>,
+    inspectTokenAccess(net, q.recipient, q.tokenOut),
+    mirror<{ fees: { gas: string; transaction_type: string }[] }>(net, "/api/v1/network/fees"),
+  ]);
+  if (!pool.available) throw new StoreError("conflict", "No SaucerSwap V1 liquidity for this pair.");
   const [amountIn, expectedOut] = [amounts[0], amounts[amounts.length - 1]];
   // Guaranteed on-chain constraints: exact input enforces minOut; exact output caps the payable HBAR (dust is refunded).
   const minOut = mode === "exact_input" ? (expectedOut * (BPS - slip)) / BPS : expectedOut;
@@ -112,7 +130,6 @@ export async function quoteSwap(net: HederaNet, q: { tokenOut: string; amountIn?
   const noFeeOut = (amountIn * rOut) / (rIn + amountIn);
   const bps = (num: bigint, den: bigint) => (den > BigInt(0) ? Number(((den - num) * BPS) / den) : 10_000);
 
-  const access = await inspectTokenAccess(net, q.recipient, q.tokenOut);
   if (!access.exists) throw new StoreError("invalid", "Recipient account does not exist.");
   // The recipient's EVM address as the network resolves it: an account with an EVM alias cannot receive the router's
   // token transfer at its long-zero address (verified on testnet), so the Mirror Node address is used.
@@ -132,7 +149,6 @@ export async function quoteSwap(net: HederaNet, q: { tokenOut: string; amountIn?
   } catch (err) {
     simulation = { status: "failed", detail: err instanceof StoreError ? err.message : "Simulation unavailable." };
   }
-  const fees = await mirror<{ fees: { gas: string; transaction_type: string }[] }>(net, "/api/v1/network/fees");
   const gasPrice = BigInt(fees?.fees.find((f) => f.transaction_type === "ContractCall")?.gas ?? "0");
   if (gasPrice <= BigInt(0)) throw new StoreError("unavailable", "Network gas price unavailable.");
   // Hedera charges at least 80% of the gas limit; the cap below is enforced by the network as the maximum fee.

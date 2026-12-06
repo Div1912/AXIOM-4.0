@@ -28,17 +28,13 @@ import {
 } from "lucide-react";
 import { PageContainer } from "@/components/app-shell/PageScaffold";
 import { useWallets } from "@/components/providers/WalletProvider";
-import {
-  CompactEmptyState,
-  CompactErrorBanner,
-  CompactLoadingSkeleton,
-} from "@/components/ui/StatePanels";
+import { CompactEmptyState, CompactErrorBanner, CompactLoadingSkeleton } from "@/components/ui/StatePanels";
+import { StatusPill, TechnicalDisclosure } from "@/components/ui/TechnicalDisclosure";
 import { SECTION_TABS } from "@/lib/app-navigation";
 import {
   buildExecutionModel,
   type ExecutionStepStatus,
 } from "@/lib/execution-model";
-import { HEDERA_NETWORKS } from "@/lib/networks";
 import {
   getAllObjectivesSnapshot,
   subscribeObjectivesStore,
@@ -155,7 +151,6 @@ export function ExecutionWorkspaceView() {
 
   if (!workspace || !model) return null;
 
-  const hederaNet = HEDERA_NETWORKS[workspace.environment];
   const objQuery = model.selectedObjective
     ? `?objective=${encodeURIComponent(model.selectedObjective.id)}`
     : "";
@@ -169,32 +164,16 @@ export function ExecutionWorkspaceView() {
         <div className="border-b border-white/10 pb-4">
           <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-end">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2 font-mono-tabular text-[11px]">
-                <span className="text-[#AFDDFF]">
-                  [ ACTIVITY // EXECUTION ]
-                </span>
-                <span className="text-white/30">·</span>
-                <span className="font-medium text-white">{workspace.name}</span>
-                <span
-                  className={`rounded-[3px] border px-1.5 py-0.5 text-[10px] ${
-                    model.isDemo
-                      ? "border-[var(--axiom-warn)]/40 bg-[var(--axiom-warn-dim)] text-[var(--axiom-warn)]"
-                      : "border-white/15 bg-black/50 text-[#AFDDFF]"
-                  }`}
-                >
-                  {model.isDemo
-                    ? "SIMULATION"
-                    : hederaNet.name.toUpperCase()}
-                </span>
-                <span className="rounded-[3px] border border-white/15 bg-black/50 px-1.5 py-0.5 text-[10px] text-white/75">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="font-graphik text-2xl tracking-tight text-white sm:text-[28px]">
+                  Execution
+                </h1>
+                <StatusPill tone={model.isDemo ? "warn" : "ice"}>
                   {model.statusLabel}
-                </span>
+                </StatusPill>
               </div>
-              <h1 className="mt-1 font-graphik text-2xl tracking-tight text-white sm:text-[28px]">
-                Execution
-              </h1>
-              <p className="mt-0.5 text-xs text-[var(--axiom-ink-secondary)]">
-                Track capital to settlement.
+              <p className="mt-1 text-sm text-[var(--axiom-ink-secondary)]">
+                Authorize verified routes, monitor confirmation, and track independent settlement verification.
               </p>
             </div>
 
@@ -295,12 +274,73 @@ export function ExecutionWorkspaceView() {
             />
           )}
 
-        {server.isGenuine && server.serverId && model.selectedObjective && (
-          <AgentRunPanel workspaceId={server.serverId} objectiveId={model.selectedObjective.id} compact />
-        )}
-        {server.isGenuine && server.serverId && (
-          <IntelligenceDecisionPanel workspaceId={server.serverId} objectiveId={model.selectedObjective?.id} focus="execution" compact />
-        )}
+        {/* Clear 4-Stage Execution Lifecycle Banner */}
+        <section
+          aria-label="Execution lifecycle stages"
+          className="rounded-[8px] border border-white/12 bg-[#0B0E11]/78 p-4 backdrop-blur-md"
+        >
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display text-sm font-semibold text-white">
+              Settlement Verification Lifecycle
+            </h2>
+            {effectiveWorkspace?.environment === "testnet" && (
+              <StatusPill tone="warn">
+                Testnet: Hedera-local routes active · Mainnet USDT0 bridge unsupported
+              </StatusPill>
+            )}
+          </div>
+          <ol className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              {
+                label: "1. Submitted",
+                active: model.timeline.some((s) =>
+                  ["Submitted", "Confirmed", "Settled"].includes(s.status)
+                ),
+                done: model.timeline.some((s) =>
+                  ["Confirmed", "Settled"].includes(s.status)
+                ),
+              },
+              {
+                label: "2. Confirmed",
+                active: model.timeline.some((s) =>
+                  ["Confirmed", "Settled"].includes(s.status)
+                ),
+                done: model.timeline.some((s) => s.status === "Settled"),
+              },
+              {
+                label: "3. Independently Verified Settlement",
+                active: Boolean(model.settlementRecord.completed),
+                done: Boolean(model.settlementRecord.completed),
+              },
+              {
+                label: "4. HCS Audit",
+                active: Boolean(model.settlementRecord.hcsAuditRef),
+                done: Boolean(model.settlementRecord.hcsAuditRef),
+              },
+            ].map((stage) => (
+              <li
+                key={stage.label}
+                className={`flex items-center gap-2 rounded-[6px] border px-3 py-2.5 text-xs ${
+                  stage.done
+                    ? "border-[var(--axiom-success)]/35 bg-[var(--axiom-success-dim)]/40 text-white"
+                    : stage.active
+                      ? "border-[#AFDDFF]/40 bg-[#AFDDFF]/10 text-[#AFDDFF]"
+                      : "border-white/10 bg-black/35 text-[var(--axiom-ink-secondary)]"
+                }`}
+              >
+                {stage.done ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--axiom-success)]" />
+                ) : stage.active ? (
+                  <Clock className="h-3.5 w-3.5 shrink-0 text-[#AFDDFF]" />
+                ) : (
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-white/25" />
+                )}
+                <span className="font-medium">{stage.label}</span>
+              </li>
+            ))}
+          </ol>
+        </section>
+
         {server.isGenuine && server.serverId && (
           <ExecutionLifecyclePanel workspaceId={server.serverId} objectiveId={model.selectedObjective?.id} focus="execution" />
         )}
@@ -837,33 +877,45 @@ export function ExecutionWorkspaceView() {
         {/* Contextual Navigation */}
         <section
           aria-label="Contextual links"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-white/12 bg-[#0B0E11]/78 px-4 py-3 text-xs backdrop-blur-md"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-white/12 bg-[#0B0E11]/78 px-4 py-3 text-xs backdrop-blur-md"
         >
           <span className="text-[var(--axiom-ink-secondary)]">
-            Execution monitor operates read-only until Phase 04+ signing &amp; HCS backends integrate.
+            Every transaction requires explicit authorization and independent destination settlement verification.
           </span>
           <div className="flex flex-wrap items-center gap-2">
             <Link
               href={`/app/intelligence${objQuery}`}
-              className="rounded-[4px] border border-white/15 bg-black/55 px-3 py-1.5 font-manrope font-medium text-white hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
+              className="rounded-[5px] border border-white/15 bg-black/55 px-3 py-1.5 font-manrope font-medium text-white hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
             >
               Intelligence
             </Link>
             <Link
               href="/app/treasury"
-              className="rounded-[4px] border border-white/15 bg-black/55 px-3 py-1.5 font-manrope font-medium text-white hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
+              className="rounded-[5px] border border-white/15 bg-black/55 px-3 py-1.5 font-manrope font-medium text-white hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
             >
               Treasury
             </Link>
             <Link
               href="/app/activity/audit"
-              className="inline-flex items-center gap-1 rounded-[4px] border border-white/15 bg-black/55 px-3 py-1.5 font-manrope font-medium text-white hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
+              className="inline-flex items-center gap-1 rounded-[5px] border border-white/15 bg-black/55 px-3 py-1.5 font-manrope font-medium text-white hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
             >
               <FileSearch className="h-3.5 w-3.5" />
               HCS Audit
             </Link>
           </div>
         </section>
+
+        {server.isGenuine && server.serverId && (
+          <TechnicalDisclosure
+            title="Advanced Technical Details"
+            subtitle="Orchestration run tasks and verified decision proofs"
+          >
+            {model.selectedObjective && (
+              <AgentRunPanel workspaceId={server.serverId} objectiveId={model.selectedObjective.id} compact />
+            )}
+            <IntelligenceDecisionPanel workspaceId={server.serverId} objectiveId={model.selectedObjective?.id} focus="execution" compact />
+          </TechnicalDisclosure>
+        )}
       </div>
     </PageContainer>
   );

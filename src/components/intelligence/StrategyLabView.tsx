@@ -1,16 +1,6 @@
 "use client";
 
-import { HederaDefiStatus } from "@/components/execution/SwapPanel";
-import { WorldModelPanel } from "@/components/execution/WorldModelPanel";
-import { AgentRunPanel } from "@/components/intelligence/AgentRunPanel";
-import { ExecutionLifecyclePanel } from "@/components/execution/ExecutionLifecyclePanel";
-import { IntelligenceDecisionPanel } from "@/components/intelligence/IntelligenceDecisionPanel";
-import {
-  useCallback,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import {
@@ -26,16 +16,24 @@ import {
   FileSearch,
   HelpCircle,
   Layers,
+  Loader2,
   Plus,
+  Sparkles,
   XCircle,
 } from "lucide-react";
 import { PageContainer } from "@/components/app-shell/PageScaffold";
+import { ExecutionLifecyclePanel } from "@/components/execution/ExecutionLifecyclePanel";
+import { HederaDefiStatus } from "@/components/execution/SwapPanel";
+import { WorldModelPanel } from "@/components/execution/WorldModelPanel";
+import { AgentRunPanel } from "@/components/intelligence/AgentRunPanel";
+import { IntelligenceDecisionPanel } from "@/components/intelligence/IntelligenceDecisionPanel";
 import { useWallets } from "@/components/providers/WalletProvider";
 import {
   CompactEmptyState,
   CompactErrorBanner,
   CompactLoadingSkeleton,
 } from "@/components/ui/StatePanels";
+import { StatusPill, TechnicalDisclosure } from "@/components/ui/TechnicalDisclosure";
 import { SECTION_TABS } from "@/lib/app-navigation";
 import { HEDERA_NETWORKS } from "@/lib/networks";
 import {
@@ -53,6 +51,7 @@ import {
   type StrategyVerificationBadge,
 } from "@/lib/strategy-lab";
 import {
+  formatIntegerTokenUnits,
   formatMicroUsd,
   formatObjectiveAmount,
   formatObjectiveDeadline,
@@ -65,13 +64,20 @@ import {
 } from "@/lib/trust-center";
 import { useServerTreasury } from "@/lib/use-server-treasury";
 import {
+  evaluateWorkspaceObjectiveIntelligence,
+  fetchWorkspaceDecisions,
+} from "@/lib/workspace-api";
+import {
   getActiveWorkspaceSnapshot,
   subscribeWorkspaceStore,
 } from "@/lib/workspace-storage";
+import type { FinancialDecisionRecord } from "@/types/intelligence";
 import type { TreasuryWorkspace } from "@/types/onboarding";
 
 const EMPTY_OBJECTIVES: StoredFinancialObjective[] = [];
 const EMPTY_PROVIDERS: StoredTrustProvider[] = [];
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 type SortField = "default" | "cost" | "time" | "settlement";
 
@@ -128,6 +134,35 @@ const SLICE_COLOR: Record<"ice" | "accent" | "muted", string> = {
   muted: "bg-white/35",
 };
 
+function fmtBaseUsdc(units: string | null | undefined): string {
+  if (units === null || units === undefined) return "Unavailable";
+  if (!/^-?\d+$/.test(units)) return units;
+  const neg = units.startsWith("-");
+  const abs = BigInt(neg ? units.slice(1) : units);
+  return `${neg ? "-" : ""}${formatIntegerTokenUnits(abs, 6, 2)} USDC`;
+}
+
+function explainEvsiOutcome(decision: string): string {
+  switch (decision) {
+    case "acquire_x402":
+      return "Purchased — expected savings exceeded probe cost";
+    case "use_free_source":
+      return "Skipped paid probe — free on-chain data is sufficient";
+    case "skip_negative_net_value":
+      return "Skipped — probe cost exceeds expected benefit";
+    case "skip_over_budget":
+      return "Skipped — exceeds workspace intelligence cap";
+    case "skip_past_deadline":
+      return "Skipped — too close to deadline";
+    case "skip_redundant_overlap":
+      return "Skipped — covered by existing evidence";
+    case "skip_no_decision_impact":
+      return "Skipped — does not alter strategy choice";
+    default:
+      return "Skipped — insufficient probabilistic data";
+  }
+}
+
 function CheckStatusIcon({ status }: { status: FeasibilityCheckStatus }) {
   if (status === "Passed") {
     return <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--axiom-success)]" />;
@@ -162,16 +197,19 @@ export function StrategyLabView() {
     () => EMPTY_PROVIDERS
   );
 
-  const [overrideObjectiveId, setOverrideObjectiveId] = useState<string | null>(
-    null
-  );
-  const [overrideStrategyId, setOverrideStrategyId] = useState<string | null>(
-    null
-  );
+  const [overrideObjectiveId, setOverrideObjectiveId] = useState<string | null>(null);
+  const [overrideStrategyId, setOverrideStrategyId] = useState<string | null>(null);
   const [sortField, setSortField] = useState<SortField>("default");
   const [sortAsc, setSortAsc] = useState(true);
   const [evaluationOpen, setEvaluationOpen] = useState(false);
   const [evsiOpen, setEvsiOpen] = useState(false);
+  const [liveDecisionState, setLiveDecisionState] = useState<{
+    objectiveId: string;
+    decision: FinancialDecisionRecord | null;
+  } | null>(null);
+  const [evaluating, setEvaluating] = useState(false);
+  const [evalError, setEvalError] = useState<string | null>(null);
+
   const server = useServerTreasury(workspace);
 
   const refreshLive = useCallback(async () => {
@@ -211,6 +249,61 @@ export function StrategyLabView() {
     wallets,
   ]);
 
+  const selectedObjId = model?.selectedObjective?.id ?? null;
+  const validLiveObjectiveId =
+    server.isGenuine && server.serverId && selectedObjId && UUID_RE.test(selectedObjId)
+      ? selectedObjId
+      : null;
+
+  const liveDecision =
+    validLiveObjectiveId && liveDecisionState?.objectiveId === validLiveObjectiveId
+      ? liveDecisionState.decision
+      : null;
+
+  useEffect(() => {
+    if (!server.isGenuine || !server.serverId || !validLiveObjectiveId) {
+      return;
+    }
+    const targetObjectiveId = validLiveObjectiveId;
+    let cancelled = false;
+    void fetchWorkspaceDecisions(server.serverId, {
+      objectiveId: targetObjectiveId,
+      limit: 1,
+    }).then((res) => {
+      if (cancelled) return;
+      if ("data" in res) {
+        setLiveDecisionState({
+          objectiveId: targetObjectiveId,
+          decision: res.data.decisions[0] ?? null,
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [server.isGenuine, server.serverId, validLiveObjectiveId]);
+
+  const runLiveEvaluation = useCallback(async () => {
+    if (!server.isGenuine || !server.serverId || !validLiveObjectiveId || evaluating) {
+      return;
+    }
+    setEvaluating(true);
+    setEvalError(null);
+    const res = await evaluateWorkspaceObjectiveIntelligence(server.serverId, {
+      objectiveId: validLiveObjectiveId,
+      persist: true,
+    });
+    setEvaluating(false);
+    if ("error" in res) {
+      setEvalError(res.error.message);
+      return;
+    }
+    setLiveDecisionState({
+      objectiveId: validLiveObjectiveId,
+      decision: res.data.decision,
+    });
+  }, [evaluating, server.isGenuine, server.serverId, validLiveObjectiveId]);
+
   const sortedCandidates = useMemo<StrategyCandidate[]>(() => {
     if (!model) return [];
     const list = [...model.candidates];
@@ -246,14 +339,15 @@ export function StrategyLabView() {
   if (workspace === undefined) {
     return (
       <PageContainer layout="intelligence">
-        <CompactLoadingSkeleton rows={4} label="Loading strategy lab..." />
+        <CompactLoadingSkeleton rows={4} label="Loading strategy comparison..." />
       </PageContainer>
     );
   }
 
-  if (!workspace || !model) return null;
+  if (!effectiveWorkspace || !model) return null;
 
-  const hederaNet = HEDERA_NETWORKS[workspace.environment];
+  const hederaNet = HEDERA_NETWORKS[effectiveWorkspace.environment];
+  const isTestnet = effectiveWorkspace.environment === "testnet";
   const objQuery = model.selectedObjective
     ? `?objective=${encodeURIComponent(model.selectedObjective.id)}`
     : "";
@@ -268,13 +362,13 @@ export function StrategyLabView() {
   };
 
   const eligibleDisplay = liveLoading
-    ? "Querying..."
+    ? "Updating..."
     : model.eligibleHederaMicro !== null
       ? `${formatMicroUsd(model.eligibleHederaMicro)} USDC`
       : "Unavailable";
 
   const gapDisplay = liveLoading
-    ? "Querying..."
+    ? "Updating..."
     : model.remainingShortfallMicro !== null
       ? model.selectedObjective?.asset === "HBAR"
         ? formatObjectiveAmount({
@@ -284,34 +378,37 @@ export function StrategyLabView() {
         : `${formatMicroUsd(model.remainingShortfallMicro)} USDC`
       : "Unavailable";
 
+  const liveCandidates = liveDecision?.searchResult.candidates ?? [];
+
   return (
     <PageContainer layout="intelligence">
-      <div className="space-y-4">
+      <div className="space-y-5">
         {/* 1. Page Header + Intelligence Section Tabs */}
-        <div className="border-b border-white/10 pb-4">
-          <div className="flex flex-col justify-between gap-3 lg:flex-row lg:items-end">
+        <div className="border-b border-white/10 pb-5">
+          <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-end">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2 font-mono-tabular text-[11px]">
-                <span className="text-[#AFDDFF]">
-                  [ INTELLIGENCE // STRATEGY LAB ]
-                </span>
-                <span className="text-white/30">·</span>
-                <span className="font-medium text-white">{workspace.name}</span>
-                <span
-                  className={`rounded-[3px] border px-1.5 py-0.5 text-[10px] ${
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h1 className="font-graphik text-2xl tracking-tight text-white sm:text-[28px]">
+                  Strategy Comparison
+                </h1>
+                <StatusPill
+                  tone={
                     model.isDemo
-                      ? "border-[var(--axiom-warn)]/40 bg-[var(--axiom-warn-dim)] text-[var(--axiom-warn)]"
-                      : "border-white/15 bg-black/50 text-[#AFDDFF]"
-                  }`}
+                      ? "warn"
+                      : server.status === "ready"
+                        ? "success"
+                        : "neutral"
+                  }
                 >
-                  {model.isDemo ? "SIMULATED PLANNER" : "PLANNER OFFLINE"}
-                </span>
+                  {model.isDemo
+                    ? "Simulated Planner"
+                    : server.status === "ready"
+                      ? "Live Strategy Engine"
+                      : "Engine Standby"}
+                </StatusPill>
               </div>
-              <h1 className="mt-1 font-graphik text-2xl tracking-tight text-white sm:text-[28px]">
-                Strategy Lab
-              </h1>
-              <p className="mt-0.5 text-xs text-[var(--axiom-ink-secondary)]">
-                Compare financial alternatives.
+              <p className="mt-1 text-sm text-[var(--axiom-ink-secondary)]">
+                Compare execution routes, costs, delivery windows, and policy checks before approving capital movement.
               </p>
             </div>
 
@@ -329,7 +426,7 @@ export function StrategyLabView() {
                   setEvaluationOpen(false);
                   setEvsiOpen(false);
                 }}
-                className="min-h-[36px] max-w-[240px] rounded-[4px] border border-white/15 bg-black/60 px-2.5 font-manrope text-xs text-white focus:border-[#AFDDFF] disabled:cursor-not-allowed disabled:opacity-55"
+                className="min-h-[38px] max-w-[240px] rounded-[6px] border border-white/15 bg-black/55 px-3 font-manrope text-xs text-white focus:border-[#AFDDFF] disabled:cursor-not-allowed disabled:opacity-55"
               >
                 {model.objectives.length === 0 ? (
                   <option value="">No active objectives</option>
@@ -342,9 +439,25 @@ export function StrategyLabView() {
                 )}
               </select>
 
+              {validLiveObjectiveId && (
+                <button
+                  type="button"
+                  disabled={evaluating}
+                  onClick={() => void runLiveEvaluation()}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[6px] bg-[#AFDDFF] px-3.5 font-manrope text-xs font-medium text-black transition-colors hover:bg-[#c8e8ff] disabled:opacity-50"
+                >
+                  {evaluating ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  {evaluating ? "Evaluating..." : "Evaluate Strategies"}
+                </button>
+              )}
+
               <Link
                 href="/app/intelligence/objectives/new"
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[4px] border border-white/15 bg-black/50 px-3 font-manrope text-xs font-medium text-white transition-colors hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[6px] border border-white/15 bg-black/45 px-3 font-manrope text-xs font-medium text-white transition-colors hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
               >
                 <Plus className="h-3.5 w-3.5" />
                 New Objective
@@ -354,7 +467,7 @@ export function StrategyLabView() {
 
           <nav
             aria-label="Intelligence sections"
-            className="mt-4 -mb-[17px] flex items-center gap-1 overflow-x-auto pb-px"
+            className="mt-5 -mb-[21px] flex items-center gap-1 overflow-x-auto pb-px"
           >
             {SECTION_TABS.intelligence.map((tab) => {
               const active = tab.href === "/app/intelligence/strategies";
@@ -381,105 +494,99 @@ export function StrategyLabView() {
           </nav>
         </div>
 
-        {/* Server Auth / Persistence Error */}
         {server.isGenuine &&
           (server.status === "unauthorized" || server.status === "error") && (
             <CompactErrorBanner
               title={
                 server.status === "unauthorized"
                   ? "Workspace authentication required"
-                  : "Unable to load persisted workspace"
+                  : "Unable to load workspace"
               }
               message={server.error ?? "Server check failed."}
               onRetry={() => void server.reload()}
               actionLabel={server.status === "unauthorized" ? "Sign in / Import" : undefined}
-              actionHref={server.status === "unauthorized" ? "/onboarding" : undefined}
+              actionHref={server.status === "unauthorized" ? "/app/onboarding" : undefined}
             />
           )}
 
-        {/* Live Network Failure Banner */}
+        {evalError && (
+          <CompactErrorBanner
+            title="Strategy evaluation interrupted"
+            message={evalError}
+            errorContext="analysis"
+            onRetry={() => void runLiveEvaluation()}
+          />
+        )}
+
         {!model.isDemo &&
           server.status === "ready" &&
           (activeHedera?.status === "error" ||
             activeUnichain?.status === "error") && (
             <CompactErrorBanner
-              title="Live balance query failed"
-              message="Strategy feasibility could not retrieve live Mirror/RPC balances."
+              title="Live balance query incomplete"
+              message="Strategy feasibility could not verify all Mirror/RPC balances."
               technicalDetail={
                 [activeHedera?.error, activeUnichain?.error]
                   .filter(Boolean)
                   .join(" · ") || null
               }
+              errorContext="network"
               onRetry={isRetryingLive ? undefined : () => void refreshLive()}
             />
           )}
 
-        {server.isGenuine && server.serverId && model.selectedObjective && (
-          <AgentRunPanel workspaceId={server.serverId} objectiveId={model.selectedObjective.id} compact />
-        )}
-        {server.isGenuine && server.serverId && <HederaDefiStatus workspaceId={server.serverId} />}
-        {server.isGenuine && server.serverId && (
-          <WorldModelPanel workspaceId={server.serverId} objectiveId={model.selectedObjective?.id} focus="strategies" compact />
-        )}
-        {server.isGenuine && server.serverId && (
-          <IntelligenceDecisionPanel workspaceId={server.serverId} objectiveId={model.selectedObjective?.id} focus="strategies" compact />
-        )}
-        {server.isGenuine && server.serverId && (
-          <ExecutionLifecyclePanel workspaceId={server.serverId} objectiveId={model.selectedObjective?.id} focus="strategies" compact />
-        )}
-
         {/* 2. Selected Objective Context */}
         <section
           aria-label="Selected objective context"
-          className="rounded-[6px] border border-white/12 bg-[#0B0E11]/78 px-4 py-3 backdrop-blur-md"
+          className="rounded-[8px] border border-white/12 bg-[#0B0E11]/78 px-5 py-4 backdrop-blur-md"
         >
           {model.selectedObjective ? (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
               <div>
-                <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
-                  Target Settlement
+                <div className="text-xs text-[var(--axiom-ink-secondary)]">
+                  Target Balance
                 </div>
-                <div className="mt-0.5 font-mono-tabular text-sm font-medium text-white">
+                <div className="mt-1 font-mono-tabular text-sm font-semibold text-white">
                   {formatObjectiveAmount(model.selectedObjective)}
                 </div>
               </div>
               <div>
-                <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
-                  Eligible Hedera
+                <div className="text-xs text-[var(--axiom-ink-secondary)]">
+                  Available Hedera
                 </div>
-                <div className="mt-0.5 font-mono-tabular text-sm font-medium text-white">
+                <div className="mt-1 font-mono-tabular text-sm font-semibold text-white">
                   {eligibleDisplay}
                 </div>
               </div>
               <div>
-                <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
+                <div className="text-xs text-[var(--axiom-ink-secondary)]">
                   Funding Gap
                 </div>
-                <div className="mt-0.5 font-mono-tabular text-sm font-medium text-[#AFDDFF]">
+                <div className="mt-1 font-mono-tabular text-sm font-semibold text-[#AFDDFF]">
                   {gapDisplay}
                 </div>
               </div>
               <div>
-                <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
-                  Settlement Network
+                <div className="text-xs text-[var(--axiom-ink-secondary)]">
+                  Network
                 </div>
-                <div className="mt-0.5 text-xs font-medium text-white">
+                <div className="mt-1 text-xs font-medium text-white">
                   {hederaNet.name}
                 </div>
               </div>
               <div>
-                <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
+                <div className="text-xs text-[var(--axiom-ink-secondary)]">
                   Deadline
                 </div>
-                <div className="mt-0.5 text-xs font-medium text-white">
+                <div className="mt-1 text-xs font-medium text-white">
                   {formatObjectiveDeadline(model.selectedObjective.deadlineIso)}
                 </div>
               </div>
               <div>
-                <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
+                <div className="text-xs text-[var(--axiom-ink-secondary)]">
                   Execution Budget
                 </div>
-                <div className="mt-0.5 font-mono-tabular text-xs font-medium text-white">
+                <div className="mt-1 font-mono-tabular text-xs font-medium text-white">
                   {model.executionBudgetLabel}
                 </div>
               </div>
@@ -487,7 +594,7 @@ export function StrategyLabView() {
           ) : (
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="text-[var(--axiom-ink-secondary)]">
-                No financial objective selected for {workspace.name}.
+                No financial objective selected for {effectiveWorkspace.name}.
               </span>
               <Link
                 href="/app/intelligence/objectives/new"
@@ -499,92 +606,249 @@ export function StrategyLabView() {
           )}
         </section>
 
-        {/* 3. Strategy Comparison Table */}
-        <section
-          aria-label="Strategy comparison"
-          className="rounded-[6px] border border-white/12 bg-[#0B0E11]/78 backdrop-blur-md"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="font-display text-sm font-semibold text-white">
-                Strategy Comparison
-              </h2>
-              <span className="font-mono-tabular text-[11px] text-[var(--axiom-ink-secondary)]">
-                {sortedCandidates.length}{" "}
-                {sortedCandidates.length === 1 ? "candidate" : "candidates"}
+        {/* Explicit Testnet Route Notice */}
+        {isTestnet && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-white/10 bg-black/35 px-4 py-3 text-xs">
+            <div className="flex items-center gap-2.5 text-[var(--axiom-ink-secondary)]">
+              <StatusPill tone="neutral">Testnet Route Boundary</StatusPill>
+              <span>
+                Cross-chain USDT0 LayerZero OFT bridging is available on Mainnet only; Testnet evaluates Hedera-local SaucerSwap routes safely.
               </span>
+            </div>
+          </div>
+        )}
+
+        {/* 3A. Live Server Decision Candidates (when live workspace is active) */}
+        {!model.isDemo && (
+          <section
+            aria-label="Live strategy evaluation"
+            className="rounded-[8px] border border-white/12 bg-[#0B0E11]/78 backdrop-blur-md"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-5 py-3.5">
+              <div className="flex items-center gap-2.5">
+                <h2 className="font-display text-sm font-semibold text-white">
+                  Evaluated Funding Strategies
+                </h2>
+                {liveDecision && (
+                  <StatusPill
+                    tone={liveDecision.executionEligible ? "success" : "warn"}
+                  >
+                    {liveDecision.executionEligible
+                      ? "Verified & Eligible"
+                      : "Needs Review"}
+                  </StatusPill>
+                )}
+              </div>
+              {liveDecision && (
+                <span className="text-xs text-[var(--axiom-ink-secondary)]">
+                  {liveCandidates.length} feasible option
+                  {liveCandidates.length === 1 ? "" : "s"}
+                </span>
+              )}
+            </div>
+
+            {!liveDecision ? (
+              <div className="p-5">
+                <CompactEmptyState
+                  icon={<Cpu className="h-4 w-4 text-[#AFDDFF]" />}
+                  message={
+                    validLiveObjectiveId
+                      ? "No strategy evaluation has been run for this objective yet."
+                      : "Create or select an objective to evaluate funding strategies."
+                  }
+                  actionLabel={validLiveObjectiveId ? "Evaluate Strategies" : "New Objective"}
+                  actionHref={validLiveObjectiveId ? undefined : "/app/intelligence/objectives/new"}
+                  onAction={validLiveObjectiveId ? () => void runLiveEvaluation() : undefined}
+                />
+              </div>
+            ) : (
+              <div className="space-y-4 p-5">
+                <p className="text-xs leading-relaxed text-white/85">
+                  {liveDecision.selectedTradeoffReason}
+                </p>
+
+                {liveCandidates.length > 0 ? (
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[680px] border-collapse text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-white/10 font-manrope text-[11px] font-medium text-[var(--axiom-ink-secondary)]">
+                          <th className="py-2.5 pr-4">Strategy</th>
+                          <th className="px-3 py-2.5">Funding Mode</th>
+                          <th className="px-3 py-2.5">Est. Settlement</th>
+                          <th className="px-3 py-2.5">Est. Cost</th>
+                          <th className="px-3 py-2.5">Delivery</th>
+                          <th className="pl-3 py-2.5 text-right">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/8">
+                        {liveCandidates.map((cand) => {
+                          const selected =
+                            cand.strategyId === liveDecision.selectedStrategyId;
+                          const isCrossChainUnsupported =
+                            isTestnet &&
+                            (cand.category === "cross_chain" ||
+                              cand.category === "mixed");
+                          return (
+                            <tr key={cand.strategyId} className="hover:bg-white/[0.02]">
+                              <td className="py-3 pr-4">
+                                <div className="font-medium text-white">
+                                  {cand.label}
+                                </div>
+                                <div className="mt-0.5 text-[11px] text-[var(--axiom-ink-secondary)]">
+                                  {cand.tradeoffSummary}
+                                </div>
+                              </td>
+                              <td className="px-3 py-3 text-[var(--axiom-ink-secondary)]">
+                                {cand.fundingMode}
+                              </td>
+                              <td className="px-3 py-3 font-mono-tabular text-white">
+                                {fmtBaseUsdc(cand.estimatedSettlement)}
+                              </td>
+                              <td className="px-3 py-3 font-mono-tabular text-white">
+                                {fmtBaseUsdc(cand.estimatedCostUsdc)}
+                              </td>
+                              <td className="px-3 py-3 font-mono-tabular text-white/85">
+                                ~{cand.conservativeDurationSeconds}s
+                              </td>
+                              <td className="pl-3 py-3 text-right">
+                                <div className="inline-flex flex-wrap justify-end gap-1.5">
+                                  {selected && (
+                                    <StatusPill tone="ice">Selected</StatusPill>
+                                  )}
+                                  {cand.paretoOptimal && (
+                                    <StatusPill tone="success">Optimal</StatusPill>
+                                  )}
+                                  {isCrossChainUnsupported && (
+                                    <StatusPill tone="warn">
+                                      Unsupported on Testnet
+                                    </StatusPill>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="rounded-[6px] border border-[var(--axiom-warn)]/35 bg-[var(--axiom-warn-dim)] p-4 text-xs text-white/90">
+                    <div className="font-medium text-[var(--axiom-warn)]">
+                      No feasible strategy found under current constraints
+                    </div>
+                    <p className="mt-1 text-[var(--axiom-ink-secondary)]">
+                      {liveDecision.searchResult.infeasibilityReasons.join(" · ") ||
+                        "No qualified routes meet policy and liquidity constraints."}
+                    </p>
+                    {liveDecision.searchResult.minimumFeasibilityChanges.length > 0 && (
+                      <p className="mt-1.5 text-white">
+                        Suggested adjustment:{" "}
+                        {liveDecision.searchResult.minimumFeasibilityChanges[0]}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {liveDecision.evidencePortfolio && liveDecision.evidencePortfolio.evaluations.length > 0 && (
+                  <div className="rounded-[6px] border border-white/10 bg-black/35 p-4 text-xs">
+                    <div className="font-medium text-white">
+                      Evidence Value Assessment
+                    </div>
+                    <div className="mt-2 space-y-1.5">
+                      {liveDecision.evidencePortfolio.evaluations.map((ev) => (
+                        <div
+                          key={`${ev.gapId}-${ev.providerId ?? "free"}`}
+                          className="flex flex-wrap items-center justify-between gap-2 text-[var(--axiom-ink-secondary)]"
+                        >
+                          <span>
+                            {ev.providerEns ?? "On-chain source"} — {ev.reason}
+                          </span>
+                          <StatusPill
+                            tone={ev.decision === "acquire_x402" ? "ice" : "neutral"}
+                          >
+                            {explainEvsiOutcome(ev.decision)}
+                          </StatusPill>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* 3B. Demo Strategy Comparison Table (unchanged deterministic simulation) */}
+        {model.isDemo && (
+          <section
+            aria-label="Strategy comparison"
+            className="rounded-[8px] border border-white/12 bg-[#0B0E11]/78 backdrop-blur-md"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-5 py-3.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-display text-sm font-semibold text-white">
+                  Strategy Comparison
+                </h2>
+                <span className="text-xs text-[var(--axiom-ink-secondary)]">
+                  {sortedCandidates.length}{" "}
+                  {sortedCandidates.length === 1 ? "candidate" : "candidates"}
+                </span>
+              </div>
+
+              {sortedCandidates.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="mr-1 text-[var(--axiom-ink-secondary)]">Sort:</span>
+                  {(
+                    [
+                      ["default", "Recommended"],
+                      ["cost", "Cost"],
+                      ["time", "Delivery Time"],
+                      ["settlement", "Settlement"],
+                    ] as const
+                  ).map(([field, label]) => {
+                    const active = sortField === field;
+                    return (
+                      <button
+                        key={field}
+                        type="button"
+                        onClick={() => handleSort(field)}
+                        className={`inline-flex items-center gap-1 rounded-[4px] border px-2.5 py-1 transition-colors ${
+                          active
+                            ? "border-[#AFDDFF]/45 bg-[#AFDDFF]/12 text-[#AFDDFF]"
+                            : "border-white/12 bg-black/45 text-white/70 hover:text-white"
+                        }`}
+                      >
+                        {label}
+                        {active && <ArrowUpDown className="h-3 w-3" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {sortedCandidates.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 font-mono-tabular text-[11px]">
-                <span className="mr-1 text-[var(--axiom-ink-secondary)]">Sort:</span>
-                {(
-                  [
-                    ["default", "Recommended"],
-                    ["cost", "Cost"],
-                    ["time", "Delivery Time"],
-                    ["settlement", "Settlement"],
-                  ] as const
-                ).map(([field, label]) => {
-                  const active = sortField === field;
-                  return (
-                    <button
-                      key={field}
-                      type="button"
-                      onClick={() => handleSort(field)}
-                      className={`inline-flex items-center gap-1 rounded-[3px] border px-2 py-1 transition-colors ${
-                        active
-                          ? "border-[#AFDDFF]/45 bg-[#AFDDFF]/12 text-[#AFDDFF]"
-                          : "border-white/12 bg-black/45 text-white/70 hover:text-white"
-                      }`}
-                    >
-                      {label}
-                      {active && <ArrowUpDown className="h-2.5 w-2.5" />}
-                    </button>
-                  );
-                })}
+              <div className="flex items-center gap-2 border-b border-white/10 bg-[var(--axiom-warn-dim)]/35 px-5 py-2 text-xs text-[var(--axiom-warn)]">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  Simulated comparison dataset illustrating cost vs. slippage and relay reliability trade-offs.
+                </span>
               </div>
             )}
-          </div>
 
-          {model.isDemo && sortedCandidates.length > 0 && (
-            <div className="flex items-center gap-2 border-b border-white/10 bg-[var(--axiom-warn-dim)]/45 px-4 py-1.5 text-[11px] text-[var(--axiom-warn)]">
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-              <span>
-                Simulated comparison dataset: shows why balanced execution may beat the lowest fee option.
-              </span>
-            </div>
-          )}
-
-          {sortedCandidates.length === 0 ? (
-            <CompactEmptyState
-              icon={<Cpu className="h-4 w-4 text-[#AFDDFF]" />}
-              message={
-                model.selectedObjective
-                  ? "Planner offline — no strategy candidates have been synthesized for this live objective."
-                  : "Select or create a financial objective to compare strategies."
-              }
-              actionLabel={model.selectedObjective ? undefined : "Define Objective"}
-              actionHref={
-                model.selectedObjective
-                  ? undefined
-                  : "/app/intelligence/objectives/new"
-              }
-            />
-          ) : (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[760px] border-collapse text-left text-xs">
                 <thead>
-                  <tr className="border-b border-white/10 font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
-                    <th className="px-4 py-2.5 font-medium">Strategy</th>
-                    <th className="px-3 py-2.5 font-medium">Funding Source</th>
-                    <th className="px-3 py-2.5 font-medium">Expected Settlement</th>
-                    <th className="px-3 py-2.5 font-medium">Est. Cost</th>
-                    <th className="px-3 py-2.5 font-medium">Delivery</th>
-                    <th className="px-3 py-2.5 font-medium">Feasibility</th>
-                    <th className="px-3 py-2.5 font-medium">Verification</th>
-                    <th className="px-3 py-2.5 font-medium">Status</th>
-                    <th className="px-4 py-2.5 text-right font-medium">Action</th>
+                  <tr className="border-b border-white/10 font-manrope text-[11px] font-medium text-[var(--axiom-ink-secondary)]">
+                    <th className="px-5 py-2.5">Strategy</th>
+                    <th className="px-3 py-2.5">Funding Source</th>
+                    <th className="px-3 py-2.5">Expected Settlement</th>
+                    <th className="px-3 py-2.5">Est. Cost</th>
+                    <th className="px-3 py-2.5">Delivery</th>
+                    <th className="px-3 py-2.5">Feasibility</th>
+                    <th className="px-3 py-2.5">Verification</th>
+                    <th className="px-3 py-2.5">Status</th>
+                    <th className="px-5 py-2.5 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-white/8">
@@ -595,14 +859,12 @@ export function StrategyLabView() {
                         key={cand.id}
                         onClick={() => setOverrideStrategyId(cand.id)}
                         className={`cursor-pointer transition-colors ${
-                          active
-                            ? "bg-[#AFDDFF]/8"
-                            : "hover:bg-white/[0.03]"
+                          active ? "bg-[#AFDDFF]/8" : "hover:bg-white/[0.03]"
                         }`}
                       >
-                        <td className="px-4 py-3">
+                        <td className="px-5 py-3">
                           <div className="font-medium text-white">{cand.name}</div>
-                          <div className="mt-0.5 font-mono-tabular text-[10px] text-[var(--axiom-ink-secondary)]">
+                          <div className="mt-0.5 text-[11px] text-[var(--axiom-ink-secondary)]">
                             {CATEGORY_LABEL[cand.category]}
                           </div>
                         </td>
@@ -620,33 +882,33 @@ export function StrategyLabView() {
                         </td>
                         <td className="px-3 py-3">
                           <span
-                            className={`inline-block rounded-[3px] border px-1.5 py-0.5 font-mono-tabular text-[10px] ${FEASIBILITY_TONE[cand.feasibility]}`}
+                            className={`inline-block rounded-[4px] border px-2 py-0.5 font-manrope text-[11px] font-medium ${FEASIBILITY_TONE[cand.feasibility]}`}
                           >
                             {cand.feasibility}
                           </span>
                         </td>
                         <td className="px-3 py-3">
                           <span
-                            className={`inline-block rounded-[3px] border px-1.5 py-0.5 font-mono-tabular text-[10px] ${VERIFICATION_TONE[cand.verification]}`}
+                            className={`inline-block rounded-[4px] border px-2 py-0.5 font-manrope text-[11px] font-medium ${VERIFICATION_TONE[cand.verification]}`}
                           >
                             {cand.verification}
                           </span>
                         </td>
                         <td className="px-3 py-3">
                           <span
-                            className={`inline-block rounded-[3px] border px-1.5 py-0.5 font-mono-tabular text-[10px] ${SELECTION_TONE[cand.selectionStatus]}`}
+                            className={`inline-block rounded-[4px] border px-2 py-0.5 font-manrope text-[11px] font-medium ${SELECTION_TONE[cand.selectionStatus]}`}
                           >
                             {cand.selectionStatus}
                           </span>
                         </td>
-                        <td className="px-4 py-3 text-right">
+                        <td className="px-5 py-3 text-right">
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               setOverrideStrategyId(cand.id);
                             }}
-                            className={`rounded-[3px] border px-2.5 py-1 font-manrope text-[11px] font-medium transition-colors ${
+                            className={`rounded-[4px] border px-2.5 py-1 font-manrope text-[11px] font-medium transition-colors ${
                               active
                                 ? "border-[#AFDDFF] bg-[#AFDDFF] text-black"
                                 : "border-white/15 bg-black/50 text-white hover:border-[#AFDDFF]/60"
@@ -661,10 +923,10 @@ export function StrategyLabView() {
                 </tbody>
               </table>
             </div>
-          )}
-        </section>
+          </section>
+        )}
 
-        {/* 4 & 5. Selected Strategy Details, Cost Breakdown, Feasibility & Evaluation */}
+        {/* 4 & 5. Demo Candidate Breakdown */}
         {inspectedCandidate && (
           <>
             <section
@@ -672,44 +934,42 @@ export function StrategyLabView() {
               aria-label="Selected strategy details"
               className="grid grid-cols-1 gap-4 lg:grid-cols-12"
             >
-              {/* Capital Source Allocation & Execution Sequence */}
-              <div className="space-y-4 rounded-[6px] border border-white/12 bg-[#0B0E11]/78 p-4 backdrop-blur-md lg:col-span-7">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+              <div className="space-y-4 rounded-[8px] border border-white/12 bg-[#0B0E11]/78 p-5 backdrop-blur-md lg:col-span-7">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
                   <div>
                     <h2 className="font-display text-sm font-semibold text-white">
                       {inspectedCandidate.name}
                     </h2>
-                    <p className="text-[11px] text-[var(--axiom-ink-secondary)]">
+                    <p className="text-xs text-[var(--axiom-ink-secondary)]">
                       {inspectedCandidate.authorizationLabel}
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <span
-                      className={`rounded-[3px] border px-1.5 py-0.5 font-mono-tabular text-[10px] ${SELECTION_TONE[inspectedCandidate.selectionStatus]}`}
+                      className={`rounded-[4px] border px-2 py-0.5 font-manrope text-[11px] font-medium ${SELECTION_TONE[inspectedCandidate.selectionStatus]}`}
                     >
                       {inspectedCandidate.selectionStatus}
                     </span>
                     <span
-                      className={`rounded-[3px] border px-1.5 py-0.5 font-mono-tabular text-[10px] ${VERIFICATION_TONE[inspectedCandidate.verification]}`}
+                      className={`rounded-[4px] border px-2 py-0.5 font-manrope text-[11px] font-medium ${VERIFICATION_TONE[inspectedCandidate.verification]}`}
                     >
                       {inspectedCandidate.verification}
                     </span>
                   </div>
                 </div>
 
-                {/* Capital Source Allocation */}
                 <div>
-                  <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                  <div className="mb-1.5 flex items-center justify-between text-xs">
                     <span className="font-medium text-white">
                       Capital Source Allocation
                     </span>
-                    <span className="font-mono-tabular text-[var(--axiom-ink-secondary)]">
-                      Target asset on {hederaNet.name}
+                    <span className="text-[var(--axiom-ink-secondary)]">
+                      Target on {hederaNet.name}
                     </span>
                   </div>
                   {inspectedCandidate.allocations.length > 0 ? (
                     <>
-                      <div className="flex h-2 w-full overflow-hidden rounded-[2px] bg-white/10">
+                      <div className="flex h-2 w-full overflow-hidden rounded-[3px] bg-white/10">
                         {inspectedCandidate.allocations.map((slice) => (
                           <div
                             key={slice.label}
@@ -719,7 +979,7 @@ export function StrategyLabView() {
                           />
                         ))}
                       </div>
-                      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[11px]">
+                      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs">
                         {inspectedCandidate.allocations.map((slice) => (
                           <div
                             key={slice.label}
@@ -743,89 +1003,54 @@ export function StrategyLabView() {
                   )}
                 </div>
 
-                {/* Transaction Sequence */}
                 <div>
-                  <div className="mb-2 text-[11px] font-medium text-white">
+                  <div className="mb-2 text-xs font-medium text-white">
                     Execution Sequence
                   </div>
                   <ol className="space-y-2">
                     {inspectedCandidate.operations.map((op) => (
                       <li
                         key={op.step}
-                        className="rounded-[4px] border border-white/10 bg-black/45 px-3 py-2 text-xs"
+                        className="rounded-[6px] border border-white/10 bg-black/40 px-3.5 py-2.5 text-xs"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="font-medium text-white">
                             {op.step}. {op.label}
                           </span>
-                          <div className="flex items-center gap-1.5 font-mono-tabular text-[10px]">
-                            <span className="rounded-[2px] border border-white/12 bg-black/60 px-1.5 py-0.5 text-white/75">
-                              {op.network}
-                            </span>
-                            <span
-                              className={`rounded-[2px] border px-1.5 py-0.5 ${
-                                op.routeKind === "verified"
-                                  ? "border-[var(--axiom-success)]/35 text-[var(--axiom-success)]"
-                                  : "border-[var(--axiom-warn)]/35 text-[var(--axiom-warn)]"
-                              }`}
+                          <div className="flex items-center gap-1.5">
+                            <StatusPill tone="neutral">{op.network}</StatusPill>
+                            <StatusPill
+                              tone={op.routeKind === "verified" ? "success" : "warn"}
                             >
                               {op.routeKind === "verified"
                                 ? "Verified route"
                                 : "Proposed route"}
-                            </span>
+                            </StatusPill>
                           </div>
                         </div>
-                        <p className="mt-0.5 text-[11px] text-[var(--axiom-ink-secondary)]">
+                        <p className="mt-1 text-xs text-[var(--axiom-ink-secondary)]">
                           {op.detail}
                         </p>
                       </li>
                     ))}
                   </ol>
                 </div>
-
-                <div className="grid grid-cols-3 gap-2 border-t border-white/10 pt-3 text-xs">
-                  <div>
-                    <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
-                      Expected Received
-                    </div>
-                    <div className="mt-0.5 font-mono-tabular font-medium text-white">
-                      {inspectedCandidate.expectedSettlementLabel}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
-                      Execution Cost
-                    </div>
-                    <div className="mt-0.5 font-mono-tabular font-medium text-white">
-                      {inspectedCandidate.estimatedCostLabel}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
-                      Delivery Time
-                    </div>
-                    <div className="mt-0.5 font-mono-tabular font-medium text-white">
-                      {inspectedCandidate.estimatedDeliveryLabel}
-                    </div>
-                  </div>
-                </div>
               </div>
 
-              {/* Financial Cost Breakdown */}
-              <div className="flex flex-col justify-between rounded-[6px] border border-white/12 bg-[#0B0E11]/78 p-4 backdrop-blur-md lg:col-span-5">
+              <div className="flex flex-col justify-between rounded-[8px] border border-white/12 bg-[#0B0E11]/78 p-5 backdrop-blur-md lg:col-span-5">
                 <div>
-                  <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+                  <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-3">
                     <h3 className="font-display text-sm font-semibold text-white">
                       Cost Breakdown
                     </h3>
-                    <span className="font-mono-tabular text-[10px] text-[var(--axiom-warn)]">
+                    <span className="text-xs text-[var(--axiom-warn)]">
                       {inspectedCandidate.costs.isEstimate
-                        ? "Estimated Figures"
-                        : "Verified Figures"}
+                        ? "Estimated"
+                        : "Verified"}
                     </span>
                   </div>
 
-                  <dl className="mt-3 space-y-2 text-xs">
+                  <dl className="mt-3 space-y-2.5 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <dt className="text-[var(--axiom-ink-secondary)]">
                         Gross Capital Required
@@ -868,10 +1093,8 @@ export function StrategyLabView() {
                         </dd>
                       </div>
                     )}
-                    <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2 font-medium">
-                      <dt className="text-white">
-                        Total Execution Cost
-                      </dt>
+                    <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2.5 font-medium">
+                      <dt className="text-white">Total Execution Cost</dt>
                       <dd className="font-mono-tabular text-[#AFDDFF]">
                         {inspectedCandidate.costs.totalExecutionCostLabel}
                       </dd>
@@ -879,7 +1102,7 @@ export function StrategyLabView() {
                   </dl>
                 </div>
 
-                <div className="mt-4 rounded-[4px] border border-white/10 bg-black/45 px-3 py-2.5 text-xs">
+                <div className="mt-4 rounded-[6px] border border-white/10 bg-black/40 px-3.5 py-2.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[var(--axiom-ink-secondary)]">
                       Intelligence Cost (Separate)
@@ -892,18 +1115,18 @@ export function StrategyLabView() {
               </div>
             </section>
 
-            {/* 5. Financial Evaluation, Feasibility Matrix & Collapsed EVSI */}
+            {/* Feasibility Checks & Collapsible Rationale / EVSI */}
             <section
               id="financial-evaluation"
               aria-label="Financial evaluation"
-              className="rounded-[6px] border border-white/12 bg-[#0B0E11]/78 backdrop-blur-md"
+              className="rounded-[8px] border border-white/12 bg-[#0B0E11]/78 backdrop-blur-md"
             >
-              <div className="p-4">
+              <div className="p-5">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-display text-sm font-semibold text-white">
-                    Financial Feasibility &amp; Policy Checks
+                    Feasibility &amp; Policy Checks
                   </h2>
-                  <span className="font-mono-tabular text-[11px] text-[var(--axiom-ink-secondary)]">
+                  <span className="text-xs text-[var(--axiom-ink-secondary)]">
                     Unverified requirements remain Unknown or Pending
                   </span>
                 </div>
@@ -912,7 +1135,7 @@ export function StrategyLabView() {
                   {inspectedCandidate.checks.map((chk) => (
                     <div
                       key={chk.id}
-                      className="flex items-center justify-between gap-2 rounded-[4px] border border-white/10 bg-black/45 px-3 py-2 text-xs"
+                      className="flex items-center justify-between gap-2 rounded-[6px] border border-white/10 bg-black/40 px-3.5 py-2.5 text-xs"
                     >
                       <div className="flex min-w-0 items-center gap-2">
                         <CheckStatusIcon status={chk.status} />
@@ -926,7 +1149,7 @@ export function StrategyLabView() {
                         </div>
                       </div>
                       <span
-                        className={`shrink-0 rounded-[2px] border px-1.5 py-0.5 font-mono-tabular text-[10px] ${CHECK_TONE[chk.status]}`}
+                        className={`shrink-0 rounded-[4px] border px-2 py-0.5 font-manrope text-[11px] font-medium ${CHECK_TONE[chk.status]}`}
                       >
                         {chk.status}
                       </span>
@@ -935,19 +1158,18 @@ export function StrategyLabView() {
                 </div>
               </div>
 
-              {/* Expandable Strategy Intelligence Rationale */}
               <div className="border-t border-white/10">
                 <button
                   type="button"
                   aria-expanded={evaluationOpen}
                   onClick={() => setEvaluationOpen((v) => !v)}
-                  className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-white/[0.02]"
+                  className="flex w-full items-center justify-between gap-3 px-5 py-3 text-left transition-colors hover:bg-white/[0.02]"
                 >
                   <div className="min-w-0">
-                    <div className="font-mono-tabular text-[10px] uppercase text-[#AFDDFF]">
-                      Strategy Intelligence Evaluation
+                    <div className="text-xs font-medium text-[#AFDDFF]">
+                      Strategy Evaluation Rationale
                     </div>
-                    <div className="mt-0.5 truncate text-xs font-medium text-white">
+                    <div className="mt-0.5 truncate text-xs text-white">
                       {inspectedCandidate.evaluation.whySelectedOrStatus}
                     </div>
                   </div>
@@ -962,9 +1184,9 @@ export function StrategyLabView() {
                 </button>
 
                 {evaluationOpen && (
-                  <div className="grid grid-cols-1 gap-3 border-t border-white/10 bg-black/35 p-4 text-xs md:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-4 border-t border-white/10 bg-black/35 p-5 text-xs md:grid-cols-2">
                     <div>
-                      <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
+                      <div className="font-medium text-[var(--axiom-ink-secondary)]">
                         Why Selected / Status
                       </div>
                       <p className="mt-1 text-white">
@@ -972,7 +1194,7 @@ export function StrategyLabView() {
                       </p>
                     </div>
                     <div>
-                      <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
+                      <div className="font-medium text-[var(--axiom-ink-secondary)]">
                         Why Alternatives Rejected
                       </div>
                       <p className="mt-1 text-white">
@@ -980,7 +1202,7 @@ export function StrategyLabView() {
                       </p>
                     </div>
                     <div>
-                      <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
+                      <div className="font-medium text-[var(--axiom-ink-secondary)]">
                         Deadline Feasibility
                       </div>
                       <p className="mt-1 text-white/90">
@@ -988,7 +1210,7 @@ export function StrategyLabView() {
                       </p>
                     </div>
                     <div>
-                      <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
+                      <div className="font-medium text-[var(--axiom-ink-secondary)]">
                         Policy Compliance
                       </div>
                       <p className="mt-1 text-white/90">
@@ -996,7 +1218,7 @@ export function StrategyLabView() {
                       </p>
                     </div>
                     <div>
-                      <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
+                      <div className="font-medium text-[var(--axiom-ink-secondary)]">
                         Key Assumptions
                       </div>
                       <ul className="mt-1 list-disc space-y-0.5 pl-4 text-white/85">
@@ -1006,60 +1228,37 @@ export function StrategyLabView() {
                       </ul>
                     </div>
                     <div>
-                      <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
+                      <div className="font-medium text-[var(--axiom-ink-secondary)]">
                         Missing Evidence
                       </div>
                       <ul className="mt-1 list-disc space-y-0.5 pl-4 text-white/85">
-                        {inspectedCandidate.evaluation.missingEvidence.map(
-                          (item) => (
-                            <li key={item}>{item}</li>
-                          )
-                        )}
+                        {inspectedCandidate.evaluation.missingEvidence.map((item) => (
+                          <li key={item}>{item}</li>
+                        ))}
                       </ul>
-                    </div>
-                    <div>
-                      <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
-                        Uncertainty &amp; Failure Conditions
-                      </div>
-                      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-white/85">
-                        {inspectedCandidate.evaluation.uncertaintyAndFailure.map(
-                          (item) => (
-                            <li key={item}>{item}</li>
-                          )
-                        )}
-                      </ul>
-                    </div>
-                    <div>
-                      <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
-                        Recovery Considerations
-                      </div>
-                      <p className="mt-1 text-white/90">
-                        {inspectedCandidate.evaluation.recoveryConsiderations}
-                      </p>
                     </div>
                   </div>
                 )}
               </div>
 
-              {/* Collapsed-by-Default EVSI Information Requirements */}
               {inspectedCandidate.evsi && (
                 <div className="border-t border-white/10">
                   <button
                     type="button"
                     aria-expanded={evsiOpen}
                     onClick={() => setEvsiOpen((v) => !v)}
-                    className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-xs transition-colors hover:bg-white/[0.02]"
+                    className="flex w-full items-center justify-between gap-2 px-5 py-3 text-left text-xs transition-colors hover:bg-white/[0.02]"
                   >
                     <div className="flex items-center gap-2">
                       <span className="font-medium text-white">
-                        EVSI &amp; Information Requirements
+                        Intelligence Value &amp; Information Requirements
                       </span>
-                      <span className="rounded-[2px] border border-white/15 bg-black/50 px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--axiom-warn)]">
+                      <StatusPill tone="warn">
                         {inspectedCandidate.evsi.decisionLabel}
-                      </span>
+                      </StatusPill>
                     </div>
-                    <span className="inline-flex items-center gap-1 font-manrope text-[11px] font-medium text-[#AFDDFF]">
-                      {evsiOpen ? "Hide EVSI" : "Show EVSI"}
+                    <span className="inline-flex items-center gap-1 font-manrope text-xs font-medium text-[#AFDDFF]">
+                      {evsiOpen ? "Hide" : "Show Details"}
                       {evsiOpen ? (
                         <ChevronUp className="h-3.5 w-3.5" />
                       ) : (
@@ -1069,9 +1268,9 @@ export function StrategyLabView() {
                   </button>
 
                   {evsiOpen && (
-                    <div className="grid grid-cols-1 gap-3 border-t border-white/10 bg-black/35 p-4 text-xs sm:grid-cols-2 lg:grid-cols-3">
+                    <div className="grid grid-cols-1 gap-3 border-t border-white/10 bg-black/35 p-5 text-xs sm:grid-cols-2 lg:grid-cols-3">
                       <div>
-                        <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
+                        <div className="text-[var(--axiom-ink-secondary)]">
                           Information Gap
                         </div>
                         <div className="mt-0.5 text-white">
@@ -1079,7 +1278,7 @@ export function StrategyLabView() {
                         </div>
                       </div>
                       <div>
-                        <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
+                        <div className="text-[var(--axiom-ink-secondary)]">
                           Proposed Source
                         </div>
                         <div className="mt-0.5 text-white">
@@ -1087,7 +1286,7 @@ export function StrategyLabView() {
                         </div>
                       </div>
                       <div>
-                        <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
+                        <div className="text-[var(--axiom-ink-secondary)]">
                           Acquisition Cost
                         </div>
                         <div className="mt-0.5 font-mono-tabular text-white">
@@ -1095,7 +1294,7 @@ export function StrategyLabView() {
                         </div>
                       </div>
                       <div>
-                        <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
+                        <div className="text-[var(--axiom-ink-secondary)]">
                           Estimated EVSI Value
                         </div>
                         <div className="mt-0.5 font-mono-tabular text-[var(--axiom-success)]">
@@ -1103,7 +1302,7 @@ export function StrategyLabView() {
                         </div>
                       </div>
                       <div>
-                        <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
+                        <div className="text-[var(--axiom-ink-secondary)]">
                           Remaining Budget
                         </div>
                         <div className="mt-0.5 font-mono-tabular text-white">
@@ -1111,7 +1310,7 @@ export function StrategyLabView() {
                         </div>
                       </div>
                       <div>
-                        <div className="font-mono-tabular text-[10px] uppercase text-[var(--axiom-ink-secondary)]">
+                        <div className="text-[var(--axiom-ink-secondary)]">
                           Decision
                         </div>
                         <div className="mt-0.5 text-[var(--axiom-warn)]">
@@ -1126,15 +1325,17 @@ export function StrategyLabView() {
           </>
         )}
 
-        {/* 6. Contextual Actions */}
+        {/* 6. Contextual Navigation */}
         <section
           aria-label="Contextual actions"
-          className="flex flex-wrap items-center justify-between gap-2.5 rounded-[6px] border border-white/12 bg-[#0B0E11]/78 px-4 py-3 backdrop-blur-md"
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-[8px] border border-white/12 bg-[#0B0E11]/78 px-5 py-3.5 backdrop-blur-md"
         >
           <span className="text-xs text-[var(--axiom-ink-secondary)]">
             {inspectedCandidate
-              ? `Active inspection: ${inspectedCandidate.name}`
-              : "No active strategy selected."}
+              ? `Inspecting: ${inspectedCandidate.name}`
+              : model.selectedObjective
+                ? `Objective: ${model.selectedObjective.name}`
+                : "Select an objective to compare strategies."}
           </span>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -1147,18 +1348,18 @@ export function StrategyLabView() {
                     .getElementById("financial-evaluation")
                     ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
                 }}
-                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[4px] border border-white/15 bg-black/55 px-3 font-manrope text-xs font-medium text-white transition-colors hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
+                className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[5px] border border-white/15 bg-black/50 px-3 font-manrope text-xs font-medium text-white transition-colors hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
               >
                 <Layers className="h-3.5 w-3.5" />
-                Inspect Strategy
+                Inspect Rationale
               </button>
             )}
             <Link
               href="/app/intelligence/evidence"
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[4px] border border-white/15 bg-black/55 px-3 font-manrope text-xs font-medium text-white transition-colors hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[5px] border border-white/15 bg-black/50 px-3 font-manrope text-xs font-medium text-white transition-colors hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
             >
               <FileSearch className="h-3.5 w-3.5" />
-              View Evidence
+              Evidence Review
             </Link>
             <Link
               href={
@@ -1168,33 +1369,55 @@ export function StrategyLabView() {
                     )}&strategy=${encodeURIComponent(inspectedCandidate.id)}`
                   : `/app/intelligence/digital-twin${objQuery}`
               }
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[4px] border border-white/15 bg-black/55 px-3 font-manrope text-xs font-medium text-white transition-colors hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[5px] border border-white/15 bg-black/50 px-3 font-manrope text-xs font-medium text-white transition-colors hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
             >
-              Open Digital Twin
-              <ArrowRight className="h-3.5 w-3.5" />
-            </Link>
-            <Link
-              href={
-                inspectedCandidate
-                  ? `/app/activity/execution?objective=${encodeURIComponent(
-                      inspectedCandidate.objectiveId
-                    )}&strategy=${encodeURIComponent(inspectedCandidate.id)}`
-                  : `/app/activity/execution${objQuery}`
-              }
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[4px] border border-white/15 bg-black/55 px-3 font-manrope text-xs font-medium text-white transition-colors hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
-            >
-              Execution Monitor
+              Risk &amp; Stress Testing
               <ArrowRight className="h-3.5 w-3.5" />
             </Link>
             <Link
               href={`/app/intelligence${objQuery}`}
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[4px] bg-[#AFDDFF] px-3 font-manrope text-xs font-medium text-black transition-colors hover:bg-[#c8e8ff]"
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[5px] bg-[#AFDDFF] px-3 font-manrope text-xs font-medium text-black transition-colors hover:bg-[#c8e8ff]"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              Return to Objective
+              Back to Intelligence
             </Link>
           </div>
         </section>
+
+        {/* 7. Progressive Disclosure: Advanced Technical Details */}
+        {server.isGenuine && server.serverId && (
+          <TechnicalDisclosure
+            title="Advanced Technical Details"
+            subtitle="Search stats, SaucerSwap pool reserves, World Model state, and execution graph"
+          >
+            {model.selectedObjective && (
+              <AgentRunPanel
+                workspaceId={server.serverId}
+                objectiveId={model.selectedObjective.id}
+                compact
+              />
+            )}
+            <HederaDefiStatus workspaceId={server.serverId} />
+            <WorldModelPanel
+              workspaceId={server.serverId}
+              objectiveId={model.selectedObjective?.id}
+              focus="strategies"
+              compact
+            />
+            <IntelligenceDecisionPanel
+              workspaceId={server.serverId}
+              objectiveId={model.selectedObjective?.id}
+              focus="strategies"
+              compact
+            />
+            <ExecutionLifecyclePanel
+              workspaceId={server.serverId}
+              objectiveId={model.selectedObjective?.id}
+              focus="strategies"
+              compact
+            />
+          </TechnicalDisclosure>
+        )}
       </div>
     </PageContainer>
   );
