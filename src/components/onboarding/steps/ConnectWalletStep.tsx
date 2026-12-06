@@ -2,51 +2,47 @@
 
 import { useEffect, useState } from "react";
 import {
-  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   Link2,
   Loader2,
+  Play,
   RefreshCw,
   ShieldCheck,
+  Wallet,
 } from "lucide-react";
 import { useWallets } from "@/components/providers/WalletProvider";
 import { HederaLogo, HederaMark } from "@/components/icons/BrandMarks";
 import { UsdcMark } from "@/components/icons/WalletMarks";
 import { AccountSummary } from "@/components/onboarding/AccountSummary";
 import { AuthPanel } from "@/components/onboarding/AuthPanel";
-import { NetworkSelector } from "@/components/onboarding/NetworkSelector";
 import { OnboardingErrorState } from "@/components/onboarding/OnboardingErrorState";
-import { HEDERA_NETWORKS } from "@/lib/networks";
+import { formatShortAddress, HEDERA_NETWORKS } from "@/lib/networks";
 import type {
   HederaAccountInspection,
   HederaEnvironment,
   OnboardingMode,
 } from "@/types/onboarding";
 
-interface HederaSetupStepProps {
+interface ConnectWalletStepProps {
   mode: OnboardingMode;
   hederaEnvironment: HederaEnvironment;
-  onEnvironmentChange: (next: HederaEnvironment) => void;
   inspection: HederaAccountInspection | null;
   onRefreshInspection: (accountId: string, env: HederaEnvironment) => void;
-  onOpenWalletDialog: () => void;
-  onConnectEvm: () => void;
-  onBack: () => void;
+  onOpenWalletDialog: (tab?: "hedera" | "evm") => void;
+  onSwitchToDemo: () => void;
   onContinue: () => void;
 }
 
-export function HederaSetupStep({
+export function ConnectWalletStep({
   mode,
   hederaEnvironment,
-  onEnvironmentChange,
   inspection,
   onRefreshInspection,
   onOpenWalletDialog,
-  onConnectEvm,
-  onBack,
+  onSwitchToDemo,
   onContinue,
-}: HederaSetupStepProps) {
+}: ConnectWalletStepProps) {
   const [verifying, setVerifying] = useState(false);
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const {
@@ -55,6 +51,7 @@ export function HederaSetupStep({
     verifyHederaOwnership,
     disconnectHedera,
     clearHederaError,
+    walletConnectConfigured,
   } = useWallets();
 
   const netConfig = HEDERA_NETWORKS[hederaEnvironment];
@@ -86,7 +83,8 @@ export function HederaSetupStep({
       wallets.hedera.status === "rejected" ||
       Boolean(wallets.hedera.error));
 
-  // Genuine workspaces need an authenticated user who has proven ownership of the settlement account.
+  // Security invariants remain mandatory for non-demo workspaces: active Hedera session,
+  // verified Supabase session, and cryptographic proof of account ownership.
   const canContinue =
     mode === "demo" ||
     (wallets.hedera.connected &&
@@ -97,21 +95,21 @@ export function HederaSetupStep({
       Boolean(auth.session) &&
       wallets.hedera.verifiedOwnership);
 
-  const continueBlockers: string[] = [];
+  const blockers: string[] = [];
   if (mode === "wallet") {
     if (!wallets.hedera.connected || wallets.hedera.status !== "connected" || !wallets.hedera.accountId) {
-      continueBlockers.push("Connect a Hedera settlement wallet.");
+      blockers.push("Connect your Hedera wallet.");
     } else if (walletNetworkMismatch) {
-      continueBlockers.push(`Switch your wallet session to ${netConfig.name}.`);
+      blockers.push(`Switch your wallet session to ${netConfig.name}.`);
     }
     if (!auth.session) {
-      continueBlockers.push(
+      blockers.push(
         auth.status === "unavailable"
           ? (auth.message ?? "Sign-in is not configured.")
-          : "Sign in above with an EVM wallet or email link."
+          : "Sign in with an EVM wallet or email link."
       );
-    } else if (!wallets.hedera.verifiedOwnership) {
-      continueBlockers.push("Verify ownership of the connected Hedera account.");
+    } else if (wallets.hedera.connected && !wallets.hedera.verifiedOwnership) {
+      blockers.push("Verify ownership of the connected Hedera account.");
     }
   }
 
@@ -125,36 +123,23 @@ export function HederaSetupStep({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <span className="font-manrope text-xs text-[#AFDDFF]">
-            [ 03 // HEDERA_SETTLEMENT ]
+            [ 01 // CONNECT_WALLET ]
           </span>
           <h1 className="mt-1.5 font-graphik text-2xl leading-tight tracking-tight text-white sm:text-3xl">
-            Configure your settlement account.
+            Connect your Hedera wallet.
           </h1>
         </div>
-        <HederaLogo className="h-5 w-auto text-white/80" />
-      </div>
 
-      {/* Environment Pills */}
-      <NetworkSelector
-        label="Hedera Environment"
-        value={hederaEnvironment}
-        options={[
-          {
-            value: "testnet",
-            config: HEDERA_NETWORKS.testnet,
-            badge: "TESTNET",
-          },
-          {
-            value: "mainnet",
-            config: HEDERA_NETWORKS.mainnet,
-            badge: "MAINNET",
-          },
-        ]}
-        onChange={onEnvironmentChange}
-      />
+        <div className="inline-flex items-center gap-2 rounded-[4px] border border-[#AFDDFF]/35 bg-black/55 px-3 py-1.5 text-xs">
+          <HederaLogo className="h-3.5 w-auto text-white" />
+          <span className="font-mono-tabular text-[11px] text-[#AFDDFF]">
+            {netConfig.name} · {netConfig.usdcAsset.identifier}
+          </span>
+        </div>
+      </div>
 
       {wallets.hedera.error && (
         <OnboardingErrorState
@@ -164,8 +149,12 @@ export function HederaSetupStep({
               : "Hedera connection failed"
           }
           message={wallets.hedera.error}
-          onRetry={onOpenWalletDialog}
-          retryLabel="Reconnect Hedera"
+          onRetry={() => onOpenWalletDialog("hedera")}
+          retryLabel="Retry"
+          secondaryAction={{
+            label: "Use Demo Mode",
+            onClick: onSwitchToDemo,
+          }}
           onDismiss={clearHederaError}
         />
       )}
@@ -173,8 +162,8 @@ export function HederaSetupStep({
       {walletNetworkMismatch && (
         <OnboardingErrorState
           title="Wallet network mismatch"
-          message={`Connected session is on ${wallets.hedera.network}; selected ${netConfig.name}.`}
-          onRetry={onOpenWalletDialog}
+          message={`Connected session is on ${wallets.hedera.network}; AXIOM onboarding defaults to ${netConfig.name}. Switch in HashPack or configure Mainnet later in Settings.`}
+          onRetry={() => onOpenWalletDialog("hedera")}
           retryLabel="Switch Wallet"
         />
       )}
@@ -182,7 +171,7 @@ export function HederaSetupStep({
       {activeAccountId ? (
         <div className="space-y-3.5">
           <AccountSummary
-            title="SETTLEMENT ACCOUNT"
+            title="HEDERA SETTLEMENT ACCOUNT"
             accountIdentifier={activeAccountId}
             walletName={
               mode === "demo"
@@ -199,7 +188,6 @@ export function HederaSetupStep({
             onDisconnect={mode === "demo" ? undefined : disconnectHedera}
           />
 
-          {/* Visual 3-Tile Asset Telemetry */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="flex items-center gap-3 rounded-[4px] border border-white/12 bg-black/50 p-3.5">
               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[3px] border border-white/15 bg-black/60 text-white">
@@ -246,15 +234,11 @@ export function HederaSetupStep({
                 className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[3px] border ${
                   inspection?.usdcAssociated === true
                     ? "border-[var(--axiom-accent-border)] bg-[var(--axiom-accent-dim)] text-[var(--axiom-accent)]"
-                    : inspection?.usdcAssociated === false
-                      ? "border-[var(--axiom-warn)]/45 bg-[var(--axiom-warn-dim)] text-[var(--axiom-warn)]"
-                      : "border-white/15 bg-black/60 text-white/60"
+                    : "border-white/15 bg-black/60 text-white/60"
                 }`}
               >
                 {inspection?.usdcAssociated === true ? (
                   <CheckCircle2 className="h-4 w-4" />
-                ) : inspection?.usdcAssociated === false ? (
-                  <AlertTriangle className="h-4 w-4" />
                 ) : (
                   <Link2 className="h-4 w-4" />
                 )}
@@ -269,16 +253,17 @@ export function HederaSetupStep({
                     : inspection?.usdcAssociated === true
                       ? "Associated"
                       : inspection?.usdcAssociated === false
-                        ? "Missing (Manual Tx)"
+                        ? "Not Required Yet"
                         : "Unavailable"}
                 </div>
               </div>
             </div>
           </div>
 
-          {mode === "wallet" && <AuthPanel onConnectEvm={onConnectEvm} />}
+          {mode === "wallet" && (
+            <AuthPanel onConnectEvm={() => onOpenWalletDialog("evm")} />
+          )}
 
-          {/* Compact Action + Status Strip */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-[4px] border border-white/10 bg-black/45 px-3.5 py-2.5 text-xs">
             <div className="flex items-center gap-2 text-[var(--axiom-ink-secondary)]">
               {inspection?.status === "loading" ? (
@@ -290,13 +275,11 @@ export function HederaSetupStep({
                 <span className="text-[var(--axiom-warn)]">
                   {verifyError ?? inspection?.error}
                 </span>
-              ) : mode === "wallet" && auth.session && !wallets.hedera.verifiedOwnership ? (
-                <span>Verify wallet ownership.</span>
               ) : (
                 <span>
-                  {hederaEnvironment === "testnet"
-                    ? "Testnet assets only (not Mainnet USDC) · Zero auto-transactions"
-                    : "Verified Circle USDC Mainnet · Read-only check"}
+                  {wallets.evm.connected && wallets.evm.address
+                    ? `Optional EVM connected: ${formatShortAddress(wallets.evm.address, 6, 4)} · Advanced settings available after launch`
+                    : "Read-only inspection · EVM / Unichain & token setup optional until needed"}
                 </span>
               )}
             </div>
@@ -325,7 +308,11 @@ export function HederaSetupStep({
                   onClick={() => void handleVerify()}
                   className="inline-flex min-h-[32px] items-center gap-1.5 rounded-[3px] border border-[#AFDDFF]/45 bg-[#AFDDFF]/12 px-2.5 font-manrope text-[11px] font-medium text-[#AFDDFF] hover:bg-[#AFDDFF]/20 disabled:opacity-50"
                 >
-                  {verifying ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+                  {verifying ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                  )}
                   Verify Ownership
                 </button>
               )}
@@ -333,15 +320,53 @@ export function HederaSetupStep({
           </div>
         </div>
       ) : (
-        <OnboardingErrorState
-          title="No Hedera account connected"
-          message="Connect a Hedera wallet to continue."
-          onRetry={onOpenWalletDialog}
-          retryLabel="Connect Hedera Wallet"
-        />
+        <div className="space-y-4 rounded-[4px] border border-white/12 bg-black/50 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="font-manrope text-sm font-medium text-white">
+                Pair HashPack, Kabila, or Hedera WalletConnect
+              </div>
+              <div className="text-xs text-[var(--axiom-ink-secondary)]">
+                {walletConnectConfigured
+                  ? "Balances and USDC association load automatically on Hedera Testnet."
+                  : "Browser extensions or simulated Demo Mode available. Set NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID for WalletConnect QR pairing."}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onOpenWalletDialog("hedera")}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-[3px] bg-[#AFDDFF] px-5 font-manrope text-xs font-medium text-black transition-colors hover:bg-[#c8e8ff]"
+            >
+              <Wallet className="h-4 w-4" />
+              Connect Hedera Wallet
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-3.5 text-xs">
+            <button
+              type="button"
+              onClick={() => onOpenWalletDialog("evm")}
+              className="font-manrope text-xs text-[#AFDDFF] hover:underline"
+            >
+              {wallets.evm.connected && wallets.evm.address
+                ? `EVM wallet connected (${formatShortAddress(wallets.evm.address, 6, 4)})`
+                : "Optional: Connect EVM / Unichain wallet"}
+            </button>
+
+            <button
+              type="button"
+              onClick={onSwitchToDemo}
+              className="inline-flex min-h-[32px] items-center gap-1.5 rounded-[3px] border border-white/15 bg-black/60 px-3 font-manrope text-xs text-white/85 hover:border-[#AFDDFF]/60 hover:text-[#AFDDFF]"
+            >
+              <Play className="h-3 w-3" />
+              Explore Demo
+            </button>
+          </div>
+        </div>
       )}
 
-      {mode === "wallet" && continueBlockers.length > 0 && (
+      {mode === "wallet" && blockers.length > 0 && (
         <div
           role="status"
           className="rounded-[4px] border border-[var(--axiom-warn)]/35 bg-[var(--axiom-warn-dim)] px-3.5 py-2.5 text-xs text-white/85"
@@ -349,18 +374,11 @@ export function HederaSetupStep({
           <span className="font-mono-tabular text-[11px] uppercase tracking-wider text-[var(--axiom-warn)]">
             Required to continue:{" "}
           </span>
-          <span>{continueBlockers.join(" · ")}</span>
+          <span>{blockers.join(" · ")}</span>
         </div>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-5">
-        <button
-          type="button"
-          onClick={onBack}
-          className="inline-flex min-h-[42px] items-center rounded-[3px] border border-white/15 bg-black/50 px-5 font-manrope text-sm font-medium text-white hover:border-white/35"
-        >
-          Back
-        </button>
+      <div className="flex flex-wrap items-center justify-end gap-3 border-t border-white/10 pt-5">
         <button
           type="button"
           disabled={!canContinue}

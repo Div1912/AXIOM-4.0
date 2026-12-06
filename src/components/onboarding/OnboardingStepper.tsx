@@ -10,13 +10,8 @@ export interface StepDefinition {
 }
 
 export const ONBOARDING_STEPS: StepDefinition[] = [
-  { step: 1, label: "Welcome", shortLabel: "Welcome" },
-  { step: 2, label: "Wallet", shortLabel: "Wallet" },
-  { step: 3, label: "Hedera", shortLabel: "Hedera" },
-  { step: 4, label: "Unichain", shortLabel: "Unichain" },
-  { step: 5, label: "Workspace", shortLabel: "Workspace" },
-  { step: 6, label: "Boundaries", shortLabel: "Policies" },
-  { step: 7, label: "Review", shortLabel: "Review" },
+  { step: 1, label: "Connect Wallet", shortLabel: "Connect Wallet" },
+  { step: 2, label: "Create Workspace", shortLabel: "Create Workspace" },
 ];
 
 interface OnboardingStepperProps {
@@ -32,7 +27,7 @@ export function OnboardingStepper({
 }: OnboardingStepperProps) {
   return (
     <nav aria-label="Onboarding progress" className="w-full">
-      <ol className="hidden grid-cols-7 gap-2 lg:grid">
+      <ol className="hidden grid-cols-2 gap-2.5 lg:grid">
         {ONBOARDING_STEPS.map((item) => {
           const isCurrent = item.step === currentStep;
           const isCompleted = item.step < currentStep;
@@ -82,12 +77,12 @@ export function OnboardingStepper({
 
       <div className="rounded-[4px] border border-white/10 bg-black/55 p-3 backdrop-blur-md lg:hidden">
         <div className="flex items-center justify-between font-manrope text-xs">
-          <span className="text-[#AFDDFF]">STEP 0{currentStep} / 07</span>
+          <span className="text-[#AFDDFF]">STEP 0{currentStep} / 02</span>
           <span className="text-white">
             {ONBOARDING_STEPS[currentStep - 1]?.label}
           </span>
         </div>
-        <div className="mt-2 grid grid-cols-7 gap-1">
+        <div className="mt-2 grid grid-cols-2 gap-1.5">
           {ONBOARDING_STEPS.map((item) => (
             <div
               key={item.step}

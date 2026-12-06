@@ -909,10 +909,17 @@ function SettingsInner({
               aria-label="Approved networks and protocols"
               className="rounded-[6px] border border-white/12 bg-[#0B0E11]/78 backdrop-blur-md"
             >
-              <div className="border-b border-white/10 px-4 py-3">
+              <div className="border-b border-white/10 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-display text-sm font-semibold text-white">
                   Approved Networks &amp; Protocols
                 </h2>
+                <Link
+                  href="/app/trust"
+                  className="inline-flex items-center gap-1 font-manrope text-[11px] text-[#AFDDFF] hover:underline"
+                >
+                  Provider &amp; ENS Registry
+                  <ArrowRight className="h-3 w-3" />
+                </Link>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[680px] border-collapse text-left text-xs">

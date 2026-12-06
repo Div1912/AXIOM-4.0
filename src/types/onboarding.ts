@@ -3,7 +3,7 @@ export type UnichainEnvironment = "unichain-sepolia" | "unichain-mainnet";
 
 export type OnboardingMode = "wallet" | "demo";
 
-export type OnboardingStep = 1 | 2 | 3 | 4 | 5 | 6 | 7;
+export type OnboardingStep = 1 | 2;
 
 export type ConnectionLifecycleStatus =
   | "disconnected"
