@@ -469,9 +469,25 @@ export const updateWorkspaceCrossChainTransfer = (serverId: string, transferId: 
 export const fetchWorkspaceProviders = (serverId: string) =>
   apiRequest<{ providers: Array<Record<string, unknown>>; standardsNote?: string }>(`/api/workspaces/${serverId}/providers`);
 
+export const previewWorkspaceProviderEns = (serverId: string, ensName: string) =>
+  apiRequest<{ preview: true; resolution: Record<string, unknown> }>(
+    `/api/workspaces/${serverId}/providers`,
+    { ensName, previewOnly: true },
+    "POST"
+  );
+
 export const registerWorkspaceProvider = (
   serverId: string,
-  body: { ensName: string; providerType?: string; maxPriceUsdc?: string }
+  body: {
+    ensName: string;
+    serviceCategory?: string;
+    endpoint?: string;
+    authorizationScope?: string;
+    maxPriceUsdc?: string;
+    paymentNetwork?: string | null;
+    refresh?: boolean;
+    probeLive?: boolean;
+  }
 ) => apiRequest<Record<string, unknown>>(`/api/workspaces/${serverId}/providers`, body, "POST");
 
 export const updateWorkspaceProvider = (serverId: string, providerId: string, body: Record<string, unknown>) =>

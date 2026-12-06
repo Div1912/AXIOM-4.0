@@ -71,7 +71,7 @@ export function readServerConfig(env: Env = process.env) {
       operatorKey: get("HEDERA_OPERATOR_KEY"),
       // Dedicated, bounded testnet agent account. Mainnet delegated execution is not supported in this phase.
       agentExecution: get("HEDERA_AGENT_EXECUTION") === "testnet" && network === "testnet",
-      hcsTopicId: entityId("HCS_TOPIC_ID"),
+      hcsTopicId: entityId("HCS_TOPIC_ID") ?? (network === "testnet" ? "0.0.11756615" : undefined),
     },
     unichain: {
       network: unichain.id,

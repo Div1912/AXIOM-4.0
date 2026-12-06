@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { formatIntegerTokenUnits } from "@/lib/treasury-overview";
 import {
   addWorkspaceWallet,
@@ -10,6 +10,7 @@ import {
   type WorkspaceExecutionSummaryResponse,
 } from "@/lib/workspace-api";
 import type { ExecutionPlanStatus, PlanOperationStatus } from "@/types/execution";
+import type { WalletRecord } from "@/types/finance";
 
 export type ExecutionPanelFocus =
   | "execution"
@@ -77,36 +78,55 @@ export function ExecutionLifecyclePanel({
 }) {
   const validObjectiveId = objectiveId && UUID_RE.test(objectiveId) ? objectiveId : undefined;
   const [data, setData] = useState<WorkspaceExecutionSummaryResponse | null>(null);
+  const [userWallets, setUserWallets] = useState<WalletRecord[]>([]);
   const [expanded, setExpanded] = useState(!compact);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const completedNotifiedRef = useRef<string | null>(null);
 
   const loadSummary = useCallback(async () => {
     setLoading(true);
-    const res = await fetchWorkspaceExecutionPlans(workspaceId, {
-      objectiveId: validObjectiveId,
-      includeHistorical: focus === "execution" || focus === "activity",
-    });
+    const [res, wRes] = await Promise.all([
+      fetchWorkspaceExecutionPlans(workspaceId, {
+        objectiveId: validObjectiveId,
+        includeHistorical: focus === "execution" || focus === "activity",
+      }),
+      fetchWorkspaceWallets(workspaceId),
+    ]);
     setLoading(false);
+    if ("data" in wRes) {
+      setUserWallets(wRes.data);
+    }
     if ("data" in res) {
       setData(res.data);
       setErr(null);
+      const p = res.data.selectedOverview?.plan;
+      if (p && p.status === "completed" && completedNotifiedRef.current !== p.id) {
+        completedNotifiedRef.current = p.id;
+        onUpdated?.();
+      }
     } else {
       setErr(res.error.message);
     }
-  }, [workspaceId, validObjectiveId, focus]);
+  }, [workspaceId, validObjectiveId, focus, onUpdated]);
 
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const res = await fetchWorkspaceExecutionPlans(workspaceId, {
-        objectiveId: validObjectiveId,
-        includeHistorical: focus === "execution" || focus === "activity",
-      });
+      const [res, wRes] = await Promise.all([
+        fetchWorkspaceExecutionPlans(workspaceId, {
+          objectiveId: validObjectiveId,
+          includeHistorical: focus === "execution" || focus === "activity",
+        }),
+        fetchWorkspaceWallets(workspaceId),
+      ]);
       if (cancelled) return;
       setLoading(false);
+      if ("data" in wRes) {
+        setUserWallets(wRes.data);
+      }
       if ("data" in res) {
         setData(res.data);
         setErr(null);
@@ -211,6 +231,46 @@ export function ExecutionLifecyclePanel({
     }
   };
 
+  const approveWithUserWallet = async () => {
+    const eligibleWallet = userWallets.find(
+      (w) =>
+        !w.disabledAt &&
+        w.role !== "read_only" &&
+        w.address !== data?.signerAccountId &&
+        (!w.network.startsWith("hedera-") || Boolean(w.ownershipVerifiedAt))
+    );
+    if (!plan || !eligibleWallet) return;
+    setBusy(true);
+    setErr(null);
+    setNotice(null);
+    try {
+      const authRes = await triggerWorkspaceExecutionAction(workspaceId, {
+        action: "authorize",
+        planId: plan.id,
+        mode: "wallet",
+        signerAccount: eligibleWallet.address,
+        walletId: eligibleWallet.id,
+      });
+      if ("error" in authRes) {
+        setErr(authRes.error.message);
+        return;
+      }
+      const startRes = await triggerWorkspaceExecutionAction(workspaceId, {
+        action: "start",
+        planId: plan.id,
+      });
+      if ("error" in startRes) {
+        setErr(startRes.error.message);
+        return;
+      }
+      setNotice(`Authorized user-wallet-funded execution (${eligibleWallet.address}); signature required before broadcast.`);
+      await loadSummary();
+      onUpdated?.();
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const overview = data?.selectedOverview ?? null;
   const plan = overview?.plan ?? null;
   const ops = overview?.operations ?? [];
@@ -223,14 +283,32 @@ export function ExecutionLifecyclePanel({
   const cap = overview?.capitalSummary;
   const settlement = overview?.objectiveSettlement ?? null;
   const historical = data?.historicalHederaSwap ?? null;
+  const fundingWallet = userWallets.find(
+    (w) =>
+      !w.disabledAt &&
+      w.role !== "read_only" &&
+      w.address !== data?.signerAccountId &&
+      (!w.network.startsWith("hedera-") || Boolean(w.ownershipVerifiedAt))
+  );
   const canPause = plan && (plan.status === "authorized" || plan.status === "executing" || plan.status === "recovering");
   const canApproveAgent =
     plan &&
     data?.signerConfigured &&
     (plan.status === "planned" || plan.status === "awaiting_authorization");
+  const canApproveWallet =
+    plan &&
+    Boolean(fundingWallet) &&
+    (plan.status === "planned" || plan.status === "awaiting_authorization");
   const canStart = plan && plan.status === "authorized";
   const canResume = plan && plan.status === "paused";
   const canStep = plan && (plan.status === "executing" || plan.status === "recovering");
+  const planPayload = (plan?.payload ?? {}) as Record<string, unknown>;
+  const authModeLabel =
+    planPayload.authorizationMode === "agent"
+      ? "Agent-Funded (Testnet Bounded)"
+      : planPayload.authorizationMode === "wallet"
+        ? "User-Wallet-Funded (Non-Custodial)"
+        : null;
 
   return (
     <section
@@ -245,6 +323,16 @@ export function ExecutionLifecyclePanel({
               <span className={`rounded-[3px] border px-1.5 py-0.5 text-[10px] uppercase ${planTone(plan.status)}`}>
                 {plan.status}
               </span>
+              {authModeLabel && (
+                <span className="rounded-[3px] border border-white/15 bg-black/50 px-1.5 py-0.5 text-[10px] text-[#AFDDFF]">
+                  {authModeLabel}
+                </span>
+              )}
+              {planPayload.hcsAnchored === true && (
+                <span className="rounded-[3px] border border-[var(--axiom-success)]/35 bg-[var(--axiom-success)]/10 px-1.5 py-0.5 text-[10px] text-[var(--axiom-success)]">
+                  HCS {String(planPayload.hcsTopicId ?? "0.0.11756615")} #{String(planPayload.hcsSequenceNumber ?? "")}
+                </span>
+              )}
               <span className="text-white/85">
                 r{plan.recoveryRevision} · {fmtUsdc(settlement?.confirmedSettled ?? plan.confirmedSettled)} settled ·{" "}
                 {fmtUsdc(settlement?.remainingShortfall ?? plan.remainingShortfall)} shortfall
@@ -268,8 +356,18 @@ export function ExecutionLifecyclePanel({
               {busy
                 ? "Executing…"
                 : data?.signerAccountId
-                  ? `Approve & Execute (${data.signerAccountId})`
+                  ? `Agent-Funded (${data.signerAccountId})`
                   : "Approve & Execute via Agent"}
+            </button>
+          )}
+          {canApproveWallet && fundingWallet && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void approveWithUserWallet()}
+              className="rounded-[4px] border border-[#AFDDFF]/45 bg-[#AFDDFF]/10 px-3 py-1 font-medium text-[#AFDDFF] hover:bg-[#AFDDFF]/20 disabled:opacity-45"
+            >
+              {`User-Wallet-Funded (${fundingWallet.address.slice(0, 8)}…)`}
             </button>
           )}
           {canStart && (

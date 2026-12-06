@@ -2666,6 +2666,238 @@ async function evaluateMixedCandidate(params: {
  * external DEX/Mirror/RPC read), then evaluates local Hedera, external cross-chain, and mixed routes
  * without selecting a final strategy.
  */
+async function evaluateUnichainTestnetCandidate(params: {
+  dbCtx: LiquidityDbContext;
+  stateSnapshot: FinancialStateSnapshot | undefined;
+  requiredAmount: BaseUnits;
+  effectiveMaxSlippageBps: number;
+  effectiveMaxExecutionCostUsdc: bigint | null;
+  nowMs: number;
+  nowIso: IsoTimestamp;
+  unichainWethSource: SourceCapitalState;
+  unichainEthState: SourceCapitalState;
+  usdcPerEthInit: bigint | null;
+  hasMockedAdapters: boolean;
+  adapters?: LiquidityQuoteAdapters;
+}): Promise<ExecutableRouteCandidate> {
+  const {
+    dbCtx,
+    stateSnapshot,
+    requiredAmount,
+    effectiveMaxSlippageBps,
+    effectiveMaxExecutionCostUsdc,
+    nowMs,
+    nowIso,
+    unichainWethSource,
+    unichainEthState,
+    usdcPerEthInit,
+    hasMockedAdapters,
+    adapters,
+  } = params;
+
+  const uniEnv: UnichainEnvironment = "unichain-sepolia";
+  const uniContracts = UNICHAIN_PROTOCOL_CONTRACTS[uniEnv];
+  const sourceAsset = resolveAssetIdentity(uniEnv, uniContracts.weth);
+  const destinationAsset = resolveAssetIdentity(uniEnv, uniContracts.usdc);
+  const uniEthAsset = resolveAssetIdentity(uniEnv, "ETH");
+  const boundedSlippageBps = Math.min(effectiveMaxSlippageBps, 1000);
+  const requestedBi = BigInt(requiredAmount);
+  const authCheck = evaluateCrossChainAuthorization(dbCtx, requestedBi, "WETH", unichainWethSource);
+  const blockers: string[] = [...authCheck.blockers];
+  const senderAddr =
+    unichainWethSource.address !== ZERO_ADDRESS
+      ? unichainWethSource.address
+      : "0x0000000000000000000000000000000000000001";
+
+  let uniQuote: UnichainQuoteAdapterResult | null = null;
+  if (adapters?.uniswap?.quoteSwap) {
+    try {
+      uniQuote = await adapters.uniswap.quoteSwap({
+        environment: uniEnv,
+        tokenIn: uniContracts.weth,
+        tokenOut: uniContracts.usdc,
+        amountOut: requiredAmount,
+        slippageBps: boundedSlippageBps,
+        sender: senderAddr,
+        recipient: senderAddr,
+      });
+    } catch (err) {
+      blockers.push(`Unichain Sepolia Uniswap quote failed: ${err instanceof Error ? err.message : "unavailable"}.`);
+    }
+  } else if (!hasMockedAdapters) {
+    try {
+      const liveUni = await quoteUnichainSwap({
+        environment: uniEnv,
+        tokenIn: uniContracts.weth,
+        tokenOut: uniContracts.usdc,
+        amountOut: requiredAmount,
+        slippageBps: boundedSlippageBps,
+        sender: senderAddr,
+        recipient: senderAddr,
+      });
+      uniQuote = {
+        protocol: liveUni.protocol,
+        router: liveUni.router,
+        pool: liveUni.pool,
+        feeTier: liveUni.feeTier,
+        mode: liveUni.mode,
+        tokenIn: liveUni.tokenIn,
+        tokenOut: liveUni.tokenOut,
+        amountIn: liveUni.amountIn,
+        maxAmountIn: liveUni.maxAmountIn,
+        expectedOut: liveUni.expectedOut,
+        minOut: liveUni.minOut,
+        priceImpactBps: liveUni.priceImpactBps,
+        estimatedNetworkFeeWei: liveUni.estimatedNetworkFeeWei,
+        allowanceRequired: liveUni.allowanceRequired,
+        currentAllowance: liveUni.currentAllowance,
+        simulationStatus: liveUni.simulationStatus,
+        quotedAt: liveUni.quotedAt,
+        expiresAt: liveUni.expiresAt,
+        epistemic: "observed",
+      };
+    } catch (err) {
+      blockers.push(`Unichain Sepolia Uniswap quote unavailable: ${err instanceof Error ? err.message : "unavailable"}.`);
+    }
+  }
+
+  if (!uniQuote) {
+    const { feasibility, primaryStatus } = buildFeasibility({
+      supported: true,
+      available: false,
+      authorized: authCheck.authorized,
+      economically_feasible: false,
+      temporally_feasible: false,
+      recoverable: true,
+      unverified: true,
+    });
+    return {
+      routeId: "unichain_testnet:weth_to_usdc",
+      category: "cross_chain",
+      protocols: ["uniswap-v3"],
+      operations: ["uniswap-swap"],
+      sourceAsset,
+      destinationAsset,
+      mode: "exact_output",
+      requestedAmount: requiredAmount,
+      spotReferenceOut: null,
+      executableAmountIn: null,
+      executableExpectedOut: null,
+      executableMinOut: null,
+      priceImpactBps: null,
+      maxSlippageBps: effectiveMaxSlippageBps,
+      poolReserves: null,
+      minimumTransactionAmount: "1",
+      approvalRequired: true,
+      associationSatisfied: true,
+      destinationCompatible: false,
+      estimatedSettlementSeconds: null,
+      quotedAt: null,
+      expiresAt: null,
+      costs: {
+        protocolFeeBaseUnits: "0",
+        protocolFeeAsset: destinationAsset,
+        networkFeeBaseUnits: "0",
+        networkFeeAsset: uniEthAsset,
+        bridgeFeeBaseUnits: "0",
+        bridgeFeeAsset: null,
+        totalEstimatedCostUsdc: null,
+      },
+      feasibility,
+      primaryStatus,
+      blockers,
+      epistemic: "unknown",
+    };
+  }
+
+  const uniInBi = BigInt(uniQuote.amountIn);
+  const uniMaxInBi = BigInt(uniQuote.maxAmountIn);
+  const uniOutBi = BigInt(uniQuote.expectedOut);
+  const gasWeiBi = BigInt(uniQuote.estimatedNetworkFeeWei);
+  const inferredUsdcPerEth =
+    usdcPerEthInit ??
+    (uniInBi > ZERO_BI && uniOutBi > ZERO_BI ? (uniOutBi * WEI_PER_ETH) / uniInBi : null);
+  const gasCostUsdc = inferredUsdcPerEth !== null ? (gasWeiBi * inferredUsdcPerEth) / WEI_PER_ETH : null;
+  const withinCostCap =
+    gasCostUsdc === null || effectiveMaxExecutionCostUsdc === null || gasCostUsdc <= effectiveMaxExecutionCostUsdc;
+  if (!withinCostCap) {
+    blockers.push(`Unichain Sepolia gas cost (${gasCostUsdc}) exceeds maxExecutionCostUsdc.`);
+  }
+  const sourceAvail = unichainWethSource.availableCapital;
+  const sourceSufficient = sourceAvail === null || sourceAvail >= uniMaxInBi;
+  if (!sourceSufficient) {
+    blockers.push(`Available Unichain Sepolia WETH (${sourceAvail}) is below required input (${uniMaxInBi}).`);
+  }
+  const ethSufficient = unichainEthState.availableCapital === null || unichainEthState.availableCapital >= gasWeiBi;
+  if (!ethSufficient) {
+    blockers.push(`Available Unichain Sepolia ETH (${unichainEthState.availableCapital}) is below estimated gas (${gasWeiBi}).`);
+  }
+  const temporal = checkObjectiveTemporal(dbCtx.objective, nowMs, 15, uniQuote.expiresAt);
+  if (!temporal.feasible) blockers.push(...temporal.reasons);
+  const wethAllowance = stateSnapshot?.ledgers.find(
+    (l) =>
+      l.asset.network === uniEnv &&
+      l.asset.assetId.toLowerCase() === uniContracts.weth.toLowerCase()
+  )?.allowances?.[uniContracts.swapRouter02.toLowerCase()];
+  const approvalRequired =
+    wethAllowance !== undefined && BigInt(wethAllowance) >= uniMaxInBi
+      ? false
+      : uniQuote.allowanceRequired;
+
+  const available =
+    uniOutBi > ZERO_BI &&
+    uniQuote.simulationStatus !== "failed" &&
+    sourceSufficient &&
+    ethSufficient;
+  const { feasibility, primaryStatus } = buildFeasibility({
+    supported: true,
+    available,
+    authorized: authCheck.authorized,
+    economically_feasible: uniOutBi >= requestedBi && withinCostCap,
+    temporally_feasible: temporal.feasible,
+    recoverable: true,
+    unverified: uniQuote.epistemic === "unknown" || uniQuote.epistemic === "simulated",
+  });
+
+  return {
+    routeId: "unichain_testnet:weth_to_usdc",
+    category: "cross_chain",
+    protocols: [uniQuote.protocol],
+    operations: ["uniswap-swap"],
+    sourceAsset,
+    destinationAsset,
+    mode: uniQuote.mode,
+    requestedAmount: requiredAmount,
+    spotReferenceOut: uniQuote.expectedOut,
+    executableAmountIn: uniQuote.amountIn,
+    executableExpectedOut: uniQuote.expectedOut,
+    executableMinOut: uniQuote.minOut,
+    priceImpactBps: uniQuote.priceImpactBps,
+    maxSlippageBps: effectiveMaxSlippageBps,
+    poolReserves: null,
+    minimumTransactionAmount: "1",
+    approvalRequired,
+    associationSatisfied: true,
+    destinationCompatible: false,
+    estimatedSettlementSeconds: 15,
+    quotedAt: uniQuote.quotedAt ?? nowIso,
+    expiresAt: uniQuote.expiresAt,
+    costs: {
+      protocolFeeBaseUnits: "0",
+      protocolFeeAsset: destinationAsset,
+      networkFeeBaseUnits: gasWeiBi.toString(),
+      networkFeeAsset: uniEthAsset,
+      bridgeFeeBaseUnits: "0",
+      bridgeFeeAsset: null,
+      totalEstimatedCostUsdc: gasCostUsdc !== null ? gasCostUsdc.toString() : null,
+    },
+    feasibility,
+    primaryStatus,
+    blockers,
+    epistemic: uniQuote.epistemic ?? "observed",
+  };
+}
+
 export async function inspectMarketLiquidity(
   db: Database,
   userId: string,
@@ -2821,7 +3053,7 @@ export async function inspectMarketLiquidity(
     limitations,
   });
 
-  const [crossChainUsdcEval, crossChainWethEval] = await Promise.all([
+  const [crossChainUsdcEval, crossChainWethEval, unichainTestnetCandidate] = await Promise.all([
     evaluateCrossChainCandidate({
       dbCtx,
       stateSnapshot: input.stateSnapshot,
@@ -2864,6 +3096,22 @@ export async function inspectMarketLiquidity(
           limitations,
         })
       : Promise.resolve(null),
+    env === "testnet"
+      ? evaluateUnichainTestnetCandidate({
+          dbCtx,
+          stateSnapshot: input.stateSnapshot,
+          requiredAmount,
+          effectiveMaxSlippageBps,
+          effectiveMaxExecutionCostUsdc,
+          nowMs,
+          nowIso,
+          unichainWethSource,
+          unichainEthState,
+          usdcPerEthInit,
+          hasMockedAdapters,
+          adapters,
+        })
+      : Promise.resolve(null),
   ]);
 
   const mixedCandidate = await evaluateMixedCandidate({
@@ -2891,6 +3139,7 @@ export async function inspectMarketLiquidity(
     localEval.candidate,
     crossChainUsdcEval.candidate,
     ...(crossChainWethEval ? [crossChainWethEval.candidate] : []),
+    ...(unichainTestnetCandidate ? [unichainTestnetCandidate] : []),
     mixedCandidate,
   ];
 

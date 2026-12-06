@@ -1467,7 +1467,15 @@ export function TreasuryManagementView({
             <MonitoringStatus workspaceId={server.serverId} />
             <HederaDefiStatus workspaceId={server.serverId} />
             <WorldModelPanel workspaceId={server.serverId} focus="treasury" compact />
-            <ExecutionLifecyclePanel workspaceId={server.serverId} focus="treasury" compact />
+            <ExecutionLifecyclePanel
+              workspaceId={server.serverId}
+              focus="treasury"
+              compact
+              onUpdated={() => {
+                void server.refreshBalances();
+                void server.reload();
+              }}
+            />
           </TechnicalDisclosure>
         )}
       </div>

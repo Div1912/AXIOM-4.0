@@ -7,6 +7,7 @@ import { IntelligenceDecisionPanel } from "@/components/intelligence/Intelligenc
 import {
   Fragment,
   useCallback,
+  useEffect,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -57,6 +58,12 @@ import {
   type TrustTabKey,
 } from "@/lib/trust-center";
 import { useServerTreasury } from "@/lib/use-server-treasury";
+import {
+  fetchWorkspaceProviders,
+  previewWorkspaceProviderEns,
+  registerWorkspaceProvider,
+  updateWorkspaceProvider,
+} from "@/lib/workspace-api";
 import {
   getActiveWorkspaceSnapshot,
   subscribeWorkspaceStore,
@@ -181,28 +188,125 @@ export function TrustCenterView({
   } | null>(null);
   const server = useServerTreasury(workspace);
 
+  const [serverProviders, setServerProviders] = useState<StoredTrustProvider[]>([]);
+  const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+  const [providerBusy, setProviderBusy] = useState(false);
+
   const effectiveWorkspace = server.isGenuine ? (server.workspace ?? workspace) : workspace;
   const effectiveObjectives = server.isGenuine ? server.objectives : storedObjectives;
+
+  const mapServerProvider = useCallback(
+    (raw: Record<string, unknown>, ws: TreasuryWorkspace): StoredTrustProvider => {
+      const effectiveStatus = String(raw.effectiveStatus ?? raw.authorizationStatus ?? "pending");
+      const authorizationStatus: ProviderAuthStatus =
+        effectiveStatus === "authorized"
+          ? "Authorized"
+          : effectiveStatus === "restricted"
+            ? "Restricted"
+            : effectiveStatus === "revoked" || effectiveStatus === "untrusted"
+              ? "Revoked"
+              : "Pending Authorization";
+
+      const ensRaw = String(raw.ensStatus ?? "unresolved");
+      const ensResolutionStatus: EnsResolutionStatus =
+        ensRaw === "resolved"
+          ? "Resolved (Standard ENS)"
+          : ensRaw === "unsupported"
+            ? "Unsupported"
+            : ensRaw === "pending"
+              ? "Pending Verification"
+              : "Unresolved";
+
+      const maxBase = Number(raw.maxPriceUsdc ?? 0);
+      const parsedUsdc = Number.isFinite(maxBase) ? maxBase / 1_000_000 : 0;
+
+      return {
+        id: String(raw.id ?? ""),
+        workspaceId: ws.id,
+        mode: ws.mode,
+        environment: ws.environment,
+        ensName: String(raw.ensName ?? ""),
+        resolvedAddress: raw.resolvedAddress ? String(raw.resolvedAddress) : null,
+        serviceCategory: (String(raw.serviceCategory ?? "Risk & Attestation") as ServiceCategory),
+        supportedEndpoint: String(raw.endpoint ?? ""),
+        maxPurchasePriceUsdc: parsedUsdc,
+        authorizationScope: String(raw.authorizationScope ?? "Read-only evidence telemetry"),
+        authorizationStatus,
+        ensResolutionStatus,
+        ensStandardNote: String(
+          raw.standardsNote ??
+            (raw.reverseMatch === true
+              ? "ENS L1 resolved + ENSIP-19 reverse binding verified (Draft ENSIP-25/26/31 extensions)."
+              : "ENSv2 Draft ENSIP-25/26/31 extension metadata checked.")
+        ),
+        lastVerifiedAt: raw.verifiedAt ? String(raw.verifiedAt) : null,
+        createdAt: String(raw.createdAt ?? ws.createdAt),
+        updatedAt: String(raw.updatedAt ?? ws.updatedAt),
+      };
+    },
+    []
+  );
+
+  const loadServerProviders = useCallback(async () => {
+    if (!server.isGenuine || !server.serverId || !effectiveWorkspace) return;
+    const res = await fetchWorkspaceProviders(server.serverId);
+    if ("data" in res) {
+      const list = Array.isArray(res.data) ? res.data : (res.data.providers ?? []);
+      setServerProviders(list.map((row) => mapServerProvider(row, effectiveWorkspace)));
+    }
+  }, [effectiveWorkspace, mapServerProvider, server.isGenuine, server.serverId]);
+
+  useEffect(() => {
+    if (!server.isGenuine || !server.serverId || !effectiveWorkspace) return;
+    let closed = false;
+    void fetchWorkspaceProviders(server.serverId).then((res) => {
+      if (closed || !("data" in res)) return;
+      const list = Array.isArray(res.data) ? res.data : (res.data.providers ?? []);
+      setServerProviders(list.map((row) => mapServerProvider(row, effectiveWorkspace)));
+    });
+    return () => {
+      closed = true;
+    };
+  }, [effectiveWorkspace, mapServerProvider, server.isGenuine, server.serverId]);
 
   const model = useMemo(() => {
     if (!effectiveWorkspace) return null;
     return buildTrustCenterModel({
       workspace: effectiveWorkspace,
       storedObjectives: effectiveObjectives,
-      storedProviders,
+      storedProviders: server.isGenuine ? serverProviders : storedProviders,
       referenceNowMs: nowMs,
     });
-  }, [effectiveObjectives, effectiveWorkspace, nowMs, storedProviders]);
+  }, [effectiveObjectives, effectiveWorkspace, nowMs, server.isGenuine, serverProviders, storedProviders]);
 
   const handleRefreshAll = useCallback(async () => {
-    if (!workspace) return;
+    if (!effectiveWorkspace) return;
     setIsRefreshing(true);
+    setActionFeedback(null);
     try {
+      if (server.isGenuine && server.serverId) {
+        const res = await fetchWorkspaceProviders(server.serverId);
+        if ("data" in res) {
+          const list = Array.isArray(res.data) ? res.data : (res.data.providers ?? []);
+          await Promise.all(
+            list.map((prov) =>
+              prov.id
+                ? updateWorkspaceProvider(server.serverId!, String(prov.id), { refresh: true })
+                : Promise.resolve(null)
+            )
+          );
+          await loadServerProviders();
+        }
+        await server.reload();
+        setNowMs(Date.now());
+        return;
+      }
+
       const userCustom = storedProviders.filter(
         (p) =>
-          p.workspaceId === workspace.id &&
-          p.mode === workspace.mode &&
-          p.environment === workspace.environment &&
+          p.workspaceId === effectiveWorkspace.id &&
+          p.mode === effectiveWorkspace.mode &&
+          p.environment === effectiveWorkspace.environment &&
           p.id !== "demo-prov-x402"
       );
       await Promise.all(
@@ -225,7 +329,7 @@ export function TrustCenterView({
     } finally {
       setIsRefreshing(false);
     }
-  }, [storedProviders, workspace]);
+  }, [effectiveWorkspace, loadServerProviders, server, storedProviders]);
 
   if (workspace === undefined) {
     return (
@@ -269,9 +373,50 @@ export function TrustCenterView({
     return true;
   });
 
-  const applyConfirmedAuthChange = () => {
+  const applyConfirmedAuthChange = async () => {
     if (!pendingAuthConfirm) return;
     const { row, nextStatus } = pendingAuthConfirm;
+    setActionFeedback(null);
+
+    if (server.isGenuine && server.serverId) {
+      const mappedStatus =
+        nextStatus === "Authorized"
+          ? "authorized"
+          : nextStatus === "Restricted"
+            ? "restricted"
+            : nextStatus === "Revoked"
+              ? "revoked"
+              : "pending";
+      setProviderBusy(true);
+      try {
+        const res = await updateWorkspaceProvider(server.serverId, row.id, {
+          status: mappedStatus,
+          ...(mappedStatus === "revoked"
+            ? { reason: `Provider ${row.ensIdentity} revoked via Trust Center.` }
+            : {}),
+        });
+        if ("error" in res) {
+          setActionFeedback(res.error.message);
+        } else {
+          const inv = (res.data as { invalidation?: { invalidatedStrategyIds?: string[]; blockedRunIds?: string[] } | null })?.invalidation;
+          if (inv) {
+            setActionFeedback(
+              `Revoked ${row.ensIdentity}: invalidated ${inv.invalidatedStrategyIds?.length ?? 0} dependent strategies and blocked ${inv.blockedRunIds?.length ?? 0} runs.`
+            );
+          } else {
+            setActionFeedback(`Updated ${row.ensIdentity} authorization to ${nextStatus}.`);
+          }
+          await loadServerProviders();
+          await server.reload();
+        }
+      } finally {
+        setProviderBusy(false);
+        setPendingAuthConfirm(null);
+        setNowMs(Date.now());
+      }
+      return;
+    }
+
     const base = row.stored;
     if (!base) {
       setPendingAuthConfirm(null);
@@ -290,6 +435,36 @@ export function TrustCenterView({
     setAddErrors([]);
     setIsResolvingEns(true);
     try {
+      if (server.isGenuine && server.serverId) {
+        const srv = await previewWorkspaceProviderEns(server.serverId, newEnsName);
+        if ("data" in srv) {
+          const r = srv.data.resolution as {
+            ensStatus?: string;
+            resolvedAddress?: string | null;
+            endpoint?: string | null;
+            detail?: string;
+            reverseMatch?: boolean;
+          };
+          const status: EnsResolutionStatus =
+            r.ensStatus === "resolved"
+              ? "Resolved (Standard ENS)"
+              : r.ensStatus === "unsupported"
+                ? "Unsupported"
+                : r.ensStatus === "pending"
+                  ? "Pending Verification"
+                  : "Unresolved";
+          setResolvedPreview({
+            status,
+            address: r.resolvedAddress ?? null,
+            note: `${r.detail ?? "ENS L1 resolution completed."} (ENSIP-19 reverse=${String(Boolean(r.reverseMatch))})`,
+          });
+          if (r.endpoint && !newEndpoint.trim()) {
+            setNewEndpoint(r.endpoint);
+          }
+          return;
+        }
+      }
+
       const res = await resolveEnsProviderIdentity(newEnsName);
       setResolvedPreview({
         status: res.ensResolutionStatus,
@@ -306,11 +481,12 @@ export function TrustCenterView({
 
   const handleAddProviderSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (!effectiveWorkspace) return;
     const check = validateNewProviderInput({
       ensName: newEnsName,
       supportedEndpoint: newEndpoint,
       maxPriceRaw: newMaxPrice,
-      policyIntelCapUsdc: workspace.policy.maxIntelligenceBudgetUsdc,
+      policyIntelCapUsdc: effectiveWorkspace.policy.maxIntelligenceBudgetUsdc,
       authorizationScope: newScope,
     });
     if (!check.valid) {
@@ -320,14 +496,39 @@ export function TrustCenterView({
 
     setIsResolvingEns(true);
     try {
+      if (server.isGenuine && server.serverId) {
+        const maxPriceBaseUnits = String(Math.max(1, Math.round(check.parsedMaxPrice * 1_000_000)));
+        const res = await registerWorkspaceProvider(server.serverId, {
+          ensName: newEnsName.trim(),
+          serviceCategory: newCategory,
+          endpoint: newEndpoint.trim(),
+          authorizationScope: newScope.trim(),
+          maxPriceUsdc: maxPriceBaseUnits,
+        });
+        if ("error" in res) {
+          setAddErrors([res.error.message]);
+          return;
+        }
+        await loadServerProviders();
+        await server.reload();
+        setAddOpen(false);
+        setNewEnsName("");
+        setNewEndpoint("");
+        setResolvedPreview(null);
+        setAddErrors([]);
+        setActionFeedback(`Registered provider ${newEnsName.trim()} via server ENS verification.`);
+        setNowMs(Date.now());
+        return;
+      }
+
       const ensRes = await resolveEnsProviderIdentity(newEnsName);
       const nowIso = new Date().toISOString();
       // Never silently authorize unverified providers during onboarding/add flow
       saveStoredProvider({
         id: generateTrustProviderId(),
-        workspaceId: workspace.id,
-        mode: workspace.mode,
-        environment: workspace.environment,
+        workspaceId: effectiveWorkspace.id,
+        mode: effectiveWorkspace.mode,
+        environment: effectiveWorkspace.environment,
         ensName: newEnsName.trim(),
         resolvedAddress: ensRes.resolvedAddress,
         serviceCategory: newCategory,
@@ -459,6 +660,11 @@ export function TrustCenterView({
         </div>
 
         {server.isGenuine && server.serverId && <TrustAndX402StatusBar workspaceId={server.serverId} />}
+        {actionFeedback && (
+          <div className="rounded-[6px] border border-[#AFDDFF]/35 bg-[#AFDDFF]/10 px-4 py-2.5 font-mono-tabular text-xs text-[#AFDDFF]">
+            {actionFeedback}
+          </div>
+        )}
         {/* 2. Compact Provider & Evidence Metrics */}
         <section
           aria-label="Trust Center metrics"
@@ -564,23 +770,27 @@ export function TrustCenterView({
                 ?
               </div>
               <p className="text-[11px] text-[var(--axiom-ink-secondary)]">
-                Updates local workspace authorization only — does not sign or execute an on-chain ENS/x402 revocation.
+                {server.isGenuine
+                  ? "Persists workspace provider authorization and, on revocation, invalidates dependent strategies, x402 challenges, and unexecuted runs."
+                  : "Updates local workspace authorization only — does not sign or execute an on-chain ENS/x402 revocation."}
               </p>
             </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                disabled={providerBusy}
                 onClick={() => setPendingAuthConfirm(null)}
-                className="rounded-[4px] border border-white/15 bg-black/60 px-3 py-1.5 text-white"
+                className="rounded-[4px] border border-white/15 bg-black/60 px-3 py-1.5 text-white disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 type="button"
-                onClick={applyConfirmedAuthChange}
-                className="rounded-[4px] bg-[#AFDDFF] px-3 py-1.5 font-medium text-black"
+                disabled={providerBusy}
+                onClick={() => void applyConfirmedAuthChange()}
+                className="rounded-[4px] bg-[#AFDDFF] px-3 py-1.5 font-medium text-black disabled:opacity-50"
               >
-                Confirm Change
+                {providerBusy ? "Applying..." : "Confirm Change"}
               </button>
             </div>
           </section>

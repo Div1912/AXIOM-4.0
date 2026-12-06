@@ -1232,6 +1232,8 @@ export async function executePortfolioAcquisitions(
   portfolio: EvidencePortfolioPlan,
   deps?: {
     simulatePayments?: boolean;
+    bestEffort?: boolean;
+    signedPaymentHeaders?: Record<string, string>;
     acquireFn?: (evalItem: EvsiAnalysisResult) => Promise<{
       evidenceId: string;
       paymentRef?: string;
@@ -1331,7 +1333,7 @@ export async function executePortfolioAcquisitions(
       item.decision === "use_free_source" && Boolean(prov && prov.endpoint && isValidUuid(prov.id));
     const canExecuteRealPaid =
       item.decision === "acquire_x402" &&
-      Boolean(prov && prov.endpoint && prov.authorized && isValidUuid(prov.id) && authRow);
+      Boolean(prov && prov.endpoint && prov.authorized && isValidUuid(prov.id));
 
     if (canExecuteRealFree || canExecuteRealPaid) {
       try {
@@ -1358,30 +1360,39 @@ export async function executePortfolioAcquisitions(
           continue;
         }
 
-        if (probe.status === "awaiting_approval" && probe.payment && authRow) {
-          const settled = await executeApprovedX402Payment(
-            db,
-            userId,
-            validWorkspaceId,
-            probe.payment.id,
-            { action: "approve_and_settle" }
-          );
-          if (settled.payment.txHash || settled.payment.id) {
-            x402ExecutionRefs.push(settled.payment.txHash ?? settled.payment.id);
-          }
-          if (settled.evidence) {
-            acquiredEvidenceIds.push(settled.evidence.id);
-            await registerEvidenceDependency(db, userId, validWorkspaceId, {
-              evidenceId: settled.evidence.id,
-              dependentType: "objective",
-              dependentId: validObjectiveId,
-            });
+        if (probe.status === "awaiting_approval" && probe.payment) {
+          const signedPaymentHeader = deps?.signedPaymentHeaders?.[prov!.id];
+          if (authRow && signedPaymentHeader) {
+            const settled = await executeApprovedX402Payment(
+              db,
+              userId,
+              validWorkspaceId,
+              probe.payment.id,
+              { action: "approve_and_settle", signedPaymentHeader }
+            );
+            if (settled.payment.txHash || settled.payment.id) {
+              x402ExecutionRefs.push(settled.payment.txHash ?? settled.payment.id);
+            }
+            if (settled.evidence) {
+              acquiredEvidenceIds.push(settled.evidence.id);
+              await registerEvidenceDependency(db, userId, validWorkspaceId, {
+                evidenceId: settled.evidence.id,
+                dependentType: "objective",
+                dependentId: validObjectiveId,
+              });
+            }
+          } else {
+            x402ExecutionRefs.push(probe.payment.id);
+            stoppedReason ??= "x402 payment challenge awaiting explicit approval and signature.";
           }
           continue;
         }
       } catch (err) {
-        if (!deps?.simulatePayments) {
+        if (!deps?.simulatePayments && !deps?.bestEffort) {
           throw err;
+        }
+        if (deps?.bestEffort) {
+          stoppedReason ??= err instanceof Error ? err.message : "Automated evidence probe paused safely.";
         }
       }
     }

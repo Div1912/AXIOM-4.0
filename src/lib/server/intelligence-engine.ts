@@ -498,8 +498,10 @@ export async function evaluateObjectiveIntelligence(
     });
 
     let executedPortfolio = portfolio;
+    const shouldAutoAcquire =
+      options.acquireEvidence ?? Boolean(options.persist && !options.reassessSnapshotOverride);
     if (
-      options.acquireEvidence &&
+      shouldAutoAcquire &&
       portfolio.recommendedAcquisitions.length > 0 &&
       revisitCount < maxRevisits
     ) {
@@ -509,7 +511,7 @@ export async function evaluateObjectiveIntelligence(
         validWsId,
         objective,
         portfolio,
-        options.acquisitionDeps
+        options.acquisitionDeps ?? { bestEffort: true }
       );
       accumulatedAcquiredIds.push(...executedPortfolio.acquiredEvidenceIds);
       accumulatedX402Refs.push(...executedPortfolio.x402ExecutionRefs);
@@ -1221,16 +1223,18 @@ export async function runAgentPortfolioOptimizerStep(
     deadlineSlackSeconds: horizon.remainingSafetyMarginSeconds,
   });
 
-  // Execute only free or authorized EVSI-positive items when supported; avoid fake acquisitions.
+  // Execute free or policy/EVSI-qualified x402 probes (leaving unsigned paid challenges awaiting explicit approval).
   const freeOrAuthorized = {
     ...portfolio,
     recommendedAcquisitions: portfolio.recommendedAcquisitions.filter(
-      (r) => r.decision === "use_free_source"
+      (r) => r.decision === "use_free_source" || r.decision === "acquire_x402"
     ),
   };
   const executed =
     freeOrAuthorized.recommendedAcquisitions.length > 0
-      ? await executePortfolioAcquisitions(db, input.userId, input.workspaceId, input.objective, freeOrAuthorized)
+      ? await executePortfolioAcquisitions(db, input.userId, input.workspaceId, input.objective, freeOrAuthorized, {
+          bestEffort: true,
+        })
       : portfolio;
 
   if (executed.reassessTriggered) {

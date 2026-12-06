@@ -1355,7 +1355,14 @@ export function ActivityAuditView({
             )}
             <WorldModelPanel workspaceId={server.serverId} focus="activity" />
             <IntelligenceDecisionPanel workspaceId={server.serverId} focus="activity" />
-            <ExecutionLifecyclePanel workspaceId={server.serverId} focus="activity" compact />
+            <ExecutionLifecyclePanel
+              workspaceId={server.serverId}
+              focus="activity"
+              compact
+              onUpdated={() => {
+                void server.reload();
+              }}
+            />
           </TechnicalDisclosure>
         )}
       </div>

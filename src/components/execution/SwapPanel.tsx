@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiRequest } from "@/lib/supabase";
 import { signHederaTransaction } from "@/lib/wallets/hedera-wallet";
 import type { WalletRecord } from "@/types/finance";
@@ -64,7 +64,17 @@ export function HederaDefiStatus({ workspaceId }: { workspaceId: string }) {
 }
 
 /** Execution Workspace: quote, explicit authorization, signing and verified settlement for one objective. */
-export function SwapPanel({ workspaceId, objectiveId, wallets }: { workspaceId: string; objectiveId: string; wallets: WalletRecord[] }) {
+export function SwapPanel({
+  workspaceId,
+  objectiveId,
+  wallets,
+  onSettled,
+}: {
+  workspaceId: string;
+  objectiveId: string;
+  wallets: WalletRecord[];
+  onSettled?: () => void;
+}) {
   const { data: hedera } = useHedera(workspaceId);
   const eligible = wallets.filter((w) => w.network.startsWith("hedera-") && w.role !== "read_only" && w.ownershipVerifiedAt);
   const [walletId, setWalletId] = useState(eligible[0]?.id ?? "");
@@ -84,10 +94,17 @@ export function SwapPanel({ workspaceId, objectiveId, wallets }: { workspaceId: 
     const t = setInterval(() => setNow(Date.now()), 1_000);
     return () => clearInterval(t);
   }, []);
+  const settledNotifiedRef = useRef<string | null>(null);
   const poll = useCallback(async (id: string) => {
     const r = await apiRequest<Execution>(`${base}/executions/${id}`);
-    if ("data" in r) setExecution(r.data);
-  }, [base]);
+    if ("data" in r) {
+      setExecution(r.data);
+      if (r.data.lifecycle === "confirmed" && settledNotifiedRef.current !== r.data.executionId) {
+        settledNotifiedRef.current = r.data.executionId;
+        onSettled?.();
+      }
+    }
+  }, [base, onSettled]);
   useEffect(() => {
     if (!execution || !PENDING.includes(execution.lifecycle) || execution.lifecycle === "authorized") return;
     const t = setTimeout(() => void poll(execution.executionId), 4_000);
@@ -123,6 +140,10 @@ export function SwapPanel({ workspaceId, objectiveId, wallets }: { workspaceId: 
     const r = await apiRequest<Execution>(`${base}/executions/${auth.data.executionId}`, signedTransaction ? { signedTransaction } : {});
     if ("error" in r) throw new Error(r.error.message);
     setExecution(r.data);
+    if (r.data.lifecycle === "confirmed" && settledNotifiedRef.current !== r.data.executionId) {
+      settledNotifiedRef.current = r.data.executionId;
+      onSettled?.();
+    }
   });
 
   const q = quote?.quote;
@@ -165,9 +186,9 @@ export function SwapPanel({ workspaceId, objectiveId, wallets }: { workspaceId: 
       )}
       {quote?.eligible && secondsLeft > 0 && !execution && (
         <div className="flex flex-wrap gap-2">
-          {agentReady && <button type="button" className={BUTTON} disabled={busy} onClick={() => void authorizeAndExecute("agent")}>Authorize · testnet agent signs</button>}
-          <button type="button" className={BUTTON} disabled={busy} onClick={() => void authorizeAndExecute("wallet")}>Authorize · sign in wallet</button>
-          <span className="self-center text-[10px] text-[var(--axiom-ink-secondary)]">Authorizes this exact quote once; nothing executes without it.</span>
+          {agentReady && <button type="button" className={BUTTON} disabled={busy} onClick={() => void authorizeAndExecute("agent")}>Agent-Funded (≤5 HBAR) · Authorize &amp; Execute</button>}
+          <button type="button" className={BUTTON} disabled={busy} onClick={() => void authorizeAndExecute("wallet")}>User-Wallet-Funded · Authorize &amp; Sign in Wallet</button>
+          <span className="self-center text-[10px] text-[var(--axiom-ink-secondary)]">Explicit authorization required per quote; agent execution uses bounded Testnet funds only.</span>
         </div>
       )}
       {execution && (

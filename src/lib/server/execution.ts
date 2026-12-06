@@ -2,12 +2,14 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { AccountId, type Client, ContractExecuteTransaction, ContractId, Hbar, PrecheckStatusError, PublicKey, ReceiptStatusError, Transaction, TransactionId } from "@hiero-ledger/sdk";
 import { HEDERA_NETWORKS } from "@/lib/networks";
+import { readServerConfig } from "@/lib/server/config";
 import { objectiveRevision } from "@/lib/server/agent";
 import { ALL_MEMBERS, APPROVERS, StoreError, WRITERS, requireRole, requireUuid, toRecord, transaction, type Database, type Tx } from "@/lib/server/db";
 import {
   AGENT_TOOLS, agentSigner, evmAddress, hashscan, hederaNet, mirror, mirrorTransactionId, newTransactionId, queryClient,
   type Capability, type HederaNet,
 } from "@/lib/server/hedera";
+import { anchorAuditRecord, verifyAnchorAgainstMirror } from "@/lib/server/hcs";
 import { SAUCERSWAP, liquidity, quoteSwap, requote, type SwapQuote } from "@/lib/server/saucerswap";
 import { appendAuditInTx, canonicalJson, mirrorAccountKey, reserveInTx } from "@/lib/server/store";
 import { refreshWorkspaceBalances } from "@/lib/server/treasury";
@@ -544,6 +546,7 @@ export async function reconcile(db: Database, userId: string, workspaceId: strin
     await transaction(db, userId, (tx) => closeFailed(tx, workspaceId, executionId, intent, "Transaction never reached consensus; nothing settled."));
     return true;
   }
+  let settlementAuditId: string | null = null;
   await transaction(db, userId, async (tx) => {
     const current = (await tx.query<{ status: string }>("select status from executions where id = $1 for update", [executionId])).rows[0];
     if (!["executing", "recovering"].includes(current.status)) return;
@@ -573,11 +576,21 @@ export async function reconcile(db: Database, userId: string, workspaceId: strin
     await observe("execution_cost", "HBAR", intent.maxTransactionFee, evidence.fee);
     const submitted = x.submitted_at ? (x.submitted_at as Date).getTime() : Date.now();
     await observe("delivery_time", null, null, null, Math.max(0, Math.round(Number(evidence.consensusTimestamp) - submitted / 1000)));
-    await appendAuditInTx(tx, workspaceId, { recordType: "execution_result", objectiveId: intent.objectiveId,
+    const auditRow = await appendAuditInTx(tx, workspaceId, { recordType: "execution_result", objectiveId: intent.objectiveId,
       payload: { executionId, transactionId: intent.transactionId, outcome: "settled", evidence } });
+    settlementAuditId = auditRow.id;
     await event(tx, workspaceId, intent.objectiveId, "execute", "swap_settled", "execution", executionId,
       { message: "Swap settled and independently verified.", transactionId: intent.transactionId, received: evidence.received });
   });
+  if (settlementAuditId && intent.network === "hedera-testnet") {
+    const hederaCfg = readServerConfig().hedera;
+    if (hederaCfg.operatorId && hederaCfg.operatorKey) {
+      const anchored = await anchorAuditRecord(db, userId, workspaceId, settlementAuditId).catch(() => null);
+      if (anchored) {
+        await verifyAnchorAgainstMirror(db, userId, workspaceId, settlementAuditId).catch(() => undefined);
+      }
+    }
+  }
   await refreshWorkspaceBalances(db, userId, workspaceId).catch(() => undefined);
   return true;
 }

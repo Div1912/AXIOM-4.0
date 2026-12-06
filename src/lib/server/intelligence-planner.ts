@@ -1034,6 +1034,9 @@ export function qualifyCapabilities(
 
   // 4. Unichain quote
   const primaryCross = crossChainRoutes[0] ?? null;
+  const uniQuoteRoute =
+    crossChainRoutes.find((r) => r.protocols.some((p) => p.startsWith("uniswap")) && r.executableExpectedOut !== null) ??
+    primaryCross;
   {
     const reasons: string[] = [];
     const unichainAvail = state.networkAvailability[unichainNetwork]?.status === "available";
@@ -1043,16 +1046,16 @@ export function qualifyCapabilities(
     const protocolOk = Boolean(unichainContracts.quoterV2 && unichainContracts.swapRouter02);
     const policyRes = isPolicyOperationAllowed(state, "read_only", [unichainNetwork]);
     reasons.push(...policyRes.reasons);
-    const deadlineRes = checkConservativeDeadline(snapshot, interpretation, primaryCross, 5);
+    const deadlineRes = checkConservativeDeadline(snapshot, interpretation, uniQuoteRoute, 5);
     if (!deadlineRes.feasible && deadlineRes.reason) reasons.push(deadlineRes.reason);
 
     results.push(
       buildCapabilityRecord({
         capabilityId: "unichain-uniswap-quote",
         actionKind: "retrieve_quote",
-        protocol: primaryCross?.protocols.find((p) => p.startsWith("uniswap")) ?? "uniswap-v3",
+        protocol: uniQuoteRoute?.protocols.find((p) => p.startsWith("uniswap")) ?? "uniswap-v3",
         networks: [unichainNetwork],
-        assets: primaryCross ? [primaryCross.sourceAsset.assetId, unichainContracts.usdc] : [unichainContracts.usdc],
+        assets: uniQuoteRoute ? [uniQuoteRoute.sourceAsset.assetId, unichainContracts.usdc] : [unichainContracts.usdc],
         checks: {
           protocolCompatible: protocolOk,
           networkCompatible: netOk,
@@ -1068,8 +1071,8 @@ export function qualifyCapabilities(
           deadlineFeasible: deadlineRes.feasible,
           recoverable: true,
         },
-        epistemic: primaryCross?.epistemic ?? "derived",
-        executableOut: primaryCross?.executableExpectedOut ?? null,
+        epistemic: uniQuoteRoute?.epistemic ?? "derived",
+        executableOut: uniQuoteRoute?.executableExpectedOut ?? null,
         estimatedCostUsdc: "0",
         estimatedDurationSeconds: 3,
         requiredCapitalBaseUnits: "0",
@@ -1085,6 +1088,11 @@ export function qualifyCapabilities(
 
   // 5. Unichain swap (execute_external_conversion)
   const swapCross =
+    crossChainRoutes.find(
+      (r) =>
+        r.operations.includes("uniswap-swap") &&
+        (unichainNetwork === "unichain-sepolia" ? !r.operations.includes("cross-chain-transfer") : true)
+    ) ??
     crossChainRoutes.find((r) => r.operations.includes("uniswap-swap")) ??
     primaryCross;
   {

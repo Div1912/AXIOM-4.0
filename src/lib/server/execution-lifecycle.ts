@@ -170,6 +170,11 @@ export interface ExecutionLifecycleDeps {
     plan: ExecutionPlanRecord;
     executedOnly: true;
   }) => Promise<Record<string, unknown> | void>;
+  refreshBalances?: (input: {
+    db: Database;
+    userId: string;
+    workspaceId: string;
+  }) => Promise<unknown>;
 }
 
 interface LoadedPlanContext {
@@ -2371,6 +2376,7 @@ export async function stepExecutionLifecycle(
     ) {
       let anchorDetail: Record<string, unknown> = { planId: ctx.plan.id, auditRecordId, anchored: false };
       let anchored = false;
+      let anchorReceipt: HcsAnchorReceipt | null = null;
       try {
         const res = await deps.anchorHcs({
           db,
@@ -2381,6 +2387,7 @@ export async function stepExecutionLifecycle(
         });
         if (res && "topicId" in res) {
           anchored = true;
+          anchorReceipt = res;
           anchorDetail = {
             planId: ctx.plan.id,
             auditRecordId,
@@ -2388,15 +2395,19 @@ export async function stepExecutionLifecycle(
             topicId: res.topicId,
             sequenceNumber: res.sequenceNumber,
             transactionId: res.transactionId,
+            explorerUrl: res.explorerUrl,
           };
         } else if (res && "anchored" in res) {
           anchored = Boolean(res.anchored);
+          anchorReceipt = res.receipt ?? null;
           anchorDetail = {
             planId: ctx.plan.id,
             auditRecordId,
             anchored,
             reason: res.reason ?? null,
             topicId: res.receipt?.topicId ?? null,
+            sequenceNumber: res.receipt?.sequenceNumber ?? null,
+            transactionId: res.receipt?.transactionId ?? null,
           };
         }
       } catch (err) {
@@ -2409,7 +2420,24 @@ export async function stepExecutionLifecycle(
       }
 
       await transaction(db, userId, async (tx) => {
-        const freshCtx = await loadPlanContext(tx, userId, validWorkspaceId, validPlanId);
+        const freshCtx = await loadPlanContext(tx, userId, validWorkspaceId, validPlanId, { lockPlan: true });
+        const nextPayload = {
+          ...freshCtx.plan.payload,
+          hcsAnchored: anchored,
+          hcsAuditRecordId: auditRecordId,
+          ...(anchorReceipt
+            ? {
+                hcsTopicId: anchorReceipt.topicId,
+                hcsSequenceNumber: anchorReceipt.sequenceNumber,
+                hcsTransactionId: anchorReceipt.transactionId,
+                hcsAnchoredAt: anchorReceipt.anchoredAt,
+              }
+            : {}),
+        };
+        await tx.query(
+          "update execution_plans set payload = $3, updated_at = now() where workspace_id = $1 and id = $2",
+          [validWorkspaceId, validPlanId, JSON.stringify(nextPayload)]
+        );
         await emitLifecycleEvent(tx, validWorkspaceId, {
           objectiveId: freshCtx.plan.objectiveId,
           run: freshCtx.activeRun,
@@ -2459,6 +2487,10 @@ export async function stepExecutionLifecycle(
         });
       });
     }
+  }
+
+  if (deps.refreshBalances && (completionResult.completedNow || reconciledOps > 0)) {
+    await deps.refreshBalances({ db, userId, workspaceId: validWorkspaceId }).catch(() => undefined);
   }
 
   return {

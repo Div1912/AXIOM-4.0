@@ -1,6 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useWallets } from "@/components/providers/WalletProvider";
+import { UNICHAIN_PROTOCOL_CONTRACTS } from "@/lib/networks";
+import type { EIP1193Provider } from "@/lib/wallets/evm-wallet";
 import {
   anchorWorkspaceAuditRecord,
   createWorkspaceHcsTopic,
@@ -10,7 +13,10 @@ import {
   fetchWorkspaceProviders,
   fetchWorkspaceUniswap,
   fetchWorkspaceX402,
+  prepareWorkspaceUniswapSwap,
+  previewWorkspaceProviderEns,
   quoteWorkspaceCrossChain,
+  quoteWorkspaceUniswap,
   registerWorkspaceAgentIdentity,
   registerWorkspaceProvider,
   updateWorkspaceAgentIdentity,
@@ -24,6 +30,7 @@ import type {
   CrossChainRouteQuote,
   CrossChainTransferRecord,
   HcsTopicRecord,
+  UniswapQuoteResult,
   X402PaymentRecord,
 } from "@/types/finance";
 
@@ -44,34 +51,49 @@ export function CrossChainAndUniswapPanel({
   workspaceId: string;
   objectiveId: string;
 }) {
+  const { wallets, evmProviders, connectEvmWithProvider, switchEvmToUnichain } = useWallets();
+  const [uniEnv, setUniEnv] = useState<"unichain-sepolia" | "unichain-mainnet">("unichain-sepolia");
   const [uniCaps, setUniCaps] = useState<Cap[]>([]);
   const [ccCaps, setCcCaps] = useState<Cap[]>([]);
   const [transfers, setTransfers] = useState<CrossChainTransferRecord[]>([]);
   const [quote, setQuote] = useState<CrossChainRouteQuote | null>(null);
+  const [uniQuote, setUniQuote] = useState<UniswapQuoteResult | null>(null);
+  const [wethInput, setWethInput] = useState("0.001");
+  const [uniTxHash, setUniTxHash] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const [u, c] = await Promise.all([
-      fetchWorkspaceUniswap(workspaceId),
+      fetchWorkspaceUniswap(workspaceId, wallets.evm.address ?? undefined),
       fetchWorkspaceCrossChain(workspaceId, objectiveId),
     ]);
-    if ("data" in u) setUniCaps(u.data.capabilities ?? []);
+    if ("data" in u) {
+      if (u.data.environment === "unichain-mainnet" || u.data.environment === "unichain-sepolia") {
+        setUniEnv(u.data.environment);
+      }
+      setUniCaps(u.data.capabilities ?? []);
+    }
     if ("data" in c) {
       setCcCaps(c.data.capabilities ?? []);
       setTransfers(c.data.transfers ?? []);
     }
-  }, [workspaceId, objectiveId]);
+  }, [workspaceId, objectiveId, wallets.evm.address]);
 
   useEffect(() => {
     let closed = false;
     void (async () => {
       const [u, c] = await Promise.all([
-        fetchWorkspaceUniswap(workspaceId),
+        fetchWorkspaceUniswap(workspaceId, wallets.evm.address ?? undefined),
         fetchWorkspaceCrossChain(workspaceId, objectiveId),
       ]);
       if (closed) return;
-      if ("data" in u) setUniCaps(u.data.capabilities ?? []);
+      if ("data" in u) {
+        if (u.data.environment === "unichain-mainnet" || u.data.environment === "unichain-sepolia") {
+          setUniEnv(u.data.environment);
+        }
+        setUniCaps(u.data.capabilities ?? []);
+      }
       if ("data" in c) {
         setCcCaps(c.data.capabilities ?? []);
         setTransfers(c.data.transfers ?? []);
@@ -80,7 +102,7 @@ export function CrossChainAndUniswapPanel({
     return () => {
       closed = true;
     };
-  }, [workspaceId, objectiveId]);
+  }, [workspaceId, objectiveId, wallets.evm.address]);
 
   const handleQuote = async () => {
     setBusy(true);
@@ -96,8 +118,139 @@ export function CrossChainAndUniswapPanel({
     await load();
   };
 
+  const toWeiStr = (dec: string): string | null => {
+    const m = dec.trim().match(/^(\d+)(?:\.(\d{1,18}))?$/);
+    if (!m) return null;
+    const wei = BigInt(m[1]) * BigInt("1000000000000000000") + BigInt((m[2] ?? "").padEnd(18, "0"));
+    return wei > BigInt(0) ? wei.toString() : null;
+  };
+
+  const handleQuoteUniswap = async () => {
+    const amountWei = toWeiStr(wethInput);
+    if (!amountWei) {
+      setMsg("Enter a positive WETH amount (up to 18 decimals).");
+      return;
+    }
+    setBusy(true);
+    setMsg(null);
+    setUniTxHash(null);
+    const contracts = UNICHAIN_PROTOCOL_CONTRACTS[uniEnv];
+    const sender = wallets.evm.address ?? "0x0000000000000000000000000000000000000001";
+    const res = await quoteWorkspaceUniswap(workspaceId, {
+      tokenIn: contracts.weth,
+      tokenOut: contracts.usdc,
+      amountIn: amountWei,
+      slippageBps: 50,
+      sender,
+      recipient: sender,
+    });
+    setBusy(false);
+    if ("error" in res) {
+      setMsg(res.error.message);
+      return;
+    }
+    setUniQuote(res.data);
+  };
+
+  const handlePrepareAndSignUniswap = async () => {
+    const amountWei = toWeiStr(wethInput);
+    if (!amountWei) return;
+    setBusy(true);
+    setMsg(null);
+    try {
+      let activeAddress = wallets.evm.address;
+      if (!activeAddress) {
+        if (evmProviders.length === 0) {
+          setMsg("Connect MetaMask or Rabby in Wallets to authorize Unichain swaps.");
+          return;
+        }
+        const ok = await connectEvmWithProvider(evmProviders[0].key);
+        if (!ok) {
+          setMsg("EVM wallet connection cancelled.");
+          return;
+        }
+        activeAddress = wallets.evm.address;
+      }
+      await switchEvmToUnichain(uniEnv);
+      const matchedProv =
+        evmProviders.find((p) => p.rdns && p.rdns === wallets.evm.providerRdns)?.provider ??
+        evmProviders[0]?.provider ??
+        (typeof window !== "undefined" ? (window as unknown as { ethereum?: EIP1193Provider }).ethereum : undefined);
+      if (!activeAddress && matchedProv) {
+        const accountsRaw = await matchedProv.request({ method: "eth_accounts" });
+        if (Array.isArray(accountsRaw) && typeof accountsRaw[0] === "string") {
+          activeAddress = accountsRaw[0];
+        }
+      }
+      if (!activeAddress) {
+        setMsg("Connected EVM account unavailable; retry after unlocking wallet.");
+        return;
+      }
+      const contracts = UNICHAIN_PROTOCOL_CONTRACTS[uniEnv];
+      const prep = await prepareWorkspaceUniswapSwap(workspaceId, {
+        action: "prepare",
+        environment: uniEnv,
+        tokenIn: contracts.weth,
+        tokenOut: contracts.usdc,
+        amountIn: amountWei,
+        slippageBps: 50,
+        sender: activeAddress,
+        recipient: activeAddress,
+        objectiveId,
+        approvalMode: "erc20",
+      });
+      if ("error" in prep) {
+        setMsg(prep.error.message);
+        return;
+      }
+      const payload = prep.data as {
+        preparedId?: string;
+        transactions?: Array<{ to: string; data: string; value?: string }>;
+      };
+      if (!matchedProv || !payload.transactions?.length) {
+        setMsg("Prepared Uniswap calldata; ready for connected EVM wallet signature.");
+        return;
+      }
+      let lastHash: string | null = null;
+      for (const tx of payload.transactions) {
+        const hash = await matchedProv.request({
+          method: "eth_sendTransaction",
+          params: [
+            {
+              from: activeAddress,
+              to: tx.to,
+              data: tx.data,
+              value: tx.value && tx.value !== "0" ? `0x${BigInt(tx.value).toString(16)}` : "0x0",
+            },
+          ],
+        });
+        if (typeof hash === "string") lastHash = hash;
+      }
+      if (lastHash) {
+        setUniTxHash(lastHash);
+        const ver = await prepareWorkspaceUniswapSwap(workspaceId, {
+          action: "verify",
+          environment: uniEnv,
+          preparedId: payload.preparedId,
+          txHash: lastHash,
+          expectedRecipient: activeAddress,
+        });
+        if ("error" in ver) {
+          setMsg(`Submitted ${lastHash.slice(0, 12)}… (${ver.error.message})`);
+        } else {
+          setMsg(`Verified Unichain swap settlement (${lastHash.slice(0, 12)}…).`);
+        }
+        await load();
+      }
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Uniswap transaction aborted.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const primaryCc = ccCaps[0];
-  const primaryUni = uniCaps[0];
+  const uniQuoterCap = uniCaps.find((c) => c.id === "uniswap.v3.quote") ?? uniCaps[0];
   const isCcUnsupported =
     primaryCc?.status?.toLowerCase().includes("unsupported") ||
     primaryCc?.status?.toLowerCase().includes("offline") ||
@@ -111,9 +264,9 @@ export function CrossChainAndUniswapPanel({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="font-medium text-white/90">Cross-Chain &amp; Unichain Liquidity</span>
-          {primaryUni && (
-            <span className={`font-mono-tabular text-[11px] ${statusTone(primaryUni.status)}`}>
-              Uniswap: {primaryUni.status}
+          {uniQuoterCap && (
+            <span className={`font-mono-tabular text-[11px] ${statusTone(uniQuoterCap.status)}`}>
+              Uniswap ({uniEnv}): {uniQuoterCap.status}
             </span>
           )}
           {primaryCc && (
@@ -125,17 +278,62 @@ export function CrossChainAndUniswapPanel({
             </>
           )}
         </div>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void handleQuote()}
-          className="rounded-md border border-white/15 bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-[#AFDDFF] transition-colors duration-150 hover:border-[#AFDDFF]/50 hover:bg-white/[0.08] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#AFDDFF] disabled:opacity-50"
-        >
-          {busy ? "Checking route..." : "Quote USDT0 Cross-Chain Route"}
-        </button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <input
+            type="text"
+            value={wethInput}
+            onChange={(e) => setWethInput(e.target.value)}
+            aria-label="WETH amount for Unichain V3 quote"
+            className="w-20 rounded-[4px] border border-white/15 bg-black/60 px-2 py-1 font-mono-tabular text-[11px] text-white"
+          />
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleQuoteUniswap()}
+            className="rounded-md border border-white/15 bg-white/[0.04] px-2.5 py-1 text-xs font-medium text-[#AFDDFF] hover:border-[#AFDDFF]/50 disabled:opacity-50"
+          >
+            {busy ? "Quoting..." : "Quote Unichain WETH->USDC"}
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleQuote()}
+            className="rounded-md border border-white/15 bg-white/[0.04] px-2.5 py-1 text-xs font-medium text-white/80 hover:border-[#AFDDFF]/50 disabled:opacity-50"
+          >
+            Quote USDT0 Bridge
+          </button>
+        </div>
       </div>
       {primaryCc && (
         <p className="text-xs leading-relaxed text-white/70">{primaryCc.detail}</p>
+      )}
+      {uniQuote && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[#AFDDFF]/30 bg-black/45 px-3 py-2 font-mono-tabular text-[11px]">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="text-white">
+              {uniQuote.protocol} fee {(uniQuote.feeTier ?? 3000) / 10000}%: {wethInput} WETH → {formatIntegerTokenUnits(BigInt(uniQuote.expectedOut), 6, 4)} USDC
+            </span>
+            <span className="text-white/70">
+              Min {formatIntegerTokenUnits(BigInt(uniQuote.minOut), 6, 4)} USDC · Sim: {uniQuote.simulationStatus}
+            </span>
+            <span className="text-white/55">User-Wallet-Funded ({wallets.evm.address ? `${wallets.evm.address.slice(0, 6)}…${wallets.evm.address.slice(-4)}` : "Connect EVM Wallet"})</span>
+          </div>
+          {uniEnv === "unichain-sepolia" && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handlePrepareAndSignUniswap()}
+              className="rounded-[3px] border border-[#AFDDFF]/45 bg-[#AFDDFF]/15 px-2.5 py-1 text-[#AFDDFF] hover:bg-[#AFDDFF]/25 disabled:opacity-50"
+            >
+              Sign in EVM Wallet
+            </button>
+          )}
+        </div>
+      )}
+      {uniTxHash && (
+        <div className="font-mono-tabular text-[11px] text-[var(--axiom-success)]">
+          Unichain Tx: {uniTxHash}
+        </div>
       )}
       {quote && quote.supported && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-[4px] border border-white/10 bg-black/45 px-3 py-2 font-mono-tabular text-[11px]">
@@ -173,6 +371,7 @@ export function TrustAndX402StatusBar({ workspaceId }: { workspaceId: string }) 
     payments: X402PaymentRecord[];
   } | null>(null);
   const [ensInput, setEnsInput] = useState("");
+  const [ensEndpointInput, setEnsEndpointInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
@@ -181,7 +380,10 @@ export function TrustAndX402StatusBar({ workspaceId }: { workspaceId: string }) 
       fetchWorkspaceProviders(workspaceId),
       fetchWorkspaceX402(workspaceId),
     ]);
-    if ("data" in p) setProviderCount(p.data.providers.length);
+    if ("data" in p) {
+      const list = Array.isArray(p.data) ? p.data : (p.data.providers ?? []);
+      setProviderCount(list.length);
+    }
     if ("data" in x) {
       setX402Info({
         facilitatorStatus: x.data.facilitator.status,
@@ -199,7 +401,10 @@ export function TrustAndX402StatusBar({ workspaceId }: { workspaceId: string }) 
         fetchWorkspaceX402(workspaceId),
       ]);
       if (closed) return;
-      if ("data" in p) setProviderCount(p.data.providers.length);
+      if ("data" in p) {
+        const list = Array.isArray(p.data) ? p.data : (p.data.providers ?? []);
+        setProviderCount(list.length);
+      }
       if ("data" in x) {
         setX402Info({
           facilitatorStatus: x.data.facilitator.status,
@@ -218,15 +423,52 @@ export function TrustAndX402StatusBar({ workspaceId }: { workspaceId: string }) 
     if (!clean) return;
     setBusy(true);
     setFeedback(null);
-    const res = await registerWorkspaceProvider(workspaceId, { ensName: clean });
-    setBusy(false);
-    if ("error" in res) {
-      setFeedback(res.error.message);
+    const ep = ensEndpointInput.trim();
+    if (ep) {
+      const res = await registerWorkspaceProvider(workspaceId, { ensName: clean, endpoint: ep });
+      setBusy(false);
+      if ("error" in res) {
+        setFeedback(res.error.message);
+        return;
+      }
+      setEnsInput("");
+      setEnsEndpointInput("");
+      setFeedback(`Registered & verified ${clean} via Ethereum L1 ENS.`);
+      await reload();
       return;
     }
-    setEnsInput("");
-    setFeedback(`Resolved ${clean} via Ethereum L1 ENS (Draft ENSIP-25/26/31 extensions labeled).`);
-    await reload();
+
+    const preview = await previewWorkspaceProviderEns(workspaceId, clean);
+    if ("error" in preview) {
+      setBusy(false);
+      setFeedback(preview.error.message);
+      return;
+    }
+    const r = preview.data.resolution as {
+      resolvedAddress?: string | null;
+      endpoint?: string | null;
+      ensStatus?: string;
+      reverseMatch?: boolean;
+      detail?: string;
+    };
+    if (r?.endpoint) {
+      const reg = await registerWorkspaceProvider(workspaceId, { ensName: clean });
+      setBusy(false);
+      if ("error" in reg) {
+        setFeedback(reg.error.message);
+        return;
+      }
+      setEnsInput("");
+      setFeedback(`Resolved & registered ${clean} (${r.resolvedAddress ?? "ENS"}).`);
+      await reload();
+      return;
+    }
+    setBusy(false);
+    setFeedback(
+      r?.resolvedAddress
+        ? `ENS L1 resolved ${clean} -> ${r.resolvedAddress} (reverseMatch=${String(Boolean(r.reverseMatch))}). Add an explicit https:// endpoint via Add Provider to register without TXT url.`
+        : (r?.detail ?? `${clean} did not resolve on Ethereum L1.`)
+    );
   };
 
   const handleApproveX402 = async (paymentId: string, action: "approve_and_settle" | "reject") => {
@@ -237,7 +479,9 @@ export function TrustAndX402StatusBar({ workspaceId }: { workspaceId: string }) 
     await reload();
   };
 
-  const awaiting = x402Info?.payments.find((p) => p.status === "authorized" && !p.txHash);
+  const awaiting = x402Info?.payments.find(
+    (p) => (p.status === "authorized" || (p.status as string) === "awaiting_approval") && !p.txHash
+  );
 
   return (
     <section

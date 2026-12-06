@@ -63,12 +63,13 @@ import {
   verifyPreSubmissionSafety,
 } from "@/lib/server/execution-safety";
 import { agentSigner, evmAddress, hashscan, inspectTokenAccess, newTransactionId } from "@/lib/server/hedera";
-import { anchorAuditRecord } from "@/lib/server/hcs";
+import { anchorAuditRecord, verifyAnchorAgainstMirror } from "@/lib/server/hcs";
 import { objectiveRevision } from "@/lib/server/agent";
 import { SAUCERSWAP, quoteSwap, requote } from "@/lib/server/saucerswap";
 import { runAgentRegretAndAdaptiveStep } from "@/lib/server/intelligence-engine";
 import type { RecoveryTrigger } from "@/lib/server/intelligence-recovery";
 import { canonicalJson, createWorkspace, ensureUser, createObjective } from "@/lib/server/store";
+import { refreshWorkspaceBalances } from "@/lib/server/treasury";
 import type {
   ExecutionLifecycleControlAction,
   ExecutionOverviewSnapshot,
@@ -919,11 +920,11 @@ export function buildProductionLifecycleDeps(opts?: ExecutionEngineDeps): Execut
 
       if (operation.kind === "hcs-anchor") {
         const cfg = readServerConfig().hedera;
-        if (!cfg.hcsTopicId || !cfg.operatorId || !cfg.operatorKey) {
+        if (!cfg.operatorId || !cfg.operatorKey) {
           return {
             submitted: false,
             status: "blocked",
-            reason: "HCS anchoring requires HCS_TOPIC_ID, HEDERA_OPERATOR_ID, and HEDERA_OPERATOR_KEY.",
+            reason: "HCS anchoring requires HEDERA_OPERATOR_ID and HEDERA_OPERATOR_KEY.",
           };
         }
         const auditRow = await transaction(db, userId, async (tx) => {
@@ -938,12 +939,13 @@ export function buildProductionLifecycleDeps(opts?: ExecutionEngineDeps): Execut
           return { submitted: false, status: "blocked", reason: "No audit record available to anchor." };
         }
         const anchor = await anchorAuditRecord(db, userId, workspaceId, auditRow.id);
+        await verifyAnchorAgainstMirror(db, userId, workspaceId, auditRow.id).catch(() => undefined);
         return {
           submitted: true,
           status: "confirmed",
           txReference: anchor.transactionId,
           explorerUrl: anchor.explorerUrl,
-          reason: "Audit commitment anchored on Hedera Consensus Service.",
+          reason: `Audit commitment anchored on HCS topic ${anchor.topicId} (seq #${anchor.sequenceNumber}).`,
         };
       }
 
@@ -991,9 +993,11 @@ export function buildProductionLifecycleDeps(opts?: ExecutionEngineDeps): Execut
     anchorHcs: async ({ db, userId, workspaceId, auditRecordId }): Promise<HcsAnchorReceipt | null> => {
       if (opts?.anchorHcsEnabled === false) return null;
       const cfg = readServerConfig().hedera;
-      if (!cfg.hcsTopicId || !cfg.operatorId || !cfg.operatorKey) return null;
+      if (!cfg.operatorId || !cfg.operatorKey) return null;
       try {
-        return await anchorAuditRecord(db, userId, workspaceId, auditRecordId);
+        const receipt = await anchorAuditRecord(db, userId, workspaceId, auditRecordId);
+        await verifyAnchorAgainstMirror(db, userId, workspaceId, auditRecordId).catch(() => undefined);
+        return receipt;
       } catch {
         return null;
       }
@@ -1005,6 +1009,10 @@ export function buildProductionLifecycleDeps(opts?: ExecutionEngineDeps): Execut
         workspaceId,
         objective,
       });
+    },
+
+    refreshBalances: async ({ db, userId, workspaceId }) => {
+      return refreshWorkspaceBalances(db, userId, workspaceId);
     },
   };
 }
@@ -1065,6 +1073,9 @@ export async function reconcilePlanOperation(
   depsOpts?: Pick<ExecutionEngineDeps, "anchorHcsEnabled">
 ): Promise<ReconciliationResult> {
   const result = await reconcileOperationOutcome(db, userId, workspaceId, { ...input, adapters });
+  if (result.nextStatus === "confirmed") {
+    await refreshWorkspaceBalances(db, userId, workspaceId).catch(() => undefined);
+  }
   if (result.nextStatus === "confirmed" && result.objectiveCompleted) {
     const validWsId = requireUuid(workspaceId, "workspace");
     const readyForPhaseD = await transaction(db, userId, async (tx) => {
@@ -1101,6 +1112,7 @@ export async function reconcilePlanOperation(
         deps: {
           anchorHcs: prodDeps.anchorHcs,
           evalRegretAdaptive: prodDeps.evalRegretAdaptive,
+          refreshBalances: prodDeps.refreshBalances,
         },
       });
     }

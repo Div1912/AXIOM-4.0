@@ -1774,6 +1774,10 @@ export function AgentIntelligenceWorkspace() {
                   workspaceId={server.serverId}
                   objectiveId={validLiveObjectiveId}
                   wallets={server.summary?.wallets ?? []}
+                  onSettled={() => {
+                    void server.refreshBalances();
+                    void server.reload();
+                  }}
                 />
                 <ExecutionLifecyclePanel
                   workspaceId={server.serverId}

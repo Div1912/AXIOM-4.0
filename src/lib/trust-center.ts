@@ -343,7 +343,7 @@ export async function resolveEnsProviderIdentity(ensName: string): Promise<{
   }
 
   const rpcUrl =
-    process.env.NEXT_PUBLIC_ETHEREUM_RPC ?? "https://eth.merkle.io";
+    process.env.NEXT_PUBLIC_ETHEREUM_RPC ?? "https://ethereum-rpc.publicnode.com";
 
   try {
     const client = createPublicClient({

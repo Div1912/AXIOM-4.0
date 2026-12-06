@@ -342,10 +342,26 @@ export function ExecutionWorkspaceView() {
         </section>
 
         {server.isGenuine && server.serverId && (
-          <ExecutionLifecyclePanel workspaceId={server.serverId} objectiveId={model.selectedObjective?.id} focus="execution" />
+          <ExecutionLifecyclePanel
+            workspaceId={server.serverId}
+            objectiveId={model.selectedObjective?.id}
+            focus="execution"
+            onUpdated={() => {
+              void server.refreshBalances();
+              void server.reload();
+            }}
+          />
         )}
         {server.isGenuine && server.serverId && server.summary && model.selectedObjective && (
-          <SwapPanel workspaceId={server.serverId} objectiveId={model.selectedObjective.id} wallets={server.summary.wallets} />
+          <SwapPanel
+            workspaceId={server.serverId}
+            objectiveId={model.selectedObjective.id}
+            wallets={server.summary.wallets}
+            onSettled={() => {
+              void server.refreshBalances();
+              void server.reload();
+            }}
+          />
         )}
         {server.isGenuine && server.serverId && model.selectedObjective && (
           <CrossChainAndUniswapPanel workspaceId={server.serverId} objectiveId={model.selectedObjective.id} />
