@@ -117,8 +117,8 @@ export const GET = route(async () => {
       database,
       authentication,
       agentProvider: config.agent.apiKey
-        ? check("configured", `Anthropic (${config.agent.model}); credentials not exercised.`)
-        : missing("ANTHROPIC_API_KEY"),
+        ? check("configured", `Groq (${config.agent.model}); credentials not exercised.`)
+        : missing("GROQ_API_KEY"),
       hederaMirror,
       hederaRpc,
       unichainRpc,

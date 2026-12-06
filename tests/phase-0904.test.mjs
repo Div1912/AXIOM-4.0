@@ -2078,45 +2078,49 @@ test("09.05-Integrity: Held-out frozen suite has >= 20 unseen scenarios across a
   assert.ok(ids.some((id) => id.includes("ambiguous")));
 });
 
-test("09.05-NL-Live: Live NL path fails closed cleanly when ANTHROPIC_API_KEY is unset without fabricating confidence or ambiguities", async () => {
-  const hasKey = Boolean(process.env.ANTHROPIC_API_KEY?.trim());
-  assert.equal(hasKey, false, "Expected ANTHROPIC_API_KEY unset in environment; live LLM comparison is BLOCKED.");
+test("09.05-NL-Live: Live NL path fails closed cleanly when GROQ_API_KEY is unset without fabricating confidence or ambiguities", async () => {
+  const prevGroq = process.env.GROQ_API_KEY;
+  delete process.env.GROQ_API_KEY;
+  try {
+    const modelAvail = await llm.verifyAvailableModel();
+    assert.equal(modelAvail.available, false);
+    assert.equal(modelAvail.verifiedModelId, null);
+    assert.match(modelAvail.reason, /GROQ_API_KEY/i);
 
-  const modelAvail = await llm.verifyAvailableModel();
-  assert.equal(modelAvail.available, false);
-  assert.equal(modelAvail.verifiedModelId, null);
-  assert.match(modelAvail.reason, /ANTHROPIC_API_KEY/i);
+    const unseen11 = UNSEEN_OBJECTIVES_FROZEN.find((s) => s.id === "unseen-11-ambiguous-stale-and-conflicting-evidence");
+    const { objective, snapshot } = buildWorldSnapshotFromUnseen(unseen11);
+    const nlOut = await llm.interpretObjectiveWithLlm(objective, snapshot.state.policy);
+    assert.equal(nlOut.usedLlm, false);
+    assert.equal(nlOut.modelId, null);
+    assert.equal(nlOut.summary, null);
+    assert.deepEqual(nlOut.ambiguities, []);
+    assert.match(nlOut.fallbackReason ?? "", /GROQ_API_KEY/i);
 
-  const unseen11 = UNSEEN_OBJECTIVES_FROZEN.find((s) => s.id === "unseen-11-ambiguous-stale-and-conflicting-evidence");
-  const { objective, snapshot } = buildWorldSnapshotFromUnseen(unseen11);
-  const nlOut = await llm.interpretObjectiveWithLlm(objective, snapshot.state.policy);
-  assert.equal(nlOut.usedLlm, false);
-  assert.equal(nlOut.modelId, null);
-  assert.equal(nlOut.summary, null);
-  assert.deepEqual(nlOut.ambiguities, []);
-  assert.match(nlOut.fallbackReason ?? "", /ANTHROPIC_API_KEY/i);
+    const chalOut = await llm.challengeStrategyWithLlm({ objectiveId: objective.id }, "strat-none");
+    assert.equal(chalOut.usedLlm, false);
+    assert.equal(chalOut.modelId, null);
+    assert.deepEqual(chalOut.findings, []);
 
-  const chalOut = await llm.challengeStrategyWithLlm({ objectiveId: objective.id }, "strat-none");
-  assert.equal(chalOut.usedLlm, false);
-  assert.equal(chalOut.modelId, null);
-  assert.deepEqual(chalOut.findings, []);
-
-  // Also test deterministic ambiguity surfacing + malformed LLM output rejection via mocked transport
-  const badLlmOut = await llm.interpretObjectiveWithLlm(objective, snapshot.state.policy, {
-    apiKey: "sk-ant-mock-bad-response",
-    fetch: async (url) => {
-      if (String(url).includes("/models")) {
-        return Response.json({ data: [{ id: "claude-sonnet-4-20250514" }] });
-      }
-      return Response.json({ id: "m1", content: [{ type: "text", text: "hallucinated 100% confidence" }] });
-    },
-  });
-  assert.equal(badLlmOut.usedLlm, false);
-  assert.equal(badLlmOut.summary, null);
-  assert.deepEqual(badLlmOut.ambiguities, []);
-  assert.match(badLlmOut.fallbackReason ?? "", /malformed/i);
+    // Also test deterministic ambiguity surfacing + malformed LLM output rejection via mocked transport
+    const badLlmOut = await llm.interpretObjectiveWithLlm(objective, snapshot.state.policy, {
+      apiKey: "gsk_mock_bad_response",
+      fetch: async (url) => {
+        if (String(url).includes("/models")) {
+          return Response.json({ data: [{ id: "openai/gpt-oss-120b" }] });
+        }
+        return Response.json({ id: "chatcmpl_1", choices: [{ message: { content: "hallucinated 100% confidence" } }] });
+      },
+    });
+    assert.equal(badLlmOut.usedLlm, false);
+    assert.equal(badLlmOut.summary, null);
+    assert.deepEqual(badLlmOut.ambiguities, []);
+    assert.match(badLlmOut.fallbackReason ?? "", /malformed/i);
+  } finally {
+    if (prevGroq !== undefined) process.env.GROQ_API_KEY = prevGroq;
+  }
 
   // Full PGlite evaluateObjectiveIntelligence with useLlm: true stays deterministic-symbolic-v1 cleanly
+  const { objective } = buildWorldSnapshotFromUnseen(UNSEEN_OBJECTIVES_FROZEN.find((s) => s.id === "unseen-11-ambiguous-stale-and-conflicting-evidence"));
   const { ws, wSettleId } = await createAdversarialWorkspace("NL Live FailClosed 0905", {
     environment: "testnet",
     settlementAccountId: "0.0.9501",

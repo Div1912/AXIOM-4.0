@@ -93,13 +93,13 @@ test("1. LLM client verifies live /v1/models, rejects unverified model IDs and m
 
   let messagesCalled = false;
   const unverifiedTransport = {
-    apiKey: "sk-ant-test-12345678",
-    configuredModel: "claude-invented-99",
+    apiKey: "gsk_test_12345678",
+    configuredModel: "groq-invented-99",
     explicitModelConfigured: true,
     fetch: async (url) => {
       if (String(url).includes("/models")) {
         return new Response(
-          JSON.stringify({ data: [{ id: "claude-sonnet-4-20250514" }] }),
+          JSON.stringify({ data: [{ id: "openai/gpt-oss-120b" }] }),
           { status: 200, headers: { "content-type": "application/json" } }
         );
       }
@@ -109,7 +109,7 @@ test("1. LLM client verifies live /v1/models, rejects unverified model IDs and m
   };
   const rejected = await llm.verifyAvailableModel(unverifiedTransport);
   assert.equal(rejected.available, false);
-  assert.equal(messagesCalled, false, "unverified model ID must never hit /v1/messages");
+  assert.equal(messagesCalled, false, "unverified model ID must never hit /chat/completions");
 
   const dummyObj = {
     id: "11111111-1111-4111-8111-111111111111",
@@ -154,26 +154,34 @@ test("1. LLM client verifies live /v1/models, rejects unverified model IDs and m
 
   // Verified model + valid structured tool output
   const validTransport = {
-    apiKey: "sk-ant-valid-87654321",
+    apiKey: "gsk_valid_87654321",
     fetch: async (url) => {
       if (String(url).includes("/models")) {
         return new Response(
-          JSON.stringify({ data: [{ id: "claude-sonnet-4-20250514" }] }),
+          JSON.stringify({ data: [{ id: "openai/gpt-oss-120b" }] }),
           { status: 200, headers: { "content-type": "application/json" } }
         );
       }
       return new Response(
         JSON.stringify({
-          id: "msg_01",
-          model: "claude-sonnet-4-20250514",
-          content: [
+          id: "chatcmpl_01",
+          model: "openai/gpt-oss-120b",
+          choices: [
             {
-              type: "tool_use",
-              name: "interpret_treasury_objective",
-              input: {
-                priority: "deadline",
-                ambiguities: ["Cutoff timezone unspecified; using UTC deadline."],
-                summary: "Urgent Hedera USDC target settlement.",
+              message: {
+                tool_calls: [
+                  {
+                    type: "function",
+                    function: {
+                      name: "interpret_treasury_objective",
+                      arguments: JSON.stringify({
+                        priority: "deadline",
+                        ambiguities: ["Cutoff timezone unspecified; using UTC deadline."],
+                        summary: "Urgent Hedera USDC target settlement.",
+                      }),
+                    },
+                  },
+                ],
               },
             },
           ],
@@ -184,24 +192,24 @@ test("1. LLM client verifies live /v1/models, rejects unverified model IDs and m
   };
   const validInterp = await llm.interpretObjectiveWithLlm(dummyObj, dummyPol, validTransport);
   assert.equal(validInterp.usedLlm, true);
-  assert.equal(validInterp.modelId, "claude-sonnet-4-20250514");
+  assert.equal(validInterp.modelId, "openai/gpt-oss-120b");
   assert.equal(validInterp.priority, "deadline");
   assert.equal(validInterp.ambiguities.length, 1);
 
   // Malformed LLM output rejected -> deterministic fallback
   const malformedTransport = {
-    apiKey: "sk-ant-valid-87654321",
+    apiKey: "gsk_valid_87654321",
     fetch: async (url) => {
       if (String(url).includes("/models")) {
         return new Response(
-          JSON.stringify({ data: [{ id: "claude-sonnet-4-20250514" }] }),
+          JSON.stringify({ data: [{ id: "openai/gpt-oss-120b" }] }),
           { status: 200, headers: { "content-type": "application/json" } }
         );
       }
       return new Response(
         JSON.stringify({
-          id: "msg_02",
-          content: [{ type: "text", text: "Invented balance: 999999 USDC" }],
+          id: "chatcmpl_02",
+          choices: [{ message: { content: "Invented balance: 999999 USDC" } }],
         }),
         { status: 200, headers: { "content-type": "application/json" } }
       );

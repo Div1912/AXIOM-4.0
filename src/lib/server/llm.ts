@@ -3,11 +3,11 @@ import { readServerConfig } from "@/lib/server/config";
 import type { FinancialPolicyRecord, ObjectiveRecord } from "@/types/finance";
 import type { ChallengerFinding, ObjectiveInterpretation } from "@/types/intelligence";
 
-const ANTHROPIC_API = "https://api.anthropic.com/v1";
-const ANTHROPIC_VERSION = "2023-06-01";
+const GROQ_API = "https://api.groq.com/openai/v1";
 const MODEL_CHECK_TIMEOUT_MS = 3_000;
 const INFERENCE_TIMEOUT_MS = 8_000;
 const MAX_RETRIES = 1;
+const NON_CHAT_MODEL_PREFIXES = ["whisper-", "canopylabs/orpheus-", "meta-llama/llama-prompt-guard-"];
 
 export interface LlmTransport {
   fetch?: typeof fetch;
@@ -19,20 +19,27 @@ export interface LlmTransport {
 
 export interface VerifiedLlmAvailability {
   available: boolean;
-  provider: "anthropic";
+  provider: "groq";
   verifiedModelId: string | null;
   configuredModel: string | null;
   reason: string;
 }
 
-interface AnthropicModelsResponse {
-  data?: Array<{ id?: unknown; display_name?: unknown }>;
+interface GroqModelsResponse {
+  data?: Array<{ id?: unknown }>;
 }
 
-interface AnthropicMessagesResponse {
+interface GroqChatCompletionsResponse {
   id?: unknown;
   model?: unknown;
-  content?: Array<{ type?: unknown; name?: unknown; input?: unknown }>;
+  choices?: Array<{
+    message?: {
+      tool_calls?: Array<{
+        type?: unknown;
+        function?: { name?: unknown; arguments?: unknown };
+      }>;
+    };
+  }>;
 }
 
 const cachedModels = new Map<string, { verifiedAtMs: number; modelIds: string[] }>();
@@ -73,16 +80,16 @@ async function fetchJsonWithTimeout<T>(
   }
 }
 
-/** Verifies an actual Anthropic model against GET /v1/models without ever invoking unverified placeholder names. */
+/** Verifies an actual Groq chat model against GET /openai/v1/models without ever invoking unverified placeholder names. */
 export async function verifyAvailableModel(transport?: LlmTransport): Promise<VerifiedLlmAvailability> {
   const { apiKey, configuredModel, fetchFn } = resolveCredentials(transport);
   if (!apiKey) {
     return {
       available: false,
-      provider: "anthropic",
+      provider: "groq",
       verifiedModelId: null,
       configuredModel: configuredModel ?? null,
-      reason: "ANTHROPIC_API_KEY is not configured.",
+      reason: "GROQ_API_KEY is not configured.",
     };
   }
 
@@ -91,12 +98,12 @@ export async function verifyAvailableModel(transport?: LlmTransport): Promise<Ve
   let modelIds = cached && Date.now() - cached.verifiedAtMs < 10 * 60_000 ? cached.modelIds : null;
 
   if (!modelIds) {
-    const res = await fetchJsonWithTimeout<AnthropicModelsResponse>(
+    const res = await fetchJsonWithTimeout<GroqModelsResponse>(
       fetchFn,
-      `${ANTHROPIC_API}/models?limit=20`,
+      `${GROQ_API}/models`,
       {
         method: "GET",
-        headers: { "x-api-key": apiKey, "anthropic-version": ANTHROPIC_VERSION },
+        headers: { Authorization: `Bearer ${apiKey}` },
         cache: "no-store",
       },
       MODEL_CHECK_TIMEOUT_MS,
@@ -105,15 +112,15 @@ export async function verifyAvailableModel(transport?: LlmTransport): Promise<Ve
     if (res.status !== 200 || !Array.isArray(res.data?.data)) {
       return {
         available: false,
-        provider: "anthropic",
+        provider: "groq",
         verifiedModelId: null,
         configuredModel: configuredModel ?? null,
-        reason: res.status ? `Anthropic model lookup returned HTTP ${res.status}.` : "Anthropic model lookup timed out.",
+        reason: res.status ? `Groq model lookup returned HTTP ${res.status}.` : "Groq model lookup timed out.",
       };
     }
     modelIds = res.data.data
       .map((m) => (typeof m?.id === "string" ? m.id.trim() : ""))
-      .filter((id) => id.startsWith("claude-"));
+      .filter((id) => Boolean(id) && !NON_CHAT_MODEL_PREFIXES.some((prefix) => id.startsWith(prefix)));
     if (!transport?.fetch && modelIds.length > 0) {
       cachedModels.set(cacheKey, { verifiedAtMs: Date.now(), modelIds });
     }
@@ -122,10 +129,10 @@ export async function verifyAvailableModel(transport?: LlmTransport): Promise<Ve
   if (modelIds.length === 0) {
     return {
       available: false,
-      provider: "anthropic",
+      provider: "groq",
       verifiedModelId: null,
       configuredModel: configuredModel ?? null,
-      reason: "No verified Claude models were returned by Anthropic.",
+      reason: "No verified chat models were returned by Groq.",
     };
   }
 
@@ -133,27 +140,28 @@ export async function verifyAvailableModel(transport?: LlmTransport): Promise<Ve
     if (!modelIds.includes(configuredModel)) {
       return {
         available: false,
-        provider: "anthropic",
+        provider: "groq",
         verifiedModelId: null,
         configuredModel,
-        reason: `Configured AXIOM_AGENT_MODEL (${configuredModel}) is not available on Anthropic.`,
+        reason: `Configured AXIOM_AGENT_MODEL (${configuredModel}) is not available on Groq.`,
       };
     }
     return {
       available: true,
-      provider: "anthropic",
+      provider: "groq",
       verifiedModelId: configuredModel,
       configuredModel,
-      reason: `Verified live Anthropic model ${configuredModel}.`,
+      reason: `Verified live Groq model ${configuredModel}.`,
     };
   }
 
+  const preferred = modelIds.includes("openai/gpt-oss-120b") ? "openai/gpt-oss-120b" : modelIds[0];
   return {
     available: true,
-    provider: "anthropic",
-    verifiedModelId: modelIds[0],
+    provider: "groq",
+    verifiedModelId: preferred,
     configuredModel: null,
-    reason: `Verified live Anthropic model ${modelIds[0]}.`,
+    reason: `Verified live Groq model ${preferred}.`,
   };
 }
 
@@ -170,47 +178,68 @@ async function invokeStructuredTool<T extends Record<string, unknown>>(
     return { ok: false, reason: modelCheck.reason, modelId: null };
   }
   const { apiKey, fetchFn } = resolveCredentials(transport);
-  if (!apiKey) return { ok: false, reason: "ANTHROPIC_API_KEY is not configured.", modelId: null };
+  if (!apiKey) return { ok: false, reason: "GROQ_API_KEY is not configured.", modelId: null };
 
-  const res = await fetchJsonWithTimeout<AnthropicMessagesResponse>(
+  const res = await fetchJsonWithTimeout<GroqChatCompletionsResponse>(
     fetchFn,
-    `${ANTHROPIC_API}/messages`,
+    `${GROQ_API}/chat/completions`,
     {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        "x-api-key": apiKey,
-        "anthropic-version": ANTHROPIC_VERSION,
+        Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
         model: modelCheck.verifiedModelId,
         max_tokens: 700,
         temperature: 0,
-        system,
-        tools: [{ name: toolName, description, input_schema: inputSchema }],
-        tool_choice: { type: "tool", name: toolName },
-        messages: [{ role: "user", content: userContent }],
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: userContent },
+        ],
+        tools: [
+          {
+            type: "function",
+            function: {
+              name: toolName,
+              description,
+              parameters: inputSchema,
+            },
+          },
+        ],
+        tool_choice: { type: "function", function: { name: toolName } },
       }),
     },
     INFERENCE_TIMEOUT_MS,
     MAX_RETRIES
   );
 
-  if (res.status !== 200 || !res.data || !Array.isArray(res.data.content)) {
+  if (res.status !== 200) {
     return {
       ok: false,
       modelId: modelCheck.verifiedModelId,
-      reason: res.status ? `Anthropic inference returned HTTP ${res.status}.` : "Anthropic inference failed.",
+      reason: res.status ? `Groq inference returned HTTP ${res.status}.` : "Groq inference failed.",
     };
   }
-
-  const block = res.data.content.find(
-    (c) => c?.type === "tool_use" && c.name === toolName && c.input && typeof c.input === "object" && !Array.isArray(c.input)
-  );
-  if (!block?.input) {
+  const toolCalls = res.data?.choices?.[0]?.message?.tool_calls;
+  if (!Array.isArray(toolCalls)) {
     return { ok: false, modelId: modelCheck.verifiedModelId, reason: "Malformed or missing structured tool output." };
   }
-  return { ok: true, modelId: modelCheck.verifiedModelId, input: block.input as T };
+
+  const match = toolCalls.find((c) => c?.function?.name === toolName && typeof c.function.arguments === "string");
+  if (!match?.function?.arguments) {
+    return { ok: false, modelId: modelCheck.verifiedModelId, reason: "Malformed or missing structured tool output." };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(String(match.function.arguments));
+  } catch {
+    return { ok: false, modelId: modelCheck.verifiedModelId, reason: "Malformed or missing structured tool output." };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, modelId: modelCheck.verifiedModelId, reason: "Malformed or missing structured tool output." };
+  }
+  return { ok: true, modelId: modelCheck.verifiedModelId, input: parsed as T };
 }
 
 const VALID_PRIORITIES = new Set<ObjectiveInterpretation["priority"]>(["balanced", "deadline", "lowest_cost", "lowest_risk"]);

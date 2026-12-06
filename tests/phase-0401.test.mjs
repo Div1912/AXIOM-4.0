@@ -13,7 +13,8 @@ test("server config runs with no environment and defaults to testnet", () => {
   assert.equal(config.hedera.network, "testnet");
   assert.equal(config.hedera.evmChainId, 296);
   assert.equal(config.unichain.chainId, 1301);
-  assert.equal(config.agent.model, "claude-opus-5-5");
+  assert.equal(config.agent.provider, "groq");
+  assert.equal(config.agent.model, "openai/gpt-oss-120b");
   assert.equal(config.database.url, undefined);
   assert.deepEqual(config.issues, []);
 });

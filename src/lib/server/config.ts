@@ -77,9 +77,9 @@ export function readServerConfig(env: Env = process.env) {
     // Shared secret for the internal orchestration sweep; at least 32 characters.
     cron: { secret: (get("CRON_SECRET")?.length ?? 0) >= 32 ? get("CRON_SECRET") : undefined },
     agent: {
-      provider: "anthropic" as const,
-      apiKey: get("ANTHROPIC_API_KEY"),
-      model: get("AXIOM_AGENT_MODEL") ?? "claude-opus-5-5",
+      provider: "groq" as const,
+      apiKey: get("GROQ_API_KEY"),
+      model: get("AXIOM_AGENT_MODEL") ?? "openai/gpt-oss-120b",
     },
     issues,
   };
