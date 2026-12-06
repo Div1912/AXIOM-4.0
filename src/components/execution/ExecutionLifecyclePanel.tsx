@@ -66,12 +66,16 @@ function fmtUsdc(units: string | null | undefined): string {
 export function ExecutionLifecyclePanel({
   workspaceId,
   objectiveId,
+  decisionId,
+  refreshToken = 0,
   focus = "execution",
   compact = false,
   onUpdated,
 }: {
   workspaceId: string;
   objectiveId?: string;
+  decisionId?: string;
+  refreshToken?: number;
   focus?: ExecutionPanelFocus;
   compact?: boolean;
   onUpdated?: () => void;
@@ -137,7 +141,7 @@ export function ExecutionLifecyclePanel({
     return () => {
       cancelled = true;
     };
-  }, [workspaceId, validObjectiveId, focus]);
+  }, [workspaceId, validObjectiveId, focus, refreshToken]);
 
   const runAction = async (
     body: Parameters<typeof triggerWorkspaceExecutionAction>[1],
@@ -346,6 +350,16 @@ export function ExecutionLifecyclePanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 font-manrope text-[11px]">
+          {!plan && !loading && decisionId && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void runAction({ action: "compile", decisionId }, "Execution plan")}
+              className="rounded-[4px] bg-[#AFDDFF] px-3 py-1 font-medium text-black hover:bg-[#c8e8ff] disabled:opacity-45"
+            >
+              {busy ? "Compiling…" : "Compile Execution Plan"}
+            </button>
+          )}
           {canApproveAgent && (
             <button
               type="button"

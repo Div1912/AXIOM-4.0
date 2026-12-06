@@ -87,6 +87,7 @@ import {
   createWorkspacePolicy,
   evaluateWorkspaceObjectiveIntelligence,
   fetchWorkspaceDecisions,
+  triggerWorkspaceExecutionAction,
 } from "@/lib/workspace-api";
 import {
   getActiveWorkspaceSnapshot,
@@ -251,9 +252,12 @@ export function AgentIntelligenceWorkspace() {
     lastQuestion: string;
   } | null>(null);
   const [creatingFromPrompt, setCreatingFromPrompt] = useState(false);
+  const [compilingExecution, setCompilingExecution] = useState(false);
+  const [executionRefreshToken, setExecutionRefreshToken] = useState(0);
   const [updatingPolicy, setUpdatingPolicy] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const pendingTimerRef = useRef<number | null>(null);
+  const executionTabsRef = useRef<HTMLDivElement | null>(null);
   const autoEvaluatedIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -1291,10 +1295,39 @@ export function AgentIntelligenceWorkspace() {
                 {recommendation.eligible ? (
                   <button
                     type="button"
-                    onClick={() => setContextTab("execution")}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[6px] bg-[#AFDDFF] px-4 font-manrope text-xs font-medium text-black hover:bg-[#c8e8ff]"
+                    disabled={compilingExecution}
+                    onClick={() => {
+                      setContextTab("execution");
+                      window.requestAnimationFrame(() => {
+                        executionTabsRef.current?.scrollIntoView({
+                          behavior: "smooth",
+                          block: "start",
+                        });
+                      });
+                      if (server.isGenuine && server.serverId && liveDecision?.id) {
+                        setCompilingExecution(true);
+                        void triggerWorkspaceExecutionAction(server.serverId, {
+                          action: "compile",
+                          decisionId: liveDecision.id,
+                        }).then((res) => {
+                          setCompilingExecution(false);
+                          if (
+                            "error" in res &&
+                            !["conflict", "already"].some((k) =>
+                              res.error.message.toLowerCase().includes(k)
+                            )
+                          ) {
+                            setAnalysisError(res.error.message);
+                            return;
+                          }
+                          setExecutionRefreshToken((t) => t + 1);
+                          void server.reload();
+                        });
+                      }
+                    }}
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[6px] bg-[#AFDDFF] px-4 font-manrope text-xs font-medium text-black hover:bg-[#c8e8ff] disabled:opacity-50"
                   >
-                    Review &amp; Approve Execution
+                    {compilingExecution ? "Preparing Execution..." : "Review & Approve Execution"}
                     <ArrowRight className="h-3.5 w-3.5" />
                   </button>
                 ) : (
@@ -1510,6 +1543,7 @@ export function AgentIntelligenceWorkspace() {
         </section>
 
         {/* (D) Clean 5-Tab Deep View (Strategy, Risk, Evidence, Execution, Decision Proof) */}
+        <div ref={executionTabsRef} className="scroll-mt-4">
         <Tabs.Root
           value={contextTab}
           onValueChange={(v) =>
@@ -1782,6 +1816,8 @@ export function AgentIntelligenceWorkspace() {
                 <ExecutionLifecyclePanel
                   workspaceId={server.serverId}
                   objectiveId={validLiveObjectiveId}
+                  decisionId={liveDecision?.id}
+                  refreshToken={executionRefreshToken}
                   focus="intelligence"
                   onUpdated={() => {
                     void server.refreshBalances();
@@ -1916,6 +1952,7 @@ export function AgentIntelligenceWorkspace() {
             </div>
           </Tabs.Content>
         </Tabs.Root>
+        </div>
 
         {/* (E) Expandable Advanced Technical Details */}
         {server.isGenuine && server.serverId && (
