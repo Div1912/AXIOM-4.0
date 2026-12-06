@@ -10,6 +10,12 @@ import type {
   FinancialDecisionRecord,
 } from "@/types/intelligence";
 import type {
+  ExecutionLifecycleControlAction,
+  ExecutionOverviewSnapshot,
+  ExecutionPlanRecord,
+  SettlementProof,
+} from "@/types/execution";
+import type {
   AdaptiveModelSnapshot,
   CalibratedEstimateRecord,
   FinancialStateSnapshot,
@@ -560,4 +566,53 @@ export const fetchWorkspaceDemonstrations = (serverId: string) =>
 export const fetchWorkspaceBenchmarkSuite = (serverId: string) =>
   apiRequest<Record<string, unknown>>(
     `/api/workspaces/${serverId}/intelligence?mode=benchmark`
+  );
+
+// Phase 08 Execution & Recovery client helpers
+
+export interface WorkspaceExecutionSummaryResponse {
+  plans: ExecutionPlanRecord[];
+  selectedOverview: ExecutionOverviewSnapshot | null;
+  objectiveSettlement: {
+    targetAmount: string;
+    objectiveType: "target_settlement_balance";
+    currentConfirmedBalance: string | null;
+    confirmedAcquiredByExecutions: string;
+    remainingShortfall: string | null;
+    completed: boolean;
+    detail: string;
+  } | null;
+  historicalHederaSwap: SettlementProof | null;
+  signerConfigured: boolean;
+}
+
+export const fetchWorkspaceExecutionPlans = (
+  serverId: string,
+  opts?: { planId?: string; objectiveId?: string; includeHistorical?: boolean }
+) => {
+  const qs = new URLSearchParams();
+  if (opts?.planId) qs.set("planId", opts.planId);
+  if (opts?.objectiveId) qs.set("objectiveId", opts.objectiveId);
+  if (opts?.includeHistorical) qs.set("historical", "1");
+  const s = qs.toString();
+  return apiRequest<WorkspaceExecutionSummaryResponse>(
+    `/api/workspaces/${serverId}/execution-plans${s ? `?${s}` : ""}`
+  );
+};
+
+export const triggerWorkspaceExecutionAction = (
+  serverId: string,
+  body:
+    | { action: "compile"; decisionId: string; expirySeconds?: number; recoveryBudgetUsdc?: string }
+    | { action: "authorize"; planId: string; mode: "agent" | "wallet"; signerAccount?: string; walletId?: string; expirySeconds?: number }
+    | { action: ExecutionLifecycleControlAction; planId: string; reason?: string }
+    | { action: "step"; planId: string; maxSteps?: number }
+    | { action: "reconcile"; operationId: string; txReference?: string }
+    | { action: "recover"; planId: string; trigger: string; reason?: string; observedPartialSettled?: string }
+    | { action: "demonstrations" }
+) => apiRequest<Record<string, unknown>>(`/api/workspaces/${serverId}/execution-plans`, body, "POST");
+
+export const fetchPhase08Demonstrations = (serverId: string) =>
+  apiRequest<Record<string, unknown>>(
+    `/api/workspaces/${serverId}/execution-plans?mode=demonstrations`
   );

@@ -1,5 +1,6 @@
 import "server-only";
 import { processDueTasks } from "@/lib/server/agent";
+import { sweepProductionExecutionPlans } from "@/lib/server/execution-engine";
 import { readServerConfig } from "@/lib/server/config";
 import { ALL_MEMBERS, StoreError, WRITERS, requireRole, toRecord, transaction, type Database, type Tx } from "@/lib/server/db";
 import { canonicalJson } from "@/lib/server/store";
@@ -162,6 +163,7 @@ export async function runSweep(db: Database, dispatchId: string | null) {
   let failures = 0;
   try {
     const tasks = await processDueTasks(db);
+    const executionSweep = await sweepProductionExecutionPlans(db);
     while (checked + failures < MONITOR_BATCH && Date.now() - started < SWEEP_BUDGET_MS) {
       const due = (await transaction(db, null, (tx) => tx.query<{ workspace_id: string; enabled_by: string }>(
         "select * from axiom_private.claim_monitoring(1)"))).rows[0];
@@ -173,7 +175,7 @@ export async function runSweep(db: Database, dispatchId: string | null) {
       "select * from axiom_private.sweep_backlog()"))).rows[0];
     const candidates = [backlog.due_tasks ? new Date() : null, backlog.next_task_at, backlog.next_check_at].filter((d): d is Date => Boolean(d));
     const nextEligibleAt = candidates.length ? new Date(Math.min(...candidates.map((d) => d.getTime()))) : null;
-    const result = { scheduled, expired: tasks.expired, processed: tasks.processed, deferred: backlog.due_tasks, checked, failures, nextEligibleAt };
+    const result = { scheduled, expired: tasks.expired, processed: tasks.processed, deferred: backlog.due_tasks, checked, failures, nextEligibleAt, executionSweep };
     await transaction(db, null, (tx) => tx.query(
       `update scheduler_state set lease_until = null, last_duration_ms = $1, tasks_processed = $2, tasks_deferred = $3, failures = $4,
          next_eligible_at = $5, last_error = $6, last_succeeded_at = case when $7 then now() else last_succeeded_at end where name = 'sweep'`,

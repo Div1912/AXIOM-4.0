@@ -129,6 +129,18 @@ export const GET = route(async () => {
       hcs,
       agentIdentity,
       worldModel: check("available", "Financial World Model state, liquidity, uncertainty, evidence, temporal, and adaptive calibration active."),
+      executionEngine: check(
+        config.environment === "mainnet"
+          ? "unavailable"
+          : config.hedera.operatorId && config.hedera.operatorKey
+            ? "available"
+            : "configured",
+        config.environment === "mainnet"
+          ? "Mainnet execution fails closed by Phase 08 safety policy; read-only verification active."
+          : config.hedera.operatorId && config.hedera.operatorKey
+            ? "Phase 08 multi-step execution coordinator, safety gates, reconciliation, and recovery active."
+            : "Phase 08 coordinator, wallet verification, reconciliation, and recovery active; agent signer keys unconfigured."
+      ),
       scheduler,
     },
     configIssues: config.issues,

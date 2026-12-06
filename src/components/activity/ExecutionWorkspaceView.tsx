@@ -1,6 +1,7 @@
 "use client";
 
 import { AgentRunPanel } from "@/components/intelligence/AgentRunPanel";
+import { ExecutionLifecyclePanel } from "@/components/execution/ExecutionLifecyclePanel";
 import { IntelligenceDecisionPanel } from "@/components/intelligence/IntelligenceDecisionPanel";
 import { SwapPanel } from "@/components/execution/SwapPanel";
 import { CrossChainAndUniswapPanel } from "@/components/execution/Web3InfraPanels";
@@ -299,6 +300,9 @@ export function ExecutionWorkspaceView() {
         )}
         {server.isGenuine && server.serverId && (
           <IntelligenceDecisionPanel workspaceId={server.serverId} objectiveId={model.selectedObjective?.id} focus="execution" compact />
+        )}
+        {server.isGenuine && server.serverId && (
+          <ExecutionLifecyclePanel workspaceId={server.serverId} objectiveId={model.selectedObjective?.id} focus="execution" />
         )}
         {server.isGenuine && server.serverId && server.summary && model.selectedObjective && (
           <SwapPanel workspaceId={server.serverId} objectiveId={model.selectedObjective.id} wallets={server.summary.wallets} />

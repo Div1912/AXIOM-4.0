@@ -65,6 +65,7 @@ import {
 import { CompactErrorBanner, CompactLoadingSkeleton } from "@/components/ui/StatePanels";
 import { useServerTreasury } from "@/lib/use-server-treasury";
 import { AgentRunPanel } from "@/components/intelligence/AgentRunPanel";
+import { ExecutionLifecyclePanel } from "@/components/execution/ExecutionLifecyclePanel";
 import { IntelligenceDecisionPanel } from "@/components/intelligence/IntelligenceDecisionPanel";
 import { evaluateWorkspaceObjectiveIntelligence } from "@/lib/workspace-api";
 import {
@@ -450,6 +451,9 @@ export function AgentIntelligenceWorkspace() {
 
         {server.isGenuine && server.serverId && model.selectedObjective && (
           <AgentRunPanel workspaceId={server.serverId} objectiveId={model.selectedObjective.id} />
+        )}
+        {server.isGenuine && server.serverId && (
+          <ExecutionLifecyclePanel workspaceId={server.serverId} objectiveId={model.selectedObjective?.id} focus="intelligence" compact />
         )}
 
         {/* 2. Persistent Objective Context Panel */}

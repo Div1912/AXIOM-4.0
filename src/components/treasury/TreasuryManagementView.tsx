@@ -2,6 +2,7 @@
 
 import { HederaDefiStatus } from "@/components/execution/SwapPanel";
 import { WorldModelPanel } from "@/components/execution/WorldModelPanel";
+import { ExecutionLifecyclePanel } from "@/components/execution/ExecutionLifecyclePanel";
 import { MonitoringStatus } from "@/components/monitoring/MonitoringStatus";
 import {
   Fragment,
@@ -673,6 +674,9 @@ export function TreasuryManagementView({
         {server.isGenuine && server.serverId && <HederaDefiStatus workspaceId={server.serverId} />}
         {server.isGenuine && server.serverId && (
           <WorldModelPanel workspaceId={server.serverId} focus="treasury" compact />
+        )}
+        {server.isGenuine && server.serverId && (
+          <ExecutionLifecyclePanel workspaceId={server.serverId} focus="treasury" compact />
         )}
 
         {/* 2. Compact Treasury Metrics Strip */}
