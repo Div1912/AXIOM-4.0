@@ -252,8 +252,14 @@ export function AgentIntelligenceWorkspace() {
   } | null>(null);
   const [creatingFromPrompt, setCreatingFromPrompt] = useState(false);
   const [updatingPolicy, setUpdatingPolicy] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const pendingTimerRef = useRef<number | null>(null);
   const autoEvaluatedIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -375,7 +381,7 @@ export function AgentIntelligenceWorkspace() {
 
   const isSelectedObjectiveExpired = Boolean(
     model?.selectedObjective &&
-      Date.parse(model.selectedObjective.deadlineIso) <= Date.now() &&
+      Date.parse(model.selectedObjective.deadlineIso) <= nowMs &&
       ["created", "investigating", "planning", "verifying", "awaiting_authorization", "executing", "recovering"].includes(
         model.selectedObjective.status
       )
@@ -641,6 +647,31 @@ export function AgentIntelligenceWorkspace() {
     ]
   );
 
+  const enableLocalSwapAndReanalyze = useCallback(async () => {
+    if (!server.serverId || !effectiveWorkspace || updatingPolicy) return;
+    setUpdatingPolicy(true);
+    setAnalysisError(null);
+    const nextOps = Array.from(
+      new Set([
+        ...effectiveWorkspace.policy.allowedOperations,
+        "local-swap",
+        "settlement-transfer",
+      ])
+    ) as typeof effectiveWorkspace.policy.allowedOperations;
+    const polRes = await createWorkspacePolicy(server.serverId, {
+      ...effectiveWorkspace.policy,
+      allowedOperations: nextOps,
+      requireHumanApproval: true,
+    });
+    setUpdatingPolicy(false);
+    if ("error" in polRes) {
+      setAnalysisError(polRes.error.message);
+      return;
+    }
+    await server.reload();
+    await runLiveEvaluation();
+  }, [effectiveWorkspace, runLiveEvaluation, server, updatingPolicy]);
+
   if (!effectiveWorkspace || !model) return null;
 
   const threadKey = `${effectiveWorkspace.id}:${model.selectedObjective?.id ?? "live"}`;
@@ -779,31 +810,6 @@ export function AgentIntelligenceWorkspace() {
           c.rejectionReasons.some((r) => /local-swap/i.test(r))
         ))
   );
-
-  const enableLocalSwapAndReanalyze = useCallback(async () => {
-    if (!server.serverId || !effectiveWorkspace || updatingPolicy) return;
-    setUpdatingPolicy(true);
-    setAnalysisError(null);
-    const nextOps = Array.from(
-      new Set([
-        ...effectiveWorkspace.policy.allowedOperations,
-        "local-swap",
-        "settlement-transfer",
-      ])
-    ) as typeof effectiveWorkspace.policy.allowedOperations;
-    const polRes = await createWorkspacePolicy(server.serverId, {
-      ...effectiveWorkspace.policy,
-      allowedOperations: nextOps,
-      requireHumanApproval: true,
-    });
-    setUpdatingPolicy(false);
-    if ("error" in polRes) {
-      setAnalysisError(polRes.error.message);
-      return;
-    }
-    await server.reload();
-    await runLiveEvaluation();
-  }, [effectiveWorkspace, runLiveEvaluation, server, updatingPolicy]);
 
   const canCompose =
     model.isDemo || (server.isGenuine && server.status === "ready");
