@@ -18,6 +18,7 @@ import {
   type Database,
   type Tx,
 } from "@/lib/server/db";
+import { agentSigner } from "@/lib/server/hedera";
 import type {
   AgentEventRecord,
   AuditRecord,
@@ -412,12 +413,20 @@ export async function addWorkspaceWallet(
     if (!networkMatchesEnvironment(input.network, ws.environment)) {
       throw new StoreError("invalid", `Network ${input.network} does not match workspace environment ${ws.environment}.`);
     }
-    const verified = input.network.startsWith("hedera-")
-      ? (await tx.query<Row>(
-          "select verified_at from verified_wallets where network = $1 and account_id = $2 and user_id = $3",
-          [input.network, address, userId]
-        )).rows[0]
-      : undefined;
+    const isVerifiedAgentFundingWallet =
+      ws.environment === "testnet" &&
+      input.network === "hedera-testnet" &&
+      input.role === "funding" &&
+      agentSigner()?.accountId === address;
+
+    const verified = isVerifiedAgentFundingWallet
+      ? { verified_at: new Date().toISOString() }
+      : input.network.startsWith("hedera-")
+        ? (await tx.query<Row>(
+            "select verified_at from verified_wallets where network = $1 and account_id = $2 and user_id = $3",
+            [input.network, address, userId]
+          )).rows[0]
+        : undefined;
 
     if ((input.role === "settlement" || input.role === "funding") && !verified) {
       throw new StoreError("forbidden", "Verify wallet ownership before authorizing an active funding or settlement wallet.");

@@ -84,6 +84,7 @@ import { useAgentRun } from "@/lib/use-agent-run";
 import { useServerTreasury } from "@/lib/use-server-treasury";
 import {
   createWorkspaceObjective,
+  createWorkspacePolicy,
   evaluateWorkspaceObjectiveIntelligence,
   fetchWorkspaceDecisions,
 } from "@/lib/workspace-api";
@@ -250,7 +251,9 @@ export function AgentIntelligenceWorkspace() {
     lastQuestion: string;
   } | null>(null);
   const [creatingFromPrompt, setCreatingFromPrompt] = useState(false);
+  const [updatingPolicy, setUpdatingPolicy] = useState(false);
   const pendingTimerRef = useRef<number | null>(null);
+  const autoEvaluatedIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     return () => {
@@ -341,35 +344,6 @@ export function AgentIntelligenceWorkspace() {
     validLiveObjectiveId && liveDecisionState?.objectiveId !== validLiveObjectiveId
   );
 
-  // Fetch persisted decision for the selected live objective
-  useEffect(() => {
-    if (!server.isGenuine || !server.serverId || !validLiveObjectiveId) {
-      return;
-    }
-    const targetObjectiveId = validLiveObjectiveId;
-    let cancelled = false;
-    void fetchWorkspaceDecisions(server.serverId, {
-      objectiveId: targetObjectiveId,
-      limit: 1,
-    }).then((res) => {
-      if (cancelled) return;
-      if ("data" in res) {
-        setLiveDecisionState({
-          objectiveId: targetObjectiveId,
-          decision: res.data.decisions[0] ?? null,
-        });
-      } else {
-        setLiveDecisionState({
-          objectiveId: targetObjectiveId,
-          decision: null,
-        });
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [server.isGenuine, server.serverId, validLiveObjectiveId]);
-
   const agentRun = useAgentRun(
     server.isGenuine ? server.serverId : null,
     validLiveObjectiveId,
@@ -380,6 +354,7 @@ export function AgentIntelligenceWorkspace() {
     if (!server.isGenuine || !server.serverId || !validLiveObjectiveId || evaluating) {
       return;
     }
+    autoEvaluatedIdsRef.current.add(validLiveObjectiveId);
     setEvaluating(true);
     setAnalysisError(null);
     const res = await evaluateWorkspaceObjectiveIntelligence(server.serverId, {
@@ -395,7 +370,58 @@ export function AgentIntelligenceWorkspace() {
       objectiveId: validLiveObjectiveId,
       decision: res.data.decision,
     });
-  }, [evaluating, server.isGenuine, server.serverId, validLiveObjectiveId]);
+    void server.reload();
+  }, [evaluating, server, validLiveObjectiveId]);
+
+  const isSelectedObjectiveExpired = Boolean(
+    model?.selectedObjective &&
+      Date.parse(model.selectedObjective.deadlineIso) <= Date.now() &&
+      ["created", "investigating", "planning", "verifying", "awaiting_authorization", "executing", "recovering"].includes(
+        model.selectedObjective.status
+      )
+  );
+
+  // Fetch persisted decision for the selected live objective; auto-run evaluation once for new open objectives
+  useEffect(() => {
+    if (!server.isGenuine || !server.serverId || !validLiveObjectiveId) {
+      return;
+    }
+    const targetObjectiveId = validLiveObjectiveId;
+    const isUnexpiredOpen = Boolean(
+      model?.selectedObjective &&
+        model.selectedObjective.id === targetObjectiveId &&
+        Date.parse(model.selectedObjective.deadlineIso) > Date.now() &&
+        ["created", "investigating", "planning", "verifying", "awaiting_authorization"].includes(
+          model.selectedObjective.status
+        )
+    );
+    let cancelled = false;
+    void fetchWorkspaceDecisions(server.serverId, {
+      objectiveId: targetObjectiveId,
+      limit: 1,
+    }).then((res) => {
+      if (cancelled) return;
+      if ("data" in res) {
+        const latest = res.data.decisions[0] ?? null;
+        setLiveDecisionState({
+          objectiveId: targetObjectiveId,
+          decision: latest,
+        });
+        if (!latest && isUnexpiredOpen && !autoEvaluatedIdsRef.current.has(targetObjectiveId)) {
+          autoEvaluatedIdsRef.current.add(targetObjectiveId);
+          void runLiveEvaluation();
+        }
+      } else {
+        setLiveDecisionState({
+          objectiveId: targetObjectiveId,
+          decision: null,
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [model?.selectedObjective, runLiveEvaluation, server.isGenuine, server.serverId, validLiveObjectiveId]);
 
   const cancelPendingReply = useCallback(() => {
     if (pendingTimerRef.current !== null) {
@@ -469,6 +495,7 @@ export function AgentIntelligenceWorkspace() {
           return;
         }
         setDraftInput("");
+        autoEvaluatedIdsRef.current.add(created.data.id);
         setSelectedObjectiveId(created.data.id);
         await server.reload();
         const evalRes = await evaluateWorkspaceObjectiveIntelligence(server.serverId, {
@@ -480,6 +507,7 @@ export function AgentIntelligenceWorkspace() {
             objectiveId: created.data.id,
             decision: evalRes.data.decision,
           });
+          await server.reload();
         }
         router.replace(`/app/intelligence?objective=${encodeURIComponent(created.data.id)}`);
       } finally {
@@ -741,6 +769,42 @@ export function AgentIntelligenceWorkspace() {
     return null;
   })();
 
+  const needsLocalSwapPolicyUnlock = Boolean(
+    !model.isDemo &&
+      serverReady &&
+      server.serverId &&
+      effectiveWorkspace &&
+      (!effectiveWorkspace.policy.allowedOperations.includes("local-swap") ||
+        liveDecision?.capabilities.some((c) =>
+          c.rejectionReasons.some((r) => /local-swap/i.test(r))
+        ))
+  );
+
+  const enableLocalSwapAndReanalyze = useCallback(async () => {
+    if (!server.serverId || !effectiveWorkspace || updatingPolicy) return;
+    setUpdatingPolicy(true);
+    setAnalysisError(null);
+    const nextOps = Array.from(
+      new Set([
+        ...effectiveWorkspace.policy.allowedOperations,
+        "local-swap",
+        "settlement-transfer",
+      ])
+    ) as typeof effectiveWorkspace.policy.allowedOperations;
+    const polRes = await createWorkspacePolicy(server.serverId, {
+      ...effectiveWorkspace.policy,
+      allowedOperations: nextOps,
+      requireHumanApproval: true,
+    });
+    setUpdatingPolicy(false);
+    if ("error" in polRes) {
+      setAnalysisError(polRes.error.message);
+      return;
+    }
+    await server.reload();
+    await runLiveEvaluation();
+  }, [effectiveWorkspace, runLiveEvaluation, server, updatingPolicy]);
+
   const canCompose =
     model.isDemo || (server.isGenuine && server.status === "ready");
 
@@ -881,6 +945,7 @@ export function AgentIntelligenceWorkspace() {
         )}
 
         {/* (A) Objective Summary */}
+        {(!server.isGenuine || server.summary !== null || server.status === "idle") && (
         <section
           aria-label="Objective summary"
           className="rounded-[8px] border border-white/12 bg-[#0B0E11]/82 p-5 backdrop-blur-md"
@@ -901,8 +966,10 @@ export function AgentIntelligenceWorkspace() {
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <StatusPill tone="ice">
-                    {OBJECTIVE_STATUS_LABELS[model.selectedObjective.status]}
+                  <StatusPill tone={isSelectedObjectiveExpired ? "warn" : "ice"}>
+                    {isSelectedObjectiveExpired
+                      ? "Expired"
+                      : OBJECTIVE_STATUS_LABELS[model.selectedObjective.status]}
                   </StatusPill>
                   {validLiveObjectiveId && (
                     <button
@@ -1026,6 +1093,7 @@ export function AgentIntelligenceWorkspace() {
             </div>
           )}
         </section>
+        )}
 
         {/* (B) Compact 5-Step Agent Analysis Progress Indicator + (C) Recommended Strategy Card */}
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
@@ -1224,19 +1292,33 @@ export function AgentIntelligenceWorkspace() {
                     <ArrowRight className="h-3.5 w-3.5" />
                   </button>
                 ) : (
-                  <Link
-                    href={
-                      model.selectedObjective
-                        ? `/app/intelligence/strategies?objective=${encodeURIComponent(
-                            model.selectedObjective.id
-                          )}`
-                        : "/app/intelligence/strategies"
-                    }
-                    className="inline-flex items-center gap-1 font-manrope text-xs font-medium text-[#AFDDFF] hover:underline"
-                  >
-                    Compare alternatives
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </Link>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {needsLocalSwapPolicyUnlock && (
+                      <button
+                        type="button"
+                        disabled={updatingPolicy || evaluating}
+                        onClick={() => void enableLocalSwapAndReanalyze()}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-[6px] bg-[#AFDDFF] px-3.5 font-manrope text-xs font-medium text-black hover:bg-[#c8e8ff] disabled:opacity-50"
+                      >
+                        {updatingPolicy
+                          ? "Updating Policy…"
+                          : "Enable Local Swap & Re-analyze"}
+                      </button>
+                    )}
+                    <Link
+                      href={
+                        model.selectedObjective
+                          ? `/app/intelligence/strategies?objective=${encodeURIComponent(
+                              model.selectedObjective.id
+                            )}`
+                          : "/app/intelligence/strategies"
+                      }
+                      className="inline-flex items-center gap-1 font-manrope text-xs font-medium text-[#AFDDFF] hover:underline"
+                    >
+                      Compare alternatives
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Link>
+                  </div>
                 )}
               </div>
             )}
@@ -1691,6 +1773,10 @@ export function AgentIntelligenceWorkspace() {
                   workspaceId={server.serverId}
                   objectiveId={validLiveObjectiveId}
                   focus="intelligence"
+                  onUpdated={() => {
+                    void server.refreshBalances();
+                    void server.reload();
+                  }}
                 />
               </>
             ) : (

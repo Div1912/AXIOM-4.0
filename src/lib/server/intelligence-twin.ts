@@ -1373,7 +1373,9 @@ function evaluateSingleScenario(input: {
       const anyNetAlreadyDown = strategyNetworks.some(
         (net: NetworkId) => snapshot.state.networkAvailability[net]?.status !== "available"
       );
-      const hasCorrelatedInfra = infraDeps.length > 0;
+      const hasCorrelatedInfra =
+        infraDeps.length > 0 &&
+        (execLegs.length > 1 || infraDeps.some((d) => d.dep.dependencyType === "bridge"));
 
       if (anyNetAlreadyDown || hasCorrelatedInfra) {
         operationalBreak = true;

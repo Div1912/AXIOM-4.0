@@ -970,68 +970,56 @@ export async function evaluateContextualEvidence(
       }
     }
 
-    const [
-      assetRows,
-      policyRows,
-      objectiveRows,
-      providerRows,
-      evidenceRows,
-      dependencyRows,
-      strategyRows,
-      runRows,
-      snapshotRows,
-      reliabilityRows,
-      paymentRows,
-    ] = await Promise.all([
-      tx.query<Row>("select network, asset_id, symbol, decimals from assets"),
-      tx.query<Row>(
-        "select * from financial_policies where workspace_id = $1 order by version desc limit 1",
-        [validWorkspaceId]
-      ),
-      tx.query<Row>("select id, status, max_intelligence_budget_usdc, destination_account_id, network, asset_id from objectives where workspace_id = $1", [
-        validWorkspaceId,
-      ]),
-      tx.query<Row>("select * from evidence_providers where workspace_id = $1 order by created_at asc, id asc", [
-        validWorkspaceId,
-      ]),
-      tx.query<Row>(
-        "select * from evidence_records where workspace_id = $1 order by acquired_at asc, created_at asc, id asc",
-        [validWorkspaceId]
-      ),
-      tx.query<Row>(
-        "select * from evidence_dependencies where workspace_id = $1 order by created_at asc, id asc",
-        [validWorkspaceId]
-      ),
-      tx.query<Row>("select id, objective_id, verification from strategies where workspace_id = $1", [
-        validWorkspaceId,
-      ]),
-      tx.query<Row>("select id, objective_id from agent_runs where workspace_id = $1", [validWorkspaceId]),
-      tx.query<Row>("select id, objective_id from world_model_snapshots where workspace_id = $1", [
-        validWorkspaceId,
-      ]),
-      tx.query<Row>(
-        `select fo.*
-         from financial_observations fo
-         where fo.workspace_id = $1
-           and fo.kind = 'evidence_reliability'
-           and fo.verification = 'verified'
-           and fo.provider_id is not null
-           and not exists (
-             select 1 from observation_quarantine oq
-             where oq.workspace_id = fo.workspace_id
-               and oq.observation_id = fo.id
-           )
-         order by fo.observed_at asc, fo.id asc`,
-        [validWorkspaceId]
-      ),
-      tx.query<Row>(
-        `select id, objective_id, evidence_id, network, asset, amount, status
-         from x402_payments
-         where workspace_id = $1
-           and status in ('authorized', 'verifying', 'verified', 'settling', 'settled', 'uncertain')`,
-        [validWorkspaceId]
-      ),
+    const assetRows = await tx.query<Row>("select network, asset_id, symbol, decimals from assets");
+    const policyRows = await tx.query<Row>(
+      "select * from financial_policies where workspace_id = $1 order by version desc limit 1",
+      [validWorkspaceId]
+    );
+    const objectiveRows = await tx.query<Row>(
+      "select id, status, max_intelligence_budget_usdc, destination_account_id, network, asset_id from objectives where workspace_id = $1",
+      [validWorkspaceId]
+    );
+    const providerRows = await tx.query<Row>(
+      "select * from evidence_providers where workspace_id = $1 order by created_at asc, id asc",
+      [validWorkspaceId]
+    );
+    const evidenceRows = await tx.query<Row>(
+      "select * from evidence_records where workspace_id = $1 order by acquired_at asc, created_at asc, id asc",
+      [validWorkspaceId]
+    );
+    const dependencyRows = await tx.query<Row>(
+      "select * from evidence_dependencies where workspace_id = $1 order by created_at asc, id asc",
+      [validWorkspaceId]
+    );
+    const strategyRows = await tx.query<Row>("select id, objective_id, verification from strategies where workspace_id = $1", [
+      validWorkspaceId,
     ]);
+    const runRows = await tx.query<Row>("select id, objective_id from agent_runs where workspace_id = $1", [validWorkspaceId]);
+    const snapshotRows = await tx.query<Row>("select id, objective_id from world_model_snapshots where workspace_id = $1", [
+      validWorkspaceId,
+    ]);
+    const reliabilityRows = await tx.query<Row>(
+      `select fo.*
+       from financial_observations fo
+       where fo.workspace_id = $1
+         and fo.kind = 'evidence_reliability'
+         and fo.verification = 'verified'
+         and fo.provider_id is not null
+         and not exists (
+           select 1 from observation_quarantine oq
+           where oq.workspace_id = fo.workspace_id
+             and oq.observation_id = fo.id
+         )
+       order by fo.observed_at asc, fo.id asc`,
+      [validWorkspaceId]
+    );
+    const paymentRows = await tx.query<Row>(
+      `select id, objective_id, evidence_id, network, asset, amount, status
+       from x402_payments
+       where workspace_id = $1
+         and status in ('authorized', 'verifying', 'verified', 'settling', 'settled', 'uncertain')`,
+      [validWorkspaceId]
+    );
 
     return {
       memberRole,

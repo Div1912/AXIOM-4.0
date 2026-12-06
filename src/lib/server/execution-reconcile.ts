@@ -1607,11 +1607,13 @@ async function verifyHederaOperation(
     ctx.walletAddress ??
     parsed.payerAccountId;
 
+  const authBinding = asObj(ctx.authScope.binding);
   const expectedRecipient =
     strOrNull(settleSpec.recipient) ??
     strOrNull(effects.recipient) ??
+    strOrNull(authBinding.recipient) ??
     strOrNull(ctx.authScope.recipient) ??
-    (op.kind === "settlement-transfer"
+    (op.kind === "settlement-transfer" || op.kind === "local-swap"
       ? ctx.objective.destinationAccountId
       : ctx.walletAddress ?? ctx.objective.destinationAccountId);
 

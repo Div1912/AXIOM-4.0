@@ -22,7 +22,7 @@ export const DEFAULT_FINANCIAL_POLICY: FinancialPolicy = {
   minTreasuryReserveUsdc: 0,
   requireHumanApproval: true,
   allowedExecutionNetworks: ["hedera"],
-  allowedOperations: ["balance-read", "quote-discovery"],
+  allowedOperations: ["balance-read", "quote-discovery", "local-swap", "settlement-transfer"],
   allowCrossChainFunding: false,
   allowMixedFunding: false,
   allowUniswapSourcing: false,

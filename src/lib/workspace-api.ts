@@ -614,6 +614,7 @@ export const evaluateWorkspaceObjectiveIntelligence = (
     decision: FinancialDecisionRecord;
     horizon: DynamicLiquidityHorizonResult;
     persistedStrategyIds: Record<string, string>;
+    executionPlan?: ExecutionPlanRecord | null;
   }>(`/api/workspaces/${serverId}/intelligence`, body, "POST", 45_000);
 
 export const fetchWorkspaceDemonstrations = (serverId: string) =>
@@ -648,6 +649,7 @@ export interface WorkspaceExecutionSummaryResponse {
   } | null;
   historicalHederaSwap: SettlementProof | null;
   signerConfigured: boolean;
+  signerAccountId?: string | null;
 }
 
 export const fetchWorkspaceExecutionPlans = (

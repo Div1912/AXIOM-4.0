@@ -335,132 +335,117 @@ async function queryRecoveryDbContext(
   workspaceId: string,
   objectiveId: string
 ): Promise<RecoveryDbContext> {
-  const [
-    execRes,
-    opRes,
-    trRes,
-    allocRes,
-    authRes,
-    obsRes,
-    obRes,
-    x402Res,
-    stratRes,
-    evRes,
-    stratEvRes,
-    evDepRes,
-  ] = await Promise.all([
-    tx.query<Record<string, unknown>>(
-      `select id, workspace_id, objective_id, strategy_id, authorization_id, status,
-              idempotency_key, started_at, finished_at, created_at, updated_at
-       from executions
-       where workspace_id = $1 and objective_id = $2
-       order by created_at asc, id asc`,
-      [workspaceId, objectiveId]
-    ),
-    tx.query<Record<string, unknown>>(
-      `select eo.id, eo.workspace_id, eo.execution_id, eo.wallet_id, eo.network, eo.sequence,
-              eo.kind, eo.asset_id, eo.amount::text as amount, eo.fee_asset_id,
-              eo.fee_amount::text as fee_amount, eo.idempotency_key, eo.transaction_id,
-              eo.status, eo.submitted_at, eo.confirmed_at, eo.created_at, eo.updated_at
-       from execution_operations eo
-       join executions e on e.workspace_id = eo.workspace_id and e.id = eo.execution_id
-       where eo.workspace_id = $1 and e.objective_id = $2
-       order by eo.sequence asc, eo.created_at asc, eo.id asc`,
-      [workspaceId, objectiveId]
-    ),
-    tx.query<Record<string, unknown>>(
-      `select id, workspace_id, objective_id, execution_id, operation_id, allocation_id,
-              protocol, source_network, destination_network, source_token, destination_token,
-              amount_in::text as amount_in, min_amount_out::text as min_amount_out,
-              native_fee_wei::text as native_fee_wei, lz_guid, source_tx_hash,
-              destination_tx_id, status, quote_payload, recovery_context,
-              source_confirmed_at, destination_confirmed_at, created_at, updated_at
-       from cross_chain_transfers
-       where workspace_id = $1 and objective_id = $2
-       order by created_at asc, id asc`,
-      [workspaceId, objectiveId]
-    ),
-    tx.query<Record<string, unknown>>(
-      `select ca.id, ca.wallet_id, w.role as wallet_role, ca.network, ca.asset_id,
-              ca.amount::text as amount, ca.state, ca.obligation_id, ca.objective_id,
-              ca.execution_id, ca.created_at, ca.updated_at
-       from capital_allocations ca
-       join wallets w on w.workspace_id = ca.workspace_id and w.id = ca.wallet_id
-       where ca.workspace_id = $1
-         and ca.state in ('reserved', 'committed', 'in_flight', 'finalized')
-       order by ca.created_at asc, ca.id asc`,
-      [workspaceId]
-    ),
-    tx.query<Record<string, unknown>>(
-      `select id, policy_id, objective_id, strategy_id, approved_operations,
-              max_amount_usdc::text as max_amount_usdc, authorized_by, reference,
-              expires_at, revoked_at, created_at
-       from authorizations
-       where workspace_id = $1 and objective_id = $2
-       order by created_at asc, id asc`,
-      [workspaceId, objectiveId]
-    ),
-    tx.query<Record<string, unknown>>(
-      `select fo.id, fo.workspace_id, fo.kind, fo.execution_id, fo.provider_id,
-              fo.network, fo.asset_id, fo.estimated_amount::text as estimated_amount,
-              fo.observed_amount::text as observed_amount, fo.estimated_seconds,
-              fo.observed_seconds, fo.detail, fo.source, fo.verification, fo.observed_at,
-              fo.created_at
-       from financial_observations fo
-       join executions e on e.workspace_id = fo.workspace_id and e.id = fo.execution_id
-       where fo.workspace_id = $1 and e.objective_id = $2
-       order by fo.observed_at asc, fo.id asc`,
-      [workspaceId, objectiveId]
-    ),
-    tx.query<Record<string, unknown>>(
-      `select id, workspace_id, network, name, asset_id, amount::text as amount,
-              destination_account_id, deadline, status, objective_id, created_at, updated_at
-       from obligations
-       where workspace_id = $1 and status = 'active'
-       order by deadline asc, id asc`,
-      [workspaceId]
-    ),
-    tx.query<Record<string, unknown>>(
-      `select id, network, asset, amount::text as amount, status
-       from x402_payments
-       where workspace_id = $1
-         and (objective_id = $2 or objective_id is null)
-         and status in ('settling', 'uncertain')`,
-      [workspaceId, objectiveId]
-    ),
-    tx.query<Record<string, unknown>>(
-      `select id, workspace_id, objective_id, category, allocations, operations,
-              estimated_settlement::text as estimated_settlement,
-              estimated_cost_usdc::text as estimated_cost_usdc,
-              estimated_delivery_seconds, verification, verified_at, created_at
-       from strategies
-       where workspace_id = $1 and objective_id = $2
-       order by created_at asc, id asc`,
-      [workspaceId, objectiveId]
-    ),
-    tx.query<Record<string, unknown>>(
-      `select e.id, e.provider_id, e.verification_status, e.expires_at,
-              e.invalidated_at, p.revoked_at
-       from evidence_records e
-       join evidence_providers p on p.workspace_id = e.workspace_id and p.id = e.provider_id
-       where e.workspace_id = $1`,
-      [workspaceId]
-    ),
-    tx.query<Record<string, unknown>>(
-      `select se.strategy_id, se.evidence_id
-       from strategy_evidence se
-       join strategies s on s.workspace_id = se.workspace_id and s.id = se.strategy_id
-       where se.workspace_id = $1 and s.objective_id = $2`,
-      [workspaceId, objectiveId]
-    ),
-    tx.query<Record<string, unknown>>(
-      `select ed.dependent_id as strategy_id, ed.evidence_id
-       from evidence_dependencies ed
-       join strategies s on s.workspace_id = ed.workspace_id and s.id = ed.dependent_id
-       where ed.workspace_id = $1 and ed.dependent_type = 'strategy' and s.objective_id = $2`,
-      [workspaceId, objectiveId]
-    ),
-  ]);
+  const execRes = await tx.query<Record<string, unknown>>(
+    `select id, workspace_id, objective_id, strategy_id, authorization_id, status,
+            idempotency_key, started_at, finished_at, created_at, updated_at
+     from executions
+     where workspace_id = $1 and objective_id = $2
+     order by created_at asc, id asc`,
+    [workspaceId, objectiveId]
+  );
+  const opRes = await tx.query<Record<string, unknown>>(
+    `select eo.id, eo.workspace_id, eo.execution_id, eo.wallet_id, eo.network, eo.sequence,
+            eo.kind, eo.asset_id, eo.amount::text as amount, eo.fee_asset_id,
+            eo.fee_amount::text as fee_amount, eo.idempotency_key, eo.transaction_id,
+            eo.status, eo.submitted_at, eo.confirmed_at, eo.created_at, eo.updated_at
+     from execution_operations eo
+     join executions e on e.workspace_id = eo.workspace_id and e.id = eo.execution_id
+     where eo.workspace_id = $1 and e.objective_id = $2
+     order by eo.sequence asc, eo.created_at asc, eo.id asc`,
+    [workspaceId, objectiveId]
+  );
+  const trRes = await tx.query<Record<string, unknown>>(
+    `select id, workspace_id, objective_id, execution_id, operation_id, allocation_id,
+            protocol, source_network, destination_network, source_token, destination_token,
+            amount_in::text as amount_in, min_amount_out::text as min_amount_out,
+            native_fee_wei::text as native_fee_wei, lz_guid, source_tx_hash,
+            destination_tx_id, status, quote_payload, recovery_context,
+            source_confirmed_at, destination_confirmed_at, created_at, updated_at
+     from cross_chain_transfers
+     where workspace_id = $1 and objective_id = $2
+     order by created_at asc, id asc`,
+    [workspaceId, objectiveId]
+  );
+  const allocRes = await tx.query<Record<string, unknown>>(
+    `select ca.id, ca.wallet_id, w.role as wallet_role, ca.network, ca.asset_id,
+            ca.amount::text as amount, ca.state, ca.obligation_id, ca.objective_id,
+            ca.execution_id, ca.created_at, ca.updated_at
+     from capital_allocations ca
+     join wallets w on w.workspace_id = ca.workspace_id and w.id = ca.wallet_id
+     where ca.workspace_id = $1
+       and ca.state in ('reserved', 'committed', 'in_flight', 'finalized')
+     order by ca.created_at asc, ca.id asc`,
+    [workspaceId]
+  );
+  const authRes = await tx.query<Record<string, unknown>>(
+    `select id, policy_id, objective_id, strategy_id, approved_operations,
+            max_amount_usdc::text as max_amount_usdc, authorized_by, reference,
+            expires_at, revoked_at, created_at
+     from authorizations
+     where workspace_id = $1 and objective_id = $2
+     order by created_at asc, id asc`,
+    [workspaceId, objectiveId]
+  );
+  const obsRes = await tx.query<Record<string, unknown>>(
+    `select fo.id, fo.workspace_id, fo.kind, fo.execution_id, fo.provider_id,
+            fo.network, fo.asset_id, fo.estimated_amount::text as estimated_amount,
+            fo.observed_amount::text as observed_amount, fo.estimated_seconds,
+            fo.observed_seconds, fo.detail, fo.source, fo.verification, fo.observed_at,
+            fo.created_at
+     from financial_observations fo
+     join executions e on e.workspace_id = fo.workspace_id and e.id = fo.execution_id
+     where fo.workspace_id = $1 and e.objective_id = $2
+     order by fo.observed_at asc, fo.id asc`,
+    [workspaceId, objectiveId]
+  );
+  const obRes = await tx.query<Record<string, unknown>>(
+    `select id, workspace_id, network, name, asset_id, amount::text as amount,
+            destination_account_id, deadline, status, objective_id, created_at, updated_at
+     from obligations
+     where workspace_id = $1 and status = 'active'
+     order by deadline asc, id asc`,
+    [workspaceId]
+  );
+  const x402Res = await tx.query<Record<string, unknown>>(
+    `select id, network, asset, amount::text as amount, status
+     from x402_payments
+     where workspace_id = $1
+       and (objective_id = $2 or objective_id is null)
+       and status in ('settling', 'uncertain')`,
+    [workspaceId, objectiveId]
+  );
+  const stratRes = await tx.query<Record<string, unknown>>(
+    `select id, workspace_id, objective_id, category, allocations, operations,
+            estimated_settlement::text as estimated_settlement,
+            estimated_cost_usdc::text as estimated_cost_usdc,
+            estimated_delivery_seconds, verification, verified_at, created_at
+     from strategies
+     where workspace_id = $1 and objective_id = $2
+     order by created_at asc, id asc`,
+    [workspaceId, objectiveId]
+  );
+  const evRes = await tx.query<Record<string, unknown>>(
+    `select e.id, e.provider_id, e.verification_status, e.expires_at,
+            e.invalidated_at, p.revoked_at
+     from evidence_records e
+     join evidence_providers p on p.workspace_id = e.workspace_id and p.id = e.provider_id
+     where e.workspace_id = $1`,
+    [workspaceId]
+  );
+  const stratEvRes = await tx.query<Record<string, unknown>>(
+    `select se.strategy_id, se.evidence_id
+     from strategy_evidence se
+     join strategies s on s.workspace_id = se.workspace_id and s.id = se.strategy_id
+     where se.workspace_id = $1 and s.objective_id = $2`,
+    [workspaceId, objectiveId]
+  );
+  const evDepRes = await tx.query<Record<string, unknown>>(
+    `select ed.dependent_id as strategy_id, ed.evidence_id
+     from evidence_dependencies ed
+     join strategies s on s.workspace_id = ed.workspace_id and s.id = ed.dependent_id
+     where ed.workspace_id = $1 and ed.dependent_type = 'strategy' and s.objective_id = $2`,
+    [workspaceId, objectiveId]
+  );
 
   const seenDeps = new Set<string>();
   const strategyEvidenceDeps: DbStrategyDependencyRow[] = [];

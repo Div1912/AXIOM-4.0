@@ -639,21 +639,27 @@ interface WorkspaceCapabilityContext {
 }
 
 async function loadWorkspaceCapabilityContext(tx: Tx, workspaceId: string): Promise<WorkspaceCapabilityContext> {
-  const [wsRes, policyRes, walletRes, topicRes, providerRes] = await Promise.all([
-    tx.query<Row>("select id, environment, settlement_network, settlement_account_id from workspaces where id = $1", [
-      workspaceId,
-    ]),
-    tx.query<Row>("select * from financial_policies where workspace_id = $1 order by version desc limit 1", [workspaceId]),
-    tx.query<Row>("select * from wallets where workspace_id = $1 and disabled_at is null order by created_at", [workspaceId]),
-    tx.query<Row>("select topic_id, network from hcs_topics where workspace_id = $1 and active = true order by created_at", [
-      workspaceId,
-    ]),
-    tx.query<{ c: number }>(
-      `select count(*)::int as c from evidence_providers
-       where workspace_id = $1 and revoked_at is null and authorization_status = 'authorized' and ens_status = 'resolved'`,
-      [workspaceId]
-    ),
-  ]);
+  const wsRes = await tx.query<Row>(
+    "select id, environment, settlement_network, settlement_account_id from workspaces where id = $1",
+    [workspaceId]
+  );
+  const policyRes = await tx.query<Row>(
+    "select * from financial_policies where workspace_id = $1 order by version desc limit 1",
+    [workspaceId]
+  );
+  const walletRes = await tx.query<Row>(
+    "select * from wallets where workspace_id = $1 and disabled_at is null order by created_at",
+    [workspaceId]
+  );
+  const topicRes = await tx.query<Row>(
+    "select topic_id, network from hcs_topics where workspace_id = $1 and active = true order by created_at",
+    [workspaceId]
+  );
+  const providerRes = await tx.query<{ c: number }>(
+    `select count(*)::int as c from evidence_providers
+     where workspace_id = $1 and revoked_at is null and authorization_status = 'authorized' and ens_status = 'resolved'`,
+    [workspaceId]
+  );
 
   const ws = wsRes.rows[0];
   if (!ws) throw new StoreError("not_found", "Workspace not found.");
@@ -999,15 +1005,13 @@ export async function listAgentIdentities(
   const validWorkspaceId = requireUuid(workspaceId, "workspace");
   const { ctx, identities } = await transaction(db, userId, async (tx) => {
     await requireRole(tx, userId, validWorkspaceId, ALL_MEMBERS);
-    const [ctxData, rowsRes] = await Promise.all([
-      loadWorkspaceCapabilityContext(tx, validWorkspaceId),
-      tx.query<Row>(
-        `select * from agent_identities
-         where workspace_id = $1
-         order by case when status = 'active' then 0 else 1 end, created_at desc`,
-        [validWorkspaceId]
-      ),
-    ]);
+    const ctxData = await loadWorkspaceCapabilityContext(tx, validWorkspaceId);
+    const rowsRes = await tx.query<Row>(
+      `select * from agent_identities
+       where workspace_id = $1
+       order by case when status = 'active' then 0 else 1 end, created_at desc`,
+      [validWorkspaceId]
+    );
     return {
       ctx: ctxData,
       identities: rowsRes.rows.map(toAgentIdentityRecord),

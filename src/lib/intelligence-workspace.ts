@@ -631,8 +631,13 @@ export function buildIntelligenceWorkspaceModel(params: {
       : null;
 
   const objectives: FinancialObjective[] = userObjectives;
+  const nowMs = Date.now();
+  const isOpenUnexpired = (o: FinancialObjective) =>
+    ["created", "investigating", "planning", "verifying", "awaiting_authorization", "executing", "recovering"].includes(o.status) &&
+    Date.parse(o.deadlineIso) > nowMs;
   const selectedObjective =
     objectives.find((o) => o.id === selectedObjectiveId) ??
+    objectives.find(isOpenUnexpired) ??
     objectives[0] ??
     null;
 

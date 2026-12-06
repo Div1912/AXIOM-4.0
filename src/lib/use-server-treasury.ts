@@ -93,7 +93,10 @@ export function useServerTreasury(
 
       const fetchSummaryWithRetry = async () => {
         const first = await fetchTreasurySummary(serverId);
-        if ("error" in first && first.error.code === "unavailable") {
+        if (
+          "error" in first &&
+          (first.error.code === "unavailable" || /timed out/i.test(first.error.message))
+        ) {
           await new Promise((r) => setTimeout(r, 600));
           return fetchTreasurySummary(serverId);
         }

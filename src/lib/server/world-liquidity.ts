@@ -410,19 +410,17 @@ async function loadLiquidityDbContext(
       objective = toRecord<ObjectiveRecord>(objRow);
     }
 
-    const [authDailyRow, ccUnlinkedRow] = await Promise.all([
-      tx.query<{ used: string }>(
-        `select coalesce(sum(max_amount_usdc), 0)::text as used from authorizations
-         where workspace_id = $1 and revoked_at is null and created_at > now() - interval '24 hours'`,
-        [workspaceId]
-      ),
-      tx.query<{ used: string }>(
-        `select coalesce(sum(amount_in), 0)::text as used from cross_chain_transfers
-         where workspace_id = $1 and execution_id is null
-           and status not in ('failed', 'cancelled') and created_at > now() - interval '24 hours'`,
-        [workspaceId]
-      ),
-    ]);
+    const authDailyRow = await tx.query<{ used: string }>(
+      `select coalesce(sum(max_amount_usdc), 0)::text as used from authorizations
+       where workspace_id = $1 and revoked_at is null and created_at > now() - interval '24 hours'`,
+      [workspaceId]
+    );
+    const ccUnlinkedRow = await tx.query<{ used: string }>(
+      `select coalesce(sum(amount_in), 0)::text as used from cross_chain_transfers
+       where workspace_id = $1 and execution_id is null
+         and status not in ('failed', 'cancelled') and created_at > now() - interval '24 hours'`,
+      [workspaceId]
+    );
 
     const snapshots: SnapshotBalanceRow[] = [];
     if (includeDbSnapshots && walletRows.length > 0) {

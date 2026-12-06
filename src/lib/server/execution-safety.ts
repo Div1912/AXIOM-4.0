@@ -798,10 +798,29 @@ async function resolveOperationWalletsInTx(
       throw new StoreError("forbidden", "Agent mode is restricted exclusively to hedera-testnet.");
     }
     let resolved: WalletRecord | null = null;
-    if (op.walletId) {
-      resolved = await loadWalletById(op.walletId);
-    } else if (explicitWallet && explicitWallet.network === op.network) {
+    if (explicitWallet && explicitWallet.network === op.network) {
       resolved = explicitWallet;
+    } else if (mode === "agent" && op.network === "hedera-testnet") {
+      const { rows } = await tx.query<Row>(
+        `select * from wallets
+         where workspace_id = $1
+           and network = $2
+           and disabled_at is null
+           and role in ('settlement', 'funding')
+           and ownership_verified_at is not null
+           and address = $3
+         limit 1
+         for update`,
+        [workspaceId, op.network, agent!.accountId]
+      );
+      if (rows[0]) {
+        resolved = toRecord<WalletRecord>(rows[0]);
+        walletCache.set(resolved.id, resolved);
+      } else if (op.walletId) {
+        resolved = await loadWalletById(op.walletId);
+      }
+    } else if (op.walletId) {
+      resolved = await loadWalletById(op.walletId);
     } else {
       const targetAddr =
         mode === "agent"

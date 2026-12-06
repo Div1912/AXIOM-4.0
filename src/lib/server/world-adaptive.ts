@@ -1030,19 +1030,17 @@ export async function getAdaptiveModelSnapshot(
 
   return transaction(db, userId, async (tx) => {
     const { environment } = await requireRole(tx, userId, validWorkspaceId, ALL_MEMBERS);
-    const [calRes, quarantineRes] = await Promise.all([
-      tx.query<Row>(
-        `select * from world_model_calibrations
-         where workspace_id = $1 and environment = $2
-         order by cohort_key asc, metric_kind asc, version desc`,
-        [validWorkspaceId, environment]
-      ),
-      tx.query<{ cnt: number }>(
-        `select count(*)::int as cnt from observation_quarantine
-         where workspace_id = $1 and environment = $2`,
-        [validWorkspaceId, environment]
-      ),
-    ]);
+    const calRes = await tx.query<Row>(
+      `select * from world_model_calibrations
+       where workspace_id = $1 and environment = $2
+       order by cohort_key asc, metric_kind asc, version desc`,
+      [validWorkspaceId, environment]
+    );
+    const quarantineRes = await tx.query<{ cnt: number }>(
+      `select count(*)::int as cnt from observation_quarantine
+       where workspace_id = $1 and environment = $2`,
+      [validWorkspaceId, environment]
+    );
 
     const rows = calRes.rows.map(rowToPersistedCalibration);
     const quarantineCount = Number(quarantineRes.rows[0]?.cnt ?? 0);
@@ -1101,48 +1099,46 @@ export async function calibrateAdaptiveWorldModel(
     );
     await tx.query("select 1 from workspaces where id = $1 for update", [validWorkspaceId]);
 
-    const [assetsRes, obsRes, existingQuarantineRes, execRes, opRes, planOpRes, calRes] = await Promise.all([
-      tx.query<Row>("select network, asset_id, symbol, decimals from assets"),
-      tx.query<Row>(
-        `select * from financial_observations
-         where workspace_id = $1
-         order by observed_at asc, id asc`,
-        [validWorkspaceId]
-      ),
-      tx.query<Row>(
-        `select observation_id, reason_code, detail from observation_quarantine
-         where workspace_id = $1`,
-        [validWorkspaceId]
-      ),
-      tx.query<Row>(
-        `select e.id, e.status, s.category as strategy_category
-         from executions e
-         left join strategies s on s.workspace_id = e.workspace_id and s.id = e.strategy_id
-         where e.workspace_id = $1`,
-        [validWorkspaceId]
-      ),
-      tx.query<Row>(
-        `select execution_id, network, kind, asset_id, amount, status, transaction_id, sequence
-         from execution_operations
-         where workspace_id = $1
-         order by sequence asc`,
-        [validWorkspaceId]
-      ),
-      tx.query<Row>(
-        `select execution_id, network, kind, input_asset_id, output_asset_id, input_amount,
-                actual_output_amount, status, reconciliation_status, tx_reference, sequence_order
-         from execution_plan_operations
-         where workspace_id = $1 and execution_id is not null
-         order by sequence_order asc`,
-        [validWorkspaceId]
-      ),
-      tx.query<Row>(
-        `select * from world_model_calibrations
-         where workspace_id = $1 and environment = $2
-         order by cohort_key asc, metric_kind asc, version asc`,
-        [validWorkspaceId, environment]
-      ),
-    ]);
+    const assetsRes = await tx.query<Row>("select network, asset_id, symbol, decimals from assets");
+    const obsRes = await tx.query<Row>(
+      `select * from financial_observations
+       where workspace_id = $1
+       order by observed_at asc, id asc`,
+      [validWorkspaceId]
+    );
+    const existingQuarantineRes = await tx.query<Row>(
+      `select observation_id, reason_code, detail from observation_quarantine
+       where workspace_id = $1`,
+      [validWorkspaceId]
+    );
+    const execRes = await tx.query<Row>(
+      `select e.id, e.status, s.category as strategy_category
+       from executions e
+       left join strategies s on s.workspace_id = e.workspace_id and s.id = e.strategy_id
+       where e.workspace_id = $1`,
+      [validWorkspaceId]
+    );
+    const opRes = await tx.query<Row>(
+      `select execution_id, network, kind, asset_id, amount, status, transaction_id, sequence
+       from execution_operations
+       where workspace_id = $1
+       order by sequence asc`,
+      [validWorkspaceId]
+    );
+    const planOpRes = await tx.query<Row>(
+      `select execution_id, network, kind, input_asset_id, output_asset_id, input_amount,
+              actual_output_amount, status, reconciliation_status, tx_reference, sequence_order
+       from execution_plan_operations
+       where workspace_id = $1 and execution_id is not null
+       order by sequence_order asc`,
+      [validWorkspaceId]
+    );
+    const calRes = await tx.query<Row>(
+      `select * from world_model_calibrations
+       where workspace_id = $1 and environment = $2
+       order by cohort_key asc, metric_kind asc, version asc`,
+      [validWorkspaceId, environment]
+    );
 
     const knownAssets = new Map<string, KnownAssetMeta>();
     for (const row of assetsRes.rows) {
@@ -1654,19 +1650,17 @@ export async function calibrateAdaptiveWorldModel(
       }
     }
 
-    const [finalCalRes, finalQuarantineRes] = await Promise.all([
-      tx.query<Row>(
-        `select * from world_model_calibrations
-         where workspace_id = $1 and environment = $2
-         order by cohort_key asc, metric_kind asc, version desc`,
-        [validWorkspaceId, environment]
-      ),
-      tx.query<{ cnt: number }>(
-        `select count(*)::int as cnt from observation_quarantine
-         where workspace_id = $1 and environment = $2`,
-        [validWorkspaceId, environment]
-      ),
-    ]);
+    const finalCalRes = await tx.query<Row>(
+      `select * from world_model_calibrations
+       where workspace_id = $1 and environment = $2
+       order by cohort_key asc, metric_kind asc, version desc`,
+      [validWorkspaceId, environment]
+    );
+    const finalQuarantineRes = await tx.query<{ cnt: number }>(
+      `select count(*)::int as cnt from observation_quarantine
+       where workspace_id = $1 and environment = $2`,
+      [validWorkspaceId, environment]
+    );
 
     return buildSnapshotFromRows(
       validWorkspaceId,

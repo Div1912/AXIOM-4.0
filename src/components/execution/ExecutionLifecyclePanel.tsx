@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { formatIntegerTokenUnits } from "@/lib/treasury-overview";
 import {
+  addWorkspaceWallet,
   fetchWorkspaceExecutionPlans,
+  fetchWorkspaceWallets,
   triggerWorkspaceExecutionAction,
   type WorkspaceExecutionSummaryResponse,
 } from "@/lib/workspace-api";
@@ -65,11 +67,13 @@ export function ExecutionLifecyclePanel({
   objectiveId,
   focus = "execution",
   compact = false,
+  onUpdated,
 }: {
   workspaceId: string;
   objectiveId?: string;
   focus?: ExecutionPanelFocus;
   compact?: boolean;
+  onUpdated?: () => void;
 }) {
   const validObjectiveId = objectiveId && UUID_RE.test(objectiveId) ? objectiveId : undefined;
   const [data, setData] = useState<WorkspaceExecutionSummaryResponse | null>(null);
@@ -127,8 +131,83 @@ export function ExecutionLifecyclePanel({
     if ("data" in res) {
       setNotice(`${label} updated.`);
       await loadSummary();
+      onUpdated?.();
     } else {
       setErr(res.error.message);
+    }
+  };
+
+  const approveAndExecuteWithAgent = async () => {
+    if (!plan || !data?.signerConfigured) return;
+    setBusy(true);
+    setErr(null);
+    setNotice(null);
+    try {
+      let agentWalletId: string | undefined;
+      if (data.signerAccountId) {
+        const walletsRes = await fetchWorkspaceWallets(workspaceId);
+        if ("data" in walletsRes) {
+          const existing = walletsRes.data.find(
+            (w) =>
+              w.network === "hedera-testnet" &&
+              w.address === data.signerAccountId &&
+              !w.disabledAt
+          );
+          if (existing) {
+            agentWalletId = existing.id;
+          } else {
+            const added = await addWorkspaceWallet(workspaceId, {
+              network: "hedera-testnet",
+              address: data.signerAccountId,
+              role: "funding",
+              label: "Dedicated Testnet Execution Agent",
+            });
+            if ("error" in added) {
+              setErr(added.error.message);
+              return;
+            }
+            agentWalletId = added.data.id;
+          }
+        }
+      }
+
+      const authRes = await triggerWorkspaceExecutionAction(workspaceId, {
+        action: "authorize",
+        planId: plan.id,
+        mode: "agent",
+        signerAccount: data.signerAccountId ?? undefined,
+        walletId: agentWalletId,
+      });
+      if ("error" in authRes) {
+        setErr(authRes.error.message);
+        return;
+      }
+
+      const startRes = await triggerWorkspaceExecutionAction(workspaceId, {
+        action: "start",
+        planId: plan.id,
+      });
+      if ("error" in startRes) {
+        setErr(startRes.error.message);
+        return;
+      }
+
+      const stepRes = await triggerWorkspaceExecutionAction(workspaceId, {
+        action: "step",
+        planId: plan.id,
+        maxSteps: Math.max(2, ops.length + 1),
+      });
+      if ("error" in stepRes) {
+        setErr(stepRes.error.message);
+        await loadSummary();
+        return;
+      }
+
+      setNotice("Approved and submitted via dedicated testnet agent; balances updated.");
+      await loadSummary();
+      onUpdated?.();
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -145,6 +224,10 @@ export function ExecutionLifecyclePanel({
   const settlement = overview?.objectiveSettlement ?? null;
   const historical = data?.historicalHederaSwap ?? null;
   const canPause = plan && (plan.status === "authorized" || plan.status === "executing" || plan.status === "recovering");
+  const canApproveAgent =
+    plan &&
+    data?.signerConfigured &&
+    (plan.status === "planned" || plan.status === "awaiting_authorization");
   const canStart = plan && plan.status === "authorized";
   const canResume = plan && plan.status === "paused";
   const canStep = plan && (plan.status === "executing" || plan.status === "recovering");
@@ -175,6 +258,20 @@ export function ExecutionLifecyclePanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 font-manrope text-[11px]">
+          {canApproveAgent && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void approveAndExecuteWithAgent()}
+              className="rounded-[4px] bg-[#AFDDFF] px-3 py-1 font-medium text-black hover:bg-[#c8e8ff] disabled:opacity-45"
+            >
+              {busy
+                ? "Executing…"
+                : data?.signerAccountId
+                  ? `Approve & Execute (${data.signerAccountId})`
+                  : "Approve & Execute via Agent"}
+            </button>
+          )}
           {canStart && (
             <button
               type="button"

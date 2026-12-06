@@ -1155,6 +1155,7 @@ export async function getWorkspaceExecutionSummary(
   objectiveSettlement: ObjectiveSettlementStatus | null;
   historicalHederaSwap: SettlementProof | null;
   signerConfigured: boolean;
+  signerAccountId: string | null;
 }> {
   const validWsId = requireUuid(workspaceId, "workspace");
   const plans = await listWorkspaceExecutionPlans(db, userId, validWsId, input?.objectiveId);
@@ -1173,12 +1174,14 @@ export async function getWorkspaceExecutionSummary(
     ? await verifyHistoricalHederaSwapEvidence(DEFAULT_HISTORICAL_HEDERA_SWAP_TX_ID).catch(() => null)
     : null;
 
+  const signer = agentSigner();
   return {
     plans,
     selectedOverview,
     objectiveSettlement,
     historicalHederaSwap,
-    signerConfigured: Boolean(agentSigner()),
+    signerConfigured: Boolean(signer),
+    signerAccountId: signer?.accountId ?? null,
   };
 }
 

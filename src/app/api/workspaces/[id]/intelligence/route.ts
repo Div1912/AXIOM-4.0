@@ -80,6 +80,7 @@ export const POST = route(async (req: Request, ctx: Ctx) => {
       decision: result.decision,
       horizon: result.horizon,
       persistedStrategyIds: result.persistedStrategyIds,
+      executionPlan: result.compiledPlan?.plan ?? null,
     });
   }
 

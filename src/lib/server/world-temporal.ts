@@ -1465,74 +1465,71 @@ export async function evaluateTemporalHorizon(
       throw new StoreError("invalid", "Financial state snapshot environment does not match workspace.");
     }
 
-    const [obRows, objRows, allocRows, transferRows, authRows, uncertainX402Rows, dbEvidenceRows] =
-      await Promise.all([
-        tx.query(
-          `select *, amount::text as amount_text
-           from obligations
-           where workspace_id = $1
-           order by deadline asc, id asc`,
+    const obRows = await tx.query(
+      `select *, amount::text as amount_text
+       from obligations
+       where workspace_id = $1
+       order by deadline asc, id asc`,
+      [workspaceId]
+    );
+    const objRows = await tx.query(
+      `select id, workspace_id, network, name, description, objective_type, destination_account_id,
+              asset_id, target_amount::text as target_amount, deadline,
+              max_execution_cost_usdc::text as max_execution_cost_usdc,
+              max_intelligence_budget_usdc::text as max_intelligence_budget_usdc,
+              max_capital_expenditure_usdc::text as max_capital_expenditure_usdc,
+              min_treasury_reserve_usdc::text as min_treasury_reserve_usdc,
+              max_slippage_bps, constraints, status, created_at, updated_at
+       from objectives
+       where workspace_id = $1
+       order by deadline asc, created_at desc`,
+      [workspaceId]
+    );
+    const allocRows = await tx.query(
+      `select ca.id, ca.wallet_id, w.role as wallet_role, ca.network, ca.asset_id,
+              ca.amount::text as amount, ca.state, ca.obligation_id, ca.objective_id, ca.execution_id
+       from capital_allocations ca
+       join wallets w on w.workspace_id = ca.workspace_id and w.id = ca.wallet_id
+       where ca.workspace_id = $1 and ca.state in ('reserved', 'committed', 'in_flight')`,
+      [workspaceId]
+    );
+    const transferRows = await tx.query(
+      `select id, objective_id, source_network, destination_network, source_token, destination_token,
+              amount_in::text as amount_in, min_amount_out::text as min_amount_out, status,
+              quote_payload, recovery_context, source_confirmed_at, destination_confirmed_at, created_at
+       from cross_chain_transfers
+       where workspace_id = $1
+         and status in (
+           'source_submitted', 'source_confirmed', 'in_flight',
+           'destination_confirmed', 'reconciliation_required'
+         )
+       order by created_at asc, id asc`,
+      [workspaceId]
+    );
+    const authRows = await tx.query(
+      `select id, objective_id, strategy_id, approved_operations,
+              max_amount_usdc::text as max_amount_usdc, expires_at, revoked_at
+       from authorizations
+       where workspace_id = $1 and revoked_at is null
+       order by expires_at asc`,
+      [workspaceId]
+    );
+    const uncertainX402Rows = await tx.query<{ network: string; asset: string; amount: string }>(
+      `select network, asset, amount::text as amount
+       from x402_payments
+       where workspace_id = $1 and status = 'uncertain'`,
+      [workspaceId]
+    );
+    const dbEvidenceRows = input.evidence
+      ? { rows: [] as Record<string, unknown>[] }
+      : await tx.query(
+          `select e.id, e.expires_at, e.verification_status, e.invalidated_at, p.revoked_at
+           from evidence_records e
+           join evidence_providers p on p.workspace_id = e.workspace_id and p.id = e.provider_id
+           where e.workspace_id = $1
+           order by e.expires_at asc nulls last`,
           [workspaceId]
-        ),
-        tx.query(
-          `select id, workspace_id, network, name, description, objective_type, destination_account_id,
-                  asset_id, target_amount::text as target_amount, deadline,
-                  max_execution_cost_usdc::text as max_execution_cost_usdc,
-                  max_intelligence_budget_usdc::text as max_intelligence_budget_usdc,
-                  max_capital_expenditure_usdc::text as max_capital_expenditure_usdc,
-                  min_treasury_reserve_usdc::text as min_treasury_reserve_usdc,
-                  max_slippage_bps, constraints, status, created_at, updated_at
-           from objectives
-           where workspace_id = $1
-           order by deadline asc, created_at desc`,
-          [workspaceId]
-        ),
-        tx.query(
-          `select ca.id, ca.wallet_id, w.role as wallet_role, ca.network, ca.asset_id,
-                  ca.amount::text as amount, ca.state, ca.obligation_id, ca.objective_id, ca.execution_id
-           from capital_allocations ca
-           join wallets w on w.workspace_id = ca.workspace_id and w.id = ca.wallet_id
-           where ca.workspace_id = $1 and ca.state in ('reserved', 'committed', 'in_flight')`,
-          [workspaceId]
-        ),
-        tx.query(
-          `select id, objective_id, source_network, destination_network, source_token, destination_token,
-                  amount_in::text as amount_in, min_amount_out::text as min_amount_out, status,
-                  quote_payload, recovery_context, source_confirmed_at, destination_confirmed_at, created_at
-           from cross_chain_transfers
-           where workspace_id = $1
-             and status in (
-               'source_submitted', 'source_confirmed', 'in_flight',
-               'destination_confirmed', 'reconciliation_required'
-             )
-           order by created_at asc, id asc`,
-          [workspaceId]
-        ),
-        tx.query(
-          `select id, objective_id, strategy_id, approved_operations,
-                  max_amount_usdc::text as max_amount_usdc, expires_at, revoked_at
-           from authorizations
-           where workspace_id = $1 and revoked_at is null
-           order by expires_at asc`,
-          [workspaceId]
-        ),
-        tx.query<{ network: string; asset: string; amount: string }>(
-          `select network, asset, amount::text as amount
-           from x402_payments
-           where workspace_id = $1 and status = 'uncertain'`,
-          [workspaceId]
-        ),
-        input.evidence
-          ? Promise.resolve({ rows: [] as Record<string, unknown>[] })
-          : tx.query(
-              `select e.id, e.expires_at, e.verification_status, e.invalidated_at, p.revoked_at
-               from evidence_records e
-               join evidence_providers p on p.workspace_id = e.workspace_id and p.id = e.provider_id
-               where e.workspace_id = $1
-               order by e.expires_at asc nulls last`,
-              [workspaceId]
-            ),
-      ]);
+        );
 
     return {
       obligations: obRows.rows.map((r) => {

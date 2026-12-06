@@ -44,7 +44,9 @@ import {
   interpretObjectiveWithLlm,
   type LlmTransport,
 } from "@/lib/server/llm";
+import { compileExecutionPlanFromDecision } from "@/lib/server/execution-coordinator";
 import { appendAuditInTx, canonicalJson } from "@/lib/server/store";
+import { refreshWorkspaceBalances } from "@/lib/server/treasury";
 import {
   buildUnifiedFinancialWorldModel,
   clearWorldModelCache,
@@ -229,7 +231,7 @@ function selectWinningCandidate(input: {
       (input.challengerAlt?.strategyId === c.strategyId ? input.challengerAltVerification : null);
     if (!v || !v.executionEligible) return false;
     const blockingFindings = input.findings.filter(
-      (f) => f.targetStrategyId === c.strategyId && f.severity === "blocking"
+      (f) => f.targetStrategyId === c.strategyId && f.severity === "blocking" && f.source !== "llm_challenger"
     );
     return blockingFindings.length === 0;
   });
@@ -337,6 +339,7 @@ export interface EvaluateObjectiveResult {
   snapshot: UnifiedFinancialWorldSnapshot;
   horizon: DynamicLiquidityHorizonResult;
   persistedStrategyIds: Record<string, string>;
+  compiledPlan?: Awaited<ReturnType<typeof compileExecutionPlanFromDecision>> | null;
 }
 
 /**
@@ -401,6 +404,28 @@ export async function evaluateObjectiveIntelligence(
     nowIso: options.nowIso,
     ...options.worldOptions,
   });
+
+  if (
+    !options.worldOptions &&
+    !options.reassessSnapshotOverride &&
+    snapshot.state.networkAvailability[objective.network]?.status !== "available"
+  ) {
+    const refreshed = await refreshWorkspaceBalances(db, userId, validWsId, {
+      networks: [objective.network.split("-")[0]],
+    }).catch(() => null);
+    if (refreshed && refreshed.snapshotsRecorded > 0) {
+      clearWorldModelCache(validWsId);
+      snapshot = (
+        await buildUnifiedFinancialWorldModel(db, userId, validWsId, {
+          objectiveId: validObjId,
+          includeLiquidity: true,
+          persistSnapshot: false,
+          useCache: false,
+          nowIso: options.nowIso,
+        })
+      ).snapshot;
+    }
+  }
 
   // 2. Bounded LLM assistance (optional, never required, never exposes keys/balances/authority)
   const llmResult =
@@ -725,6 +750,7 @@ export async function evaluateObjectiveIntelligence(
   };
 
   let persistedStrategyIds: Record<string, string> = {};
+  let compiledPlan: Awaited<ReturnType<typeof compileExecutionPlanFromDecision>> | null = null;
 
   if (shouldPersist) {
     const persisted = await transaction(db, userId, async (tx) =>
@@ -738,6 +764,16 @@ export async function evaluateObjectiveIntelligence(
     decisionRecord.auditRecordId = persisted.auditRecordId;
     decisionRecord.debateAndProof.auditRecordId = persisted.verificationAuditId;
     persistedStrategyIds = persisted.persistedStrategyIds;
+
+    if (
+      decisionRecord.executionEligible &&
+      decisionRecord.selectedStrategyId &&
+      persistedStrategyIds[decisionRecord.selectedStrategyId]
+    ) {
+      compiledPlan = await compileExecutionPlanFromDecision(db, userId, validWsId, {
+        decisionId: decisionRecord.id,
+      }).catch(() => null);
+    }
   }
 
   return {
@@ -745,6 +781,7 @@ export async function evaluateObjectiveIntelligence(
     snapshot,
     horizon,
     persistedStrategyIds,
+    compiledPlan,
   };
 }
 

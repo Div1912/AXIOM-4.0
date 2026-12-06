@@ -548,7 +548,13 @@ function compileActionGraph(
     );
 
     const rawExpires = action.expiresAt ? Date.parse(action.expiresAt) : NaN;
-    const nodeExpiresAt = Number.isFinite(rawExpires) ? new Date(rawExpires).toISOString() : planExpiresAt;
+    // Live local swaps re-quote right before broadcast; give approvers the full plan review window.
+    const nodeExpiresAt =
+      mapping.kind === "local-swap" || mapping.kind === "settlement-transfer"
+        ? planExpiresAt
+        : Number.isFinite(rawExpires)
+          ? new Date(rawExpires).toISOString()
+          : planExpiresAt;
     const rawWalletId = action.inputs?.walletId?.trim();
     const walletId = rawWalletId && UUID_RE.test(rawWalletId) ? rawWalletId : null;
 
@@ -822,26 +828,24 @@ async function loadOverviewInTx(tx: Tx, workspaceId: string, planId: string): Pr
     throw new StoreError("not_found", "Objective for execution plan not found in this workspace.");
   }
 
-  const [opsRes, attemptsRes, revisionsRes] = await Promise.all([
-    tx.query<Row>(
-      `select * from execution_plan_operations
-       where workspace_id = $1 and plan_id = $2
-       order by sequence_order asc, created_at asc`,
-      [workspaceId, plan.id]
-    ),
-    tx.query<Row>(
-      `select * from execution_submission_attempts
-       where workspace_id = $1 and plan_id = $2
-       order by created_at asc, attempt_number asc`,
-      [workspaceId, plan.id]
-    ),
-    tx.query<Row>(
-      `select * from execution_recovery_revisions
-       where workspace_id = $1 and plan_id = $2
-       order by to_revision asc`,
-      [workspaceId, plan.id]
-    ),
-  ]);
+  const opsRes = await tx.query<Row>(
+    `select * from execution_plan_operations
+     where workspace_id = $1 and plan_id = $2
+     order by sequence_order asc, created_at asc`,
+    [workspaceId, plan.id]
+  );
+  const attemptsRes = await tx.query<Row>(
+    `select * from execution_submission_attempts
+     where workspace_id = $1 and plan_id = $2
+     order by created_at asc, attempt_number asc`,
+    [workspaceId, plan.id]
+  );
+  const revisionsRes = await tx.query<Row>(
+    `select * from execution_recovery_revisions
+     where workspace_id = $1 and plan_id = $2
+     order by to_revision asc`,
+    [workspaceId, plan.id]
+  );
 
   const operations = opsRes.rows.map(toPlanOperationRecord);
   const attempts = attemptsRes.rows.map(toSubmissionAttemptRecord);

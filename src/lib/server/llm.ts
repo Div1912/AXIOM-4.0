@@ -416,11 +416,14 @@ export async function challengeStrategyWithLlm(
     ) {
       return { usedLlm: false, modelId: out.modelId, findings: [], fallbackReason: "Rejected invalid LLM challenger item." };
     }
+    // LLM challenger is advisory only; deterministic verification owns authoritative blocking gates.
+    const normalizedSeverity: ChallengerFinding["severity"] =
+      item.severity === "blocking" ? "warning" : (item.severity as ChallengerFinding["severity"]);
     findings.push({
       findingId: `llm_${targetStrategyId}_${i + 1}`,
       targetStrategyId,
       category: item.category as ChallengerFinding["category"],
-      severity: item.severity as ChallengerFinding["severity"],
+      severity: normalizedSeverity,
       description: item.description.trim().slice(0, 220),
       source: "llm_challenger",
       evidenceRef: null,
