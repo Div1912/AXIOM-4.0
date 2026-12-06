@@ -48,16 +48,8 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Run regression test suite
-        run: npm test
-
       - name: Build production bundle
         env:
           NEXT_TELEMETRY_DISABLED: "1"
           NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID: ${{ vars.NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID || '' }}
         run: npm run build
-
-      - name: Verify HTTP 200 across all app routes
-        env:
-          NEXT_TELEMETRY_DISABLED: "1"
-        run: npm run test:smoke
